@@ -90,7 +90,7 @@ function dueJobText(job: DueJob): string {
   }
   if (job.every && job.nextAt) {
     notes.push(
-      `It repeats every ${formatScheduleDuration(job.every)}. The next run is at ${formatScheduleTime(job.nextAt, job.ranAt)}. Use cancel_scheduled_job to stop it.`,
+      `It repeats every ${formatScheduleDuration(job.every)}. The next run is at ${formatScheduleTime(job.nextAt, job.ranAt)}. Keep it unless the user asks you to cancel it.`,
     );
   }
   const header = `Scheduled job ${job.name} is due. It was scheduled earlier in this conversation. Do it now.`;
