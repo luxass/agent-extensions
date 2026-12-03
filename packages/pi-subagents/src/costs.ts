@@ -1,9 +1,10 @@
 import type { Usage } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 
-/**
- * Custom entry type that stores what one agent run used, in the main session. It is written once
- * per run, when the run ends. Its data is a `SubagentRunUsage`.
- */
+/** Identifies this extension's native usage entries in the main session. */
+export const SUBAGENT_USAGE_KIND = "pi-subagents";
+
+/** Custom entry type for one run's usage on hosts without `pi.appendUsage`. */
 export const SUBAGENT_USAGE_ENTRY = "subagents-usage";
 
 /** What one agent run used. A run that used no tokens saves none. */
@@ -18,6 +19,28 @@ export interface SubagentRunUsage {
   model: string;
   /** The sum of every model reply in the run, with Pi's cost for each. */
   usage: Usage;
+}
+
+type SubagentUsageRecord = Pick<
+  Extract<SessionEntry, { type: "usage" }>,
+  "kind" | "provider" | "model" | "usage" | "note"
+>;
+
+/** Writes one form of usage per run so readers never count a run twice. */
+export function appendSubagentRunUsage(pi: ExtensionAPI, run: SubagentRunUsage): void {
+  // The workspace types predate Pi 1.8. Detect the API on the running host.
+  const host = pi as ExtensionAPI & { appendUsage?: (record: SubagentUsageRecord) => void };
+  if (typeof host.appendUsage === "function") {
+    host.appendUsage({
+      kind: SUBAGENT_USAGE_KIND,
+      provider: run.provider,
+      model: run.model,
+      usage: run.usage,
+      note: run.name,
+    });
+  } else {
+    pi.appendEntry(SUBAGENT_USAGE_ENTRY, run);
+  }
 }
 
 /** A usage total that starts at zero. */

@@ -16,9 +16,11 @@ import {
 import { isSubagentName, type SubagentDefinition } from "./agents.ts";
 import {
   addSubagentUsage,
+  appendSubagentRunUsage,
   emptySubagentUsage,
   hasSubagentUsage,
   SUBAGENT_USAGE_ENTRY,
+  SUBAGENT_USAGE_KIND,
   type SubagentRunUsage,
 } from "./costs.ts";
 import { subagentMessageText } from "./message-text.ts";
@@ -241,7 +243,10 @@ export class SubagentManager {
    */
   restore(): void {
     for (const entry of this.ctx.sessionManager.getEntries()) {
-      if (entry.type === "custom" && entry.customType === SUBAGENT_USAGE_ENTRY) {
+      if (entry.type === "usage" && entry.kind === SUBAGENT_USAGE_KIND) {
+        this.savedCost += entry.usage.cost.total;
+        this.savedRuns++;
+      } else if (entry.type === "custom" && entry.customType === SUBAGENT_USAGE_ENTRY) {
         this.savedCost += (entry.data as SubagentRunUsage).usage.cost.total;
         this.savedRuns++;
       }
@@ -645,9 +650,10 @@ export class SubagentManager {
       run: record.run,
       provider: live.policy.model.provider,
       model: live.policy.model.id,
-      usage: live.usage,
+      // A child can still report usage while it is being disposed during shutdown.
+      usage: { ...live.usage, cost: { ...live.usage.cost } },
     };
-    this.pi.appendEntry(SUBAGENT_USAGE_ENTRY, data);
+    appendSubagentRunUsage(this.pi, data);
     this.savedCost += live.usage.cost.total;
     this.savedRuns++;
   }
