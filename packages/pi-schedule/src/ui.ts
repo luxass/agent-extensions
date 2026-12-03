@@ -15,7 +15,7 @@ export const SCHEDULE_STATUS = "schedule";
 /** How often the countdown updates. It changes the text only when the shown time changes. */
 const STATUS_INTERVAL_MS = 1000;
 
-/** Draws a due message as one block per job: its name, when it ran, and its prompt. */
+/** Draws a due message as one block per job: its name, when it ran or was skipped, and its prompt. */
 export const renderScheduleDueMessage: MessageRenderer<ScheduleDueDetails> = (
   message,
   options,
@@ -26,14 +26,18 @@ export const renderScheduleDueMessage: MessageRenderer<ScheduleDueDetails> = (
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   jobs.forEach((job, index) => {
     if (index > 0) box.addChild(new Spacer(1));
+    const late = job.skipped || isLateJob(job);
     const notes = [
-      ...(isLateJob(job) ? [`${formatScheduleDuration(job.ranAt - job.dueAt, "down")} late`] : []),
+      ...(late ? [`${formatScheduleDuration(job.ranAt - job.dueAt, "down")} late`] : []),
+      ...(job.skipped && job.skipIfLate ? [`limit ${formatScheduleDuration(job.skipIfLate)}`] : []),
       ...(job.every ? [`every ${formatScheduleDuration(job.every)}`] : []),
     ];
-    const title = `${theme.fg("toolTitle", theme.bold("Scheduled"))} ${job.name}`;
+    const label = job.skipped
+      ? theme.fg("warning", theme.bold("Skipped"))
+      : theme.fg("toolTitle", theme.bold("Scheduled"));
     const suffix = notes.length ? theme.fg("muted", ` · ${notes.join(" · ")}`) : "";
-    box.addChild(new Text(title + suffix, 0, 0));
-    box.addChild(new Text(theme.fg("text", job.prompt), 0, 0));
+    box.addChild(new Text(`${label} ${job.name}${suffix}`, 0, 0));
+    box.addChild(new Text(theme.fg(job.skipped ? "muted" : "text", job.prompt), 0, 0));
   });
   return box;
 };

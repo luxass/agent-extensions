@@ -29,8 +29,9 @@ function toolResult(text: string): AgentToolResult<undefined> {
 /** One line per job: name, next run, repeat interval, and the first line of the prompt. */
 export function scheduledJobLine(job: ScheduledJob, now: number): string {
   const every = job.every ? ` · every ${formatScheduleDuration(job.every)}` : "";
+  const skip = job.skipIfLate ? ` · skip if ${formatScheduleDuration(job.skipIfLate)} late` : "";
   const prompt = job.prompt.split("\n")[0] ?? "";
-  return `${job.name} · ${formatScheduleDue(job.dueAt, now)}${every} · ${prompt}`;
+  return `${job.name} · ${formatScheduleDue(job.dueAt, now)}${every}${skip} · ${prompt}`;
 }
 
 const scheduleParameters = Type.Object({
@@ -55,6 +56,12 @@ const scheduleParameters = Type.Object({
     Type.String({
       description:
         'Repeat at this interval, at least "1m", such as "30m". The first run is at delay or at, or one interval from now.',
+    }),
+  ),
+  skip_if_late: Type.Optional(
+    Type.String({
+      description:
+        'Skip a run that would start more than this long after its time because Pi was closed or busy, such as "5m". Use it for work that must not happen much later, such as a merge or a deploy. Without it, a late run still happens.',
     }),
   ),
 });
@@ -83,6 +90,16 @@ export function registerScheduleTools(pi: ExtensionAPI, getScheduler: JobSchedul
         }
       }
 
+      let skipIfLate: number | undefined;
+      if (params.skip_if_late !== undefined) {
+        skipIfLate = parseScheduleDuration(params.skip_if_late);
+        if (skipIfLate === undefined) {
+          throw new Error(
+            `skip_if_late "${params.skip_if_late}" is not a duration such as "5m" or "1h".`,
+          );
+        }
+      }
+
       let dueAt: number | undefined;
       if (params.delay !== undefined) {
         const delay = parseScheduleDuration(params.delay);
@@ -101,13 +118,22 @@ export function registerScheduleTools(pi: ExtensionAPI, getScheduler: JobSchedul
         throw new Error("Give delay, at, or every.");
       }
 
-      const job = scheduler.add({ name: params.name, prompt: params.prompt, dueAt, every });
+      const job = scheduler.add({
+        name: params.name,
+        prompt: params.prompt,
+        dueAt,
+        every,
+        skipIfLate,
+      });
       const repeat = job.every ? `, then every ${formatScheduleDuration(job.every)}` : "";
+      const skip = job.skipIfLate
+        ? ` A run that would start more than ${formatScheduleDuration(job.skipIfLate)} late is skipped.`
+        : "";
       const later = scheduler.runsJobs
         ? ""
         : " Pi is not running interactively, so the job runs when this session is next open in the terminal.";
       return toolResult(
-        `Scheduled ${job.name} for ${formatScheduleDue(job.dueAt, now)}${repeat}.${later} Its prompt arrives by itself. Do not wait for it or check on it.`,
+        `Scheduled ${job.name} for ${formatScheduleDue(job.dueAt, now)}${repeat}.${skip}${later} Its prompt arrives by itself. Do not wait for it or check on it.`,
       );
     },
   });

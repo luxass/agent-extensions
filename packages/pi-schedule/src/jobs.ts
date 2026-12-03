@@ -33,7 +33,7 @@ const LATE_AFTER_MS = 60_000;
 
 const JOB_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-export type ScheduledJobStatus = "pending" | "done" | "cancelled";
+export type ScheduledJobStatus = "pending" | "done" | "skipped" | "cancelled";
 
 /** One scheduled prompt. Saved in the session with `pi.appendEntry`. */
 export interface ScheduledJob {
@@ -47,20 +47,29 @@ export interface ScheduledJob {
   dueAt: number;
   /** Repeat interval in milliseconds. Missing for a job that runs once. */
   every?: number;
+  /**
+   * Longest time in milliseconds a run may start after its time, because Pi was closed or busy.
+   * A later run is skipped. Missing when a run may start any time later.
+   */
+  skipIfLate?: number;
   status: ScheduledJobStatus;
   runs: number;
   lastRunAt?: number;
 }
 
-/** One job in a due message, as it was when it ran. */
+/** One job in a due message, as it was when it ran or was skipped. */
 export interface DueJob {
   name: string;
   prompt: string;
   dueAt: number;
+  /** When the job ran, or would have run if it was skipped. */
   ranAt: number;
   every?: number;
   /** When a repeating job runs again. */
   nextAt?: number;
+  skipIfLate?: number;
+  /** The run started too late for `skipIfLate`, so it did not run. */
+  skipped?: boolean;
 }
 
 /** Details of a due message, for its renderer. Not sent to the model. */
@@ -73,6 +82,7 @@ export interface NewScheduledJob {
   prompt: string;
   dueAt: number;
   every?: number;
+  skipIfLate?: number;
 }
 
 /** Whether a due job ran late enough to say so. */
@@ -80,19 +90,28 @@ export function isLateJob(job: DueJob): boolean {
   return job.ranAt - job.dueAt >= LATE_AFTER_MS;
 }
 
-/** What the model reads when a job is due. */
+/** What the model reads when a job is due or skipped. */
 function dueJobText(job: DueJob): string {
+  const repeat =
+    job.every && job.nextAt
+      ? `It repeats every ${formatScheduleDuration(job.every)}. The next run is at ${formatScheduleTime(job.nextAt, job.ranAt)}. Keep it unless the user asks you to cancel it.`
+      : undefined;
+  if (job.skipped) {
+    // The prompt is left out, so the model is not tempted to do the skipped work anyway.
+    const limit = formatScheduleDuration(job.skipIfLate ?? 0);
+    const late = formatScheduleDuration(job.ranAt - job.dueAt, "down");
+    return [
+      `Scheduled job ${job.name} was skipped. It was due at ${formatScheduleTime(job.dueAt, job.ranAt)}, but it could only start ${late} late, and it may start at most ${limit} late. Do not do it now unless the user asks.`,
+      ...(repeat ? [repeat] : []),
+    ].join("\n");
+  }
   const notes: string[] = [];
   if (isLateJob(job)) {
     notes.push(
       `It was due at ${formatScheduleTime(job.dueAt, job.ranAt)} and runs ${formatScheduleDuration(job.ranAt - job.dueAt, "down")} late.`,
     );
   }
-  if (job.every && job.nextAt) {
-    notes.push(
-      `It repeats every ${formatScheduleDuration(job.every)}. The next run is at ${formatScheduleTime(job.nextAt, job.ranAt)}. Keep it unless the user asks you to cancel it.`,
-    );
-  }
+  if (repeat) notes.push(repeat);
   const header = `Scheduled job ${job.name} is due. It was scheduled earlier in this conversation. Do it now.`;
   return [header, ...notes, "", job.prompt].join("\n");
 }
@@ -102,7 +121,8 @@ function dueJobText(job: DueJob): string {
  *
  * A due job starts a turn when Pi is idle. While Pi works, due jobs wait until it settles, so a
  * job never interrupts a turn. A repeating job that was due several times while it waited runs
- * once.
+ * once. A run that would start later than the job's `skipIfLate` is skipped and reported
+ * without starting a turn.
  */
 export class JobScheduler {
   private readonly jobs = new Map<string, ScheduledJob>();
@@ -172,6 +192,9 @@ export class JobScheduler {
     if (input.every !== undefined && input.every < MIN_REPEAT_MS) {
       throw new Error("A repeating job must repeat at most once a minute.");
     }
+    if (input.skipIfLate !== undefined && input.skipIfLate <= 0) {
+      throw new Error("skip_if_late must be longer than zero.");
+    }
 
     const job: ScheduledJob = {
       sessionId: this.sessionId,
@@ -181,6 +204,7 @@ export class JobScheduler {
       createdAt: now,
       dueAt: input.dueAt,
       ...(input.every === undefined ? {} : { every: input.every }),
+      ...(input.skipIfLate === undefined ? {} : { skipIfLate: input.skipIfLate }),
       status: "pending",
       runs: 0,
     };
@@ -248,30 +272,41 @@ export class JobScheduler {
   }
 
   private run(due: ScheduledJob[], now: number): void {
-    const ran: DueJob[] = [];
+    const items: DueJob[] = [];
     for (const job of due) {
-      const item: DueJob = { name: job.name, prompt: job.prompt, dueAt: job.dueAt, ranAt: now };
-      job.runs++;
-      job.lastRunAt = now;
+      const skipped = job.skipIfLate !== undefined && now - job.dueAt > job.skipIfLate;
+      const item: DueJob = {
+        name: job.name,
+        prompt: job.prompt,
+        dueAt: job.dueAt,
+        ranAt: now,
+        ...(job.skipIfLate === undefined ? {} : { skipIfLate: job.skipIfLate }),
+        ...(skipped ? { skipped } : {}),
+      };
+      if (!skipped) {
+        job.runs++;
+        job.lastRunAt = now;
+      }
       if (job.every) {
         // Keep the rhythm after a short wait. After a long one, count from now.
         const next = job.dueAt + job.every;
         job.dueAt = next > now ? next : now + job.every;
         Object.assign(item, { every: job.every, nextAt: job.dueAt });
       } else {
-        job.status = "done";
+        job.status = skipped ? "skipped" : "done";
       }
       this.persist(job);
-      ran.push(item);
+      items.push(item);
     }
     this.pi.sendMessage<ScheduleDueDetails>(
       {
         customType: SCHEDULE_DUE_MESSAGE,
-        content: ran.map(dueJobText).join("\n\n---\n\n"),
+        content: items.map(dueJobText).join("\n\n---\n\n"),
         display: true,
-        details: { jobs: ran },
+        details: { jobs: items },
       },
-      { triggerTurn: true },
+      // Skipped jobs are only reported. The model reads the report with the next prompt.
+      { triggerTurn: items.some((item) => !item.skipped) },
     );
   }
 
