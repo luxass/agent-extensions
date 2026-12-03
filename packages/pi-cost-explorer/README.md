@@ -26,6 +26,8 @@ Run `/cost` in Pi's terminal interface. The dialog has five tabs:
 
 The totals use the same sources as Pi's `/session` command: model responses, usage that tools report for their own model calls, background usage such as cache warming, and compaction and branch summaries.
 
+If you use `@luxass/pi-subagents`, the totals include its runs under "Agents". Each run has one row with its model. Runs saved with `pi.appendUsage()` also count in Pi's footer and `/session`. Runs saved in the older format count in `/cost` but not in Pi's totals.
+
 A Pi session branches when you go back to an earlier message and continue from there. These session branches are not Git branches. By default the dialog covers every session branch, and rows from other branches are dimmed. Press `b` to show only the current branch. While the dialog is open, it refreshes after each turn.
 
 | Controls                     | Action                                                   |

@@ -12,8 +12,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p scripts/covers/tsconfig.json --noEmit && pnpm -r --no-bail exec tsc -p tsconfig.json",
     "check": "pnpm lint && pnpm fmt:check && pnpm typecheck",
     "changeset": "changeset",
-    "release:version": "changeset version && pnpm install --lockfile-only",
-    "release:stage": "pnpm stage publish -r --access public --no-git-checks && changeset git-tag"
+    "release:version": "changeset version && pnpm install --lockfile-only"
   },
   "devDependencies": {
     "@changesets/changelog-github": "catalog:release",
@@ -26,7 +25,8 @@
     "oxlint-tsgolint": "catalog:lint",
     "react": "catalog:covers",
     "satori": "catalog:covers",
+    "typebox": "catalog:schema",
     "typescript": "catalog:compiler"
   },
-  "packageManager": "pnpm@12.14.0"
+  "packageManager": "pnpm@12.22.0"
 }
