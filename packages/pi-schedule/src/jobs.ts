@@ -130,17 +130,23 @@ export class JobScheduler {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private busy = false;
   private closed = false;
+  private readonly pi: ExtensionAPI;
+  private readonly ctx: ExtensionContext;
+  readonly sessionId: string;
+  /**
+   * Whether this Pi runs jobs. Print and JSON modes exit after their prompt, so they save jobs
+   * for the next interactive run of the session instead.
+   */
+  readonly runsJobs: boolean;
 
-  constructor(
-    private readonly pi: ExtensionAPI,
-    private readonly ctx: ExtensionContext,
-    readonly sessionId: string,
-    /**
-     * Whether this Pi runs jobs. Print and JSON modes exit after their prompt, so they save jobs
-     * for the next interactive run of the session instead.
-     */
-    readonly runsJobs: boolean,
-  ) {}
+  // Plain fields instead of constructor parameter properties, which Node's type stripping
+  // cannot run in tests.
+  constructor(pi: ExtensionAPI, ctx: ExtensionContext, sessionId: string, runsJobs: boolean) {
+    this.pi = pi;
+    this.ctx = ctx;
+    this.sessionId = sessionId;
+    this.runsJobs = runsJobs;
+  }
 
   /** Restores the session's jobs from all branches. Jobs belong to the session, not a branch. */
   restore(): void {
