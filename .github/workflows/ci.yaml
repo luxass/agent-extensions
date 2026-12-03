@@ -22,3 +22,18 @@ jobs:
       typecheck-script: "typecheck"
       fmt: true
       fmt-script: "fmt:check"
+
+  # The shared CI workflow has no test step, so tests run in their own job.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Set up workspace
+        uses: luxass/shared-workflows/actions/setup@8e84402c426badbcb2e7db5a88fd69eb41b5313f # actions/setup/v0.1.6
+        with:
+          node-version: "24"
+
+      - name: Run tests
+        run: pnpm test
