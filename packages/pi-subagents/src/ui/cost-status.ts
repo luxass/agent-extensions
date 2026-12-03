@@ -7,8 +7,8 @@ export const SUBAGENT_COST_STATUS = "subagents";
 
 /**
  * Shows what this session's agents cost in the footer's status line, for example `agents $0.123`.
- * Pi's own cost total counts only the main session, and an extension cannot add to it, so agent
- * costs get their own number. It appears once an agent has used a model and follows running agents.
+ * This subtotal follows running agents. Pi's own total only includes agent runs saved through
+ * `pi.appendUsage`.
  */
 export function installSubagentCostStatus(ctx: ExtensionContext, manager: SubagentManager): void {
   let shown: string | undefined;

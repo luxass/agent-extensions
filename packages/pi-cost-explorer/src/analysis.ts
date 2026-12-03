@@ -160,9 +160,10 @@ function toolCallNames(message: AssistantMessage): string[] {
 }
 
 /**
- * Custom entry type that @luxass/pi-subagents writes once for each agent run. The agent's model
- * requests are saved in the agent's own session, so this entry is how they reach this session.
+ * Native usage kind and legacy custom entry type written by @luxass/pi-subagents.
+ * Each run uses one format, depending on which Pi APIs are available.
  */
+const SUBAGENT_USAGE_KIND = "pi-subagents";
 const SUBAGENT_USAGE_ENTRY_TYPE = "subagents-usage";
 
 /**
@@ -182,7 +183,7 @@ interface SubagentUsageEntryData {
  *
  * Accounting follows Pi's `/session` totals: assistant messages, tool results with
  * nested usage, usage entries, and compaction or branch summaries that report usage.
- * Agent runs saved by @luxass/pi-subagents are added on top, as their own source.
+ * Agent runs from both native usage and legacy custom entries appear under Agents.
  */
 export function analyze(
   entries: readonly SessionEntry[],
@@ -257,10 +258,11 @@ export function analyze(
       turnOf.set(entry.id, parentTurn);
       const base = { entryId: entry.id, timestamp, turnId: parentTurn, toolCalls: [], onBranch };
       if (entry.type === "usage") {
+        const isSubagent = entry.kind === SUBAGENT_USAGE_KIND;
         addRecord({
           ...base,
-          source: "usage",
-          label: entry.kind,
+          source: isSubagent ? "agent" : "usage",
+          label: isSubagent ? (entry.note ?? entry.kind) : entry.kind,
           provider: entry.provider,
           model: entry.model,
           usage: entry.usage,
