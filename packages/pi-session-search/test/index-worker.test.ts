@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
-import { IndexSearcher, IndexUpdater } from "../index-client.ts";
-import { SessionIndex, type SyncProgress } from "../session-index.ts";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
+
+import { IndexSearcher, IndexUpdater, indexWorkerLoaderSource } from "../src/index-client.ts";
+import { SessionIndex, type SyncProgress } from "../src/session-index.ts";
+import { SIGNAL_SLOTS, type WorkerReply } from "../src/worker-protocol.ts";
 import { assistantEntry, header, makeTempDir, toJsonl, userEntry } from "./fixtures.ts";
 
 describe("index worker", () => {
@@ -25,7 +29,10 @@ describe("index worker", () => {
         assistantEntry("a1", "u1", "Node strips the types before running the worker."),
       ]),
     );
-    location = { databasePath: join(temp.path, "cache", "index.sqlite"), sessionRoots: [sessionsRoot] };
+    location = {
+      databasePath: join(temp.path, "cache", "index.sqlite"),
+      sessionRoots: [sessionsRoot],
+    };
   });
 
   after(() => {
@@ -50,9 +57,18 @@ describe("index worker", () => {
   it("counts a file that fails to index and still indexes the others", async () => {
     const sessionsRoot = join(temp.path, "refusing", "sessions");
     mkdirSync(sessionsRoot, { recursive: true });
-    const refusing = { databasePath: join(temp.path, "refusing", "index.sqlite"), sessionRoots: [sessionsRoot] };
-    writeFileSync(join(sessionsRoot, "refused.jsonl"), toJsonl([header("r", "/work"), userEntry("r1", null, "never indexed")]));
-    writeFileSync(join(sessionsRoot, "accepted.jsonl"), toJsonl([header("a", "/work"), userEntry("a1", null, "indexed")]));
+    const refusing = {
+      databasePath: join(temp.path, "refusing", "index.sqlite"),
+      sessionRoots: [sessionsRoot],
+    };
+    writeFileSync(
+      join(sessionsRoot, "refused.jsonl"),
+      toJsonl([header("r", "/work"), userEntry("r1", null, "never indexed")]),
+    );
+    writeFileSync(
+      join(sessionsRoot, "accepted.jsonl"),
+      toJsonl([header("a", "/work"), userEntry("a1", null, "indexed")]),
+    );
 
     // Opening the index creates its tables. Then SQLite is told to refuse one of the files.
     new SessionIndex(refusing.databasePath, { ownerId: "test" }).close();
@@ -73,12 +89,15 @@ describe("index worker", () => {
     const searcher = new IndexSearcher(location);
     try {
       const reply = await searcher.search("worker", "all", 10);
-      assert.deepEqual(reply?.hits.map((hit) => hit.entryId).sort(), ["a1", "u1"]);
+      assert.deepEqual(reply?.hits.map((hit) => hit.entryId).toSorted(), ["a1", "u1"]);
 
       appendFileSync(sessionFile, toJsonl([userEntry("u2", "a1", "thanks, worker")]));
       await new IndexUpdater(location).update();
       const after = await searcher.search("thanks", "user", 10);
-      assert.deepEqual(after?.hits.map((hit) => hit.entryId), ["u2"]);
+      assert.deepEqual(
+        after?.hits.map((hit) => hit.entryId),
+        ["u2"],
+      );
     } finally {
       searcher.close();
     }
@@ -90,9 +109,62 @@ describe("index worker", () => {
       const older = searcher.search("worker", "all", 10);
       const newer = searcher.search("typescript", "all", 10);
       assert.equal(await older, undefined);
-      assert.deepEqual((await newer)?.hits.map((hit) => hit.entryId), ["u1"]);
+      assert.deepEqual(
+        (await newer)?.hits.map((hit) => hit.entryId),
+        ["u1"],
+      );
     } finally {
       searcher.close();
+    }
+  });
+});
+
+describe("index worker loader", () => {
+  it("starts the worker from a copy installed under node_modules", async () => {
+    const temp = makeTempDir();
+    try {
+      // Node refuses to strip types under node_modules, so this only passes
+      // when the loader strips them itself.
+      const installedSource = join(
+        temp.path,
+        "node_modules",
+        "@luxass",
+        "pi-session-search",
+        "src",
+      );
+      cpSync(fileURLToPath(new URL("../src/", import.meta.url)), installedSource, {
+        recursive: true,
+      });
+      const signals = new SharedArrayBuffer(SIGNAL_SLOTS * Int32Array.BYTES_PER_ELEMENT);
+      const worker = new Worker(indexWorkerLoaderSource(pathToFileURL(`${installedSource}/`)), {
+        eval: true,
+        workerData: {
+          databasePath: join(temp.path, "index.sqlite"),
+          ownerId: "loader-test",
+          signals,
+        },
+        stderr: true,
+      });
+      const stderr: string[] = [];
+      worker.stderr.on("data", (chunk: Buffer) => stderr.push(chunk.toString("utf8")));
+      const reply = await new Promise<WorkerReply>((resolve, reject) => {
+        worker.on("message", (message: WorkerReply) => {
+          if (message.type !== "progress") {
+            resolve(message);
+          }
+        });
+        worker.on("error", reject);
+        worker.on("exit", (code) =>
+          reject(new Error(`Loader test worker exited with code ${code}`)),
+        );
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread, not a window.
+        worker.postMessage({ type: "sync", roots: [] });
+      });
+      assert.equal(reply.type, "synced");
+      await worker.terminate();
+      assert.equal(stderr.join(""), "");
+    } finally {
+      temp.remove();
     }
   });
 });

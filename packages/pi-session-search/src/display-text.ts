@@ -4,7 +4,13 @@
  * check the output without a theme.
  */
 
-import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+  stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+
 import type { SearchHit } from "./hits.ts";
 import { findTermRanges, firstMatchIndex, type TextRange } from "./query.ts";
 
@@ -21,7 +27,16 @@ export function kindLabel(hit: Pick<SearchHit, "kind" | "toolName">): string {
       return hit.toolName === undefined ? "call" : `call ${shortToolName(hit.toolName)}`;
     case "toolResult":
       return hit.toolName === undefined ? "result" : `result ${shortToolName(hit.toolName)}`;
+    default:
+      return hit.kind satisfies never;
   }
+}
+
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Splits text into user-perceived characters, so emoji sequences stay whole. */
+function graphemes(text: string): string[] {
+  return Array.from(graphemeSegmenter.segment(text), (each) => each.segment);
 }
 
 /** Drops namespaces such as "mcp__server__" so labels stay short. */
@@ -58,11 +73,17 @@ export function relativeAge(timestamp: number, now: number): string {
 }
 
 /** Session name, or its working directory with the home folder shortened to "~". */
-export function sessionLabel(hit: Pick<SearchHit, "sessionName" | "cwd">, homeDirectory: string): string {
+export function sessionLabel(
+  hit: Pick<SearchHit, "sessionName" | "cwd">,
+  homeDirectory: string,
+): string {
   if (hit.sessionName !== undefined && hit.sessionName.trim() !== "") {
     return hit.sessionName.trim();
   }
-  if (homeDirectory !== "" && (hit.cwd === homeDirectory || hit.cwd.startsWith(`${homeDirectory}/`))) {
+  if (
+    homeDirectory !== "" &&
+    (hit.cwd === homeDirectory || hit.cwd.startsWith(`${homeDirectory}/`))
+  ) {
     return `~${hit.cwd.slice(homeDirectory.length)}`;
   }
   return hit.cwd;
@@ -77,7 +98,7 @@ export function truncateStart(text: string, width: number): string {
     return text;
   }
   let kept = "";
-  const characters = [...text];
+  const characters = graphemes(text);
   for (let index = characters.length - 1; index >= 0; index -= 1) {
     const next = `${characters[index]}${kept}`;
     if (visibleWidth(next) > width - 1) {
@@ -93,14 +114,21 @@ export function truncateStart(text: string, width: number): string {
  * picker's layout. Tabs become spaces. Newlines stay.
  */
 export function cleanForDisplay(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/\r\n?/gu, "\n")
-    .replace(/\t/gu, "    ")
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/gu, "");
+  return (
+    stripTerminalSequences(text)
+      .replace(/\r\n?/gu, "\n")
+      .replace(/\t/gu, "    ")
+      // oxlint-disable-next-line no-control-regex -- removing control characters is the point.
+      .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/gu, "")
+  );
 }
 
 /** Wraps each range with `style`. Ranges must be sorted and must not overlap. */
-export function applyRanges(text: string, ranges: readonly TextRange[], style: (part: string) => string): string {
+export function applyRanges(
+  text: string,
+  ranges: readonly TextRange[],
+  style: (part: string) => string,
+): string {
   if (ranges.length === 0) {
     return text;
   }
@@ -140,7 +168,12 @@ export function snippetLeadColumns(width: number, matchColumns = 0): number {
  * and cut to `width` columns. The context before the match is budgeted in
  * display columns, "…" included, so the match stays visible at any width.
  */
-export function snippetLine(text: string, patterns: RegExp[], width: number, highlight: (part: string) => string): string {
+export function snippetLine(
+  text: string,
+  patterns: RegExp[],
+  width: number,
+  highlight: (part: string) => string,
+): string {
   if (width <= 0) {
     return "";
   }
@@ -151,9 +184,12 @@ export function snippetLine(text: string, patterns: RegExp[], width: number, hig
   const after = collapseWhitespace(cleaned.slice(matchAt, matchAt + width * 4 + 64));
 
   const firstRange = findTermRanges(after, patterns, 64)[0];
-  const matchColumns = firstRange !== undefined && firstRange.start === 0 ? visibleWidth(after.slice(0, firstRange.end)) : 0;
+  const matchColumns =
+    firstRange !== undefined && firstRange.start === 0
+      ? visibleWidth(after.slice(0, firstRange.end))
+      : 0;
   const budget = snippetLeadColumns(width, matchColumns);
-  const beforeCharacters = [...before];
+  const beforeCharacters = graphemes(before);
   let start = beforeCharacters.length;
   let used = 0;
   while (start > 0) {
@@ -199,7 +235,13 @@ const WIDE_MARKER = "\u3007";
  * Wraps a copy where that character is swapped for a marker of the same
  * width, so the breaks are unchanged, then finds the marker.
  */
-function wrappedRowOf(line: string, index: number, ranges: readonly TextRange[], width: number, highlight: (part: string) => string): number {
+function wrappedRowOf(
+  line: string,
+  index: number,
+  ranges: readonly TextRange[],
+  width: number,
+  highlight: (part: string) => string,
+): number {
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   let character = "";
   let at = index;
@@ -265,13 +307,17 @@ export function previewLines(
       if (range.start >= lineEnd) {
         break;
       }
-      lineRanges.push({ start: Math.max(0, range.start - lineStart), end: Math.min(logicalLine.length, range.end - lineStart) });
+      lineRanges.push({
+        start: Math.max(0, range.start - lineStart),
+        end: Math.min(logicalLine.length, range.end - lineStart),
+      });
     }
     const styled = applyRanges(logicalLine, lineRanges, highlight);
     const wrapped = styled === "" ? [""] : wrapTextWithAnsi(styled, Math.max(1, width));
     const firstRange = lineRanges[0];
     if (firstRange !== undefined && firstMatchRow < 0) {
-      firstMatchRow = lines.length + wrappedRowOf(logicalLine, firstRange.start, lineRanges, width, highlight);
+      firstMatchRow =
+        lines.length + wrappedRowOf(logicalLine, firstRange.start, lineRanges, width, highlight);
     }
     lines.push(...wrapped);
     if (lines.length >= MAX_PREVIEW_ROWS) {

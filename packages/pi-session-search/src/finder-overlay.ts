@@ -5,9 +5,25 @@
  */
 
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, type Focusable, Input, matchesKey, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  type Focusable,
+  Input,
+  matchesKey,
+  type TUI,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+
 import type { CurrentSessionSearcher } from "./current-session-search.ts";
-import { kindLabel, previewLines, relativeAge, sessionLabel, snippetLine, truncateStart } from "./display-text.ts";
+import {
+  kindLabel,
+  previewLines,
+  relativeAge,
+  sessionLabel,
+  snippetLine,
+  truncateStart,
+} from "./display-text.ts";
 import { hitKey, type SearchHit } from "./hits.ts";
 import type { IndexSearcher, IndexUpdater } from "./index-client.ts";
 import { parseQuery, ROLE_FILTERS, type RoleFilter, termPatterns } from "./query.ts";
@@ -56,7 +72,12 @@ interface SearchRequest {
 }
 
 function sameRequest(left: SearchRequest | undefined, right: SearchRequest): boolean {
-  return left !== undefined && left.queryText === right.queryText && left.roleFilter === right.roleFilter && left.scope === right.scope;
+  return (
+    left !== undefined &&
+    left.queryText === right.queryText &&
+    left.roleFilter === right.roleFilter &&
+    left.scope === right.scope
+  );
 }
 
 export class FinderOverlay implements Component, Focusable {
@@ -85,7 +106,9 @@ export class FinderOverlay implements Component, Focusable {
   private selected = 0;
   private listTop = 0;
   private previewTop: number | undefined;
-  private previewCache: { key: string; width: number; lines: string[]; firstMatchRow: number } | undefined;
+  private previewCache:
+    | { key: string; width: number; lines: string[]; firstMatchRow: number }
+    | undefined;
   private indexProgress: SyncProgress | undefined;
   private indexNote: string | undefined;
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -95,7 +118,7 @@ export class FinderOverlay implements Component, Focusable {
   private closed = false;
   private listHeight = 5;
   private previewHeight = 5;
-  private _focused = false;
+  private isFocused = false;
 
   constructor(options: FinderOptions) {
     this.options = options;
@@ -118,11 +141,11 @@ export class FinderOverlay implements Component, Focusable {
   }
 
   get focused(): boolean {
-    return this._focused;
+    return this.isFocused;
   }
 
   set focused(value: boolean) {
-    this._focused = value;
+    this.isFocused = value;
     this.input.focused = value;
   }
 
@@ -151,7 +174,9 @@ export class FinderOverlay implements Component, Focusable {
    * query while the index grows does not make them outdated.
    */
   private resultsAreCurrent(): boolean {
-    return this.searchTimer === undefined && sameRequest(this.resultsRequest, this.currentRequest());
+    return (
+      this.searchTimer === undefined && sameRequest(this.resultsRequest, this.currentRequest())
+    );
   }
 
   /** Runs a debounced search now instead of waiting for its timer. */
@@ -162,7 +187,10 @@ export class FinderOverlay implements Component, Focusable {
       this.runSearch();
     } else {
       const request = this.currentRequest();
-      if (!sameRequest(this.resultsRequest, request) && !(this.searching && sameRequest(this.pendingRequest, request))) {
+      if (
+        !sameRequest(this.resultsRequest, request) &&
+        !(this.searching && sameRequest(this.pendingRequest, request))
+      ) {
         this.runSearch();
       }
     }
@@ -178,7 +206,11 @@ export class FinderOverlay implements Component, Focusable {
     this.errorMessage = undefined;
     this.enterNote = undefined;
     if (request.scope === "current") {
-      const outcome = this.options.current.search(request.queryText, request.roleFilter, CURRENT_RESULT_LIMIT);
+      const outcome = this.options.current.search(
+        request.queryText,
+        request.roleFilter,
+        CURRENT_RESULT_LIMIT,
+      );
       this.searching = false;
       this.showResults(request, outcome.hits, outcome.total, false, outcome.fuzzy);
       return;
@@ -225,7 +257,13 @@ export class FinderOverlay implements Component, Focusable {
     return { ...hit, onActiveBranch: this.options.current.isOnActiveBranch(hit.entryId) };
   }
 
-  private showResults(request: SearchRequest, hits: SearchHit[], total: number, truncated: boolean, fuzzy: boolean): void {
+  private showResults(
+    request: SearchRequest,
+    hits: SearchHit[],
+    total: number,
+    truncated: boolean,
+    fuzzy: boolean,
+  ): void {
     const previous = this.hits[this.selected];
     this.resultsRequest = request;
     this.enterNote = undefined;
@@ -312,7 +350,11 @@ export class FinderOverlay implements Component, Focusable {
 
   handleInput(data: string): void {
     const { keybindings } = this.options;
-    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || keybindings.matches(data, "tui.select.cancel")) {
+    if (
+      matchesKey(data, "escape") ||
+      matchesKey(data, "ctrl+c") ||
+      keybindings.matches(data, "tui.select.cancel")
+    ) {
       this.close(undefined);
       return;
     }
@@ -321,9 +363,19 @@ export class FinderOverlay implements Component, Focusable {
       this.requestRender();
       return;
     }
-    if (matchesKey(data, "up") || matchesKey(data, "ctrl+p") || matchesKey(data, "ctrl+k") || keybindings.matches(data, "tui.select.up")) {
+    if (
+      matchesKey(data, "up") ||
+      matchesKey(data, "ctrl+p") ||
+      matchesKey(data, "ctrl+k") ||
+      keybindings.matches(data, "tui.select.up")
+    ) {
       this.select(this.selected - 1);
-    } else if (matchesKey(data, "down") || matchesKey(data, "ctrl+n") || matchesKey(data, "ctrl+j") || keybindings.matches(data, "tui.select.down")) {
+    } else if (
+      matchesKey(data, "down") ||
+      matchesKey(data, "ctrl+n") ||
+      matchesKey(data, "ctrl+j") ||
+      keybindings.matches(data, "tui.select.down")
+    ) {
       this.select(this.selected + 1);
     } else if (matchesKey(data, "pageUp") || keybindings.matches(data, "tui.select.pageUp")) {
       this.select(this.selected - this.listHeight);
@@ -382,7 +434,10 @@ export class FinderOverlay implements Component, Focusable {
     } else if (this.selected >= this.listTop + this.listHeight) {
       this.listTop = this.selected - this.listHeight + 1;
     }
-    this.listTop = Math.max(0, Math.min(this.listTop, Math.max(0, this.hits.length - this.listHeight)));
+    this.listTop = Math.max(
+      0,
+      Math.min(this.listTop, Math.max(0, this.hits.length - this.listHeight)),
+    );
   }
 
   private scrollPreview(rows: number): void {
@@ -502,7 +557,10 @@ export class FinderOverlay implements Component, Focusable {
   private titleText(): string {
     const { theme } = this.options;
     const scope = this.scope === "current" ? "Find in this session" : "Find in all sessions";
-    const role = this.roleFilter === "all" ? "" : theme.fg("warning", ` [${ROLE_FILTER_LABELS[this.roleFilter]}]`);
+    const role =
+      this.roleFilter === "all"
+        ? ""
+        : theme.fg("warning", ` [${ROLE_FILTER_LABELS[this.roleFilter]}]`);
     return `${theme.fg("accent", theme.bold(scope))}${role}`;
   }
 
@@ -558,7 +616,11 @@ export class FinderOverlay implements Component, Focusable {
       const index = this.listTop + offset;
       const hit = this.hits[index];
       if (hit === undefined) {
-        rows.push(offset === 0 && this.hits.length === 0 && !this.searching ? theme.fg("dim", "  no matches") : "");
+        rows.push(
+          offset === 0 && this.hits.length === 0 && !this.searching
+            ? theme.fg("dim", "  no matches")
+            : "",
+        );
         continue;
       }
       const isSelected = index === this.selected;
@@ -570,9 +632,10 @@ export class FinderOverlay implements Component, Focusable {
         metaParts.push("branch");
       }
       if (this.scope === "all") {
-        const label = hit.sessionFile !== undefined && hit.sessionFile === this.options.currentSessionFile
-          ? "this session"
-          : sessionLabel(hit, this.options.homeDirectory);
+        const label =
+          hit.sessionFile !== undefined && hit.sessionFile === this.options.currentSessionFile
+            ? "this session"
+            : sessionLabel(hit, this.options.homeDirectory);
         metaParts.push(truncateStart(label, Math.max(8, Math.floor(width * 0.25))));
       }
       metaParts.push(relativeAge(hit.timestamp, now).padStart(3));
@@ -626,7 +689,11 @@ export class FinderOverlay implements Component, Focusable {
       return Array.from({ length: this.previewHeight }, () => "");
     }
     const key = `${hitKey(hit)}|${this.resultsQueryText()}`;
-    if (this.previewCache === undefined || this.previewCache.key !== key || this.previewCache.width !== width) {
+    if (
+      this.previewCache === undefined ||
+      this.previewCache.key !== key ||
+      this.previewCache.width !== width
+    ) {
       const patterns = this.highlightPatterns();
       const built = previewLines(hit, patterns, width, this.highlight);
       this.previewCache = { key, width, lines: built.lines, firstMatchRow: built.firstMatchRow };

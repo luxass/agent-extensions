@@ -5,8 +5,15 @@
 
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
-import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+
+import {
+  type ExtensionAPI,
+  type ExtensionCommandContext,
+  type ExtensionContext,
+  getAgentDir,
+} from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
+
 import { CurrentSessionSearcher } from "./current-session-search.ts";
 import { type FinderScope, FinderOverlay } from "./finder-overlay.ts";
 import type { SearchHit } from "./hits.ts";
@@ -56,7 +63,11 @@ function updaterFor(location: IndexLocation): IndexUpdater {
   return sharedUpdater.updater;
 }
 
-async function runFinder(ctx: ExtensionCommandContext, scope: FinderScope, args: string): Promise<void> {
+async function runFinder(
+  ctx: ExtensionCommandContext,
+  scope: FinderScope,
+  args: string,
+): Promise<void> {
   if (ctx.mode !== "tui") {
     ctx.ui.notify("/find and /find-all need pi's interactive terminal UI.", "error");
     return;
@@ -137,7 +148,9 @@ export default function sessionSearch(pi: ExtensionAPI): void {
     backgroundTimer = setTimeout(() => {
       backgroundTimer = undefined;
       // Failures here are silent; /find-all reports them when the user asks.
-      updaterFor(location).update().catch(() => undefined);
+      updaterFor(location)
+        .update()
+        .catch(() => undefined);
     }, BACKGROUND_INDEX_DELAY_MS);
     backgroundTimer.unref?.();
   });

@@ -5,8 +5,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+
 import type { SearchHit } from "./hits.ts";
 import type { RoleFilter } from "./query.ts";
 import type { SyncProgress, SyncSummary } from "./session-index.ts";
@@ -26,12 +26,48 @@ export interface IndexLocation {
 }
 
 /**
- * The worker starts through a small JavaScript loader. Node will not strip
- * TypeScript types under node_modules, where pi installs packages, so the
- * loader strips them for this package's own files.
+ * Source of the script that starts an index worker. Node refuses to strip
+ * TypeScript types from files under node_modules, which is where pi installs
+ * packages. The script registers a load hook, scoped to this worker thread and
+ * to this package's source folder, that strips the types itself, then imports
+ * index-worker.ts. The type stripping API is experimental in Node 24 and warns
+ * once; that warning is dropped because the worker's stderr is captured.
+ *
+ * `sourceFolder` is the folder that holds index-worker.ts. Tests pass a copy
+ * placed under node_modules.
  */
-function workerScriptPath(): string {
-  return fileURLToPath(new URL("./index-worker-loader.mjs", import.meta.url));
+export function indexWorkerLoaderSource(
+  sourceFolder: URL = new URL("./", import.meta.url),
+): string {
+  const sourceFolderUrl = sourceFolder.href;
+  const workerUrl = new URL("./index-worker.ts", sourceFolder).href;
+  return `"use strict";
+const { readFileSync } = require("node:fs");
+const { registerHooks, stripTypeScriptTypes } = require("node:module");
+const sourceFolderUrl = ${JSON.stringify(sourceFolderUrl)};
+const emitWarning = process.emitWarning.bind(process);
+process.emitWarning = (warning, ...rest) => {
+  const message = typeof warning === "string" ? warning : warning && warning.message;
+  if (typeof message === "string" && message.includes("stripTypeScriptTypes")) {
+    return;
+  }
+  emitWarning(warning, ...rest);
+};
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.startsWith(sourceFolderUrl) && url.endsWith(".ts")) {
+      const source = readFileSync(new URL(url), "utf8");
+      return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+import(${JSON.stringify(workerUrl)}).catch((error) => {
+  process.nextTick(() => {
+    throw error;
+  });
+});
+`;
 }
 
 /** One worker thread plus the shared slots used to stop or supersede its work. */
@@ -41,7 +77,11 @@ class IndexWorker {
   private readonly stderrTail: string[] = [];
   private exited = false;
 
-  constructor(databasePath: string, onReply: (reply: WorkerReply) => void, onCrash: (message: string) => void) {
+  constructor(
+    databasePath: string,
+    onReply: (reply: WorkerReply) => void,
+    onCrash: (message: string) => void,
+  ) {
     const sharedSignals = new SharedArrayBuffer(SIGNAL_SLOTS * Int32Array.BYTES_PER_ELEMENT);
     this.signals = new Int32Array(sharedSignals);
     const setup: WorkerSetup = {
@@ -50,7 +90,13 @@ class IndexWorker {
       signals: sharedSignals,
     };
     // stdout and stderr are captured so warnings never draw over pi's screen.
-    this.worker = new Worker(workerScriptPath(), { workerData: setup, stdout: true, stderr: true, execArgv: [] });
+    this.worker = new Worker(indexWorkerLoaderSource(), {
+      eval: true,
+      workerData: setup,
+      stdout: true,
+      stderr: true,
+      execArgv: [],
+    });
     this.worker.stdout.resume();
     this.worker.stderr.on("data", (chunk: Buffer) => {
       this.stderrTail.push(chunk.toString("utf8"));
@@ -73,6 +119,7 @@ class IndexWorker {
 
   send(request: WorkerRequest): void {
     if (!this.exited) {
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread, not a window.
       this.worker.postMessage(request);
     }
   }
@@ -141,8 +188,9 @@ export class IndexUpdater {
     }
     this.latest = undefined;
     this.stopRequested = false;
-    let resolve: (summary: SyncSummary) => void = () => undefined;
-    let reject: (error: Error) => void = () => undefined;
+    // The executor runs at once, so both are set before the worker starts.
+    let resolve: ((summary: SyncSummary) => void) | undefined;
+    let reject: ((error: Error) => void) | undefined;
     const running = new Promise<SyncSummary>((resolveRunning, rejectRunning) => {
       resolve = resolveRunning;
       reject = rejectRunning;
@@ -173,16 +221,16 @@ export class IndexUpdater {
               listener(this.latest);
             }
           } else if (reply.type === "synced") {
-            finish(() => resolve(reply.summary));
+            finish(() => resolve?.(reply.summary));
           } else if (reply.type === "failed") {
-            finish(() => reject(new Error(reply.message)));
+            finish(() => reject?.(new Error(reply.message)));
           }
         },
-        (message) => finish(() => reject(new Error(message))),
+        (message) => finish(() => reject?.(new Error(message))),
       );
       this.worker.send({ type: "sync", roots: this.location.sessionRoots });
     } catch (error) {
-      finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+      finish(() => reject?.(error instanceof Error ? error : new Error(String(error))));
     }
     return running;
   }
@@ -209,14 +257,24 @@ export class IndexSearcher {
   private readonly location: IndexLocation;
   private worker: IndexWorker | undefined;
   private nextRequestId = 1;
-  private pending: { requestId: number; resolve: (reply: IndexSearchReply | undefined) => void; reject: (error: Error) => void } | undefined;
+  private pending:
+    | {
+        requestId: number;
+        resolve: (reply: IndexSearchReply | undefined) => void;
+        reject: (error: Error) => void;
+      }
+    | undefined;
   private crashMessage: string | undefined;
 
   constructor(location: IndexLocation) {
     this.location = location;
   }
 
-  search(queryText: string, roleFilter: RoleFilter, limit: number): Promise<IndexSearchReply | undefined> {
+  search(
+    queryText: string,
+    roleFilter: RoleFilter,
+    limit: number,
+  ): Promise<IndexSearchReply | undefined> {
     if (this.crashMessage !== undefined) {
       return Promise.reject(new Error(this.crashMessage));
     }

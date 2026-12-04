@@ -1,12 +1,34 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { cleanForDisplay, kindLabel, previewLines, relativeAge, sessionLabel, snippetLine, truncateStart } from "../display-text.ts";
-import type { SearchHit } from "../hits.ts";
-import { windowAroundMatch } from "../hits.ts";
-import { branchTipOf, buildRevealTarget, transcriptIdentity, transcriptNeedles } from "../open-match.ts";
-import { parseQuery, termPatterns } from "../query.ts";
-import { findComponentRows, locateRow, locateTarget, normalizeForComparison, type RevealTarget, revealInTranscript } from "../transcript-scroll.ts";
+
+import {
+  cleanForDisplay,
+  kindLabel,
+  previewLines,
+  relativeAge,
+  sessionLabel,
+  snippetLine,
+  truncateStart,
+} from "../src/display-text.ts";
+import type { SearchHit } from "../src/hits.ts";
+import { windowAroundMatch } from "../src/hits.ts";
+import {
+  branchTipOf,
+  buildRevealTarget,
+  transcriptIdentity,
+  transcriptNeedles,
+} from "../src/open-match.ts";
+import { parseQuery, termPatterns } from "../src/query.ts";
+import {
+  findComponentRows,
+  locateRow,
+  locateTarget,
+  normalizeForComparison,
+  type RevealTarget,
+  revealInTranscript,
+} from "../src/transcript-scroll.ts";
 import { assistantEntry, toolResultEntry, userEntry } from "./fixtures.ts";
 
 const mark = (part: string): string => `[${part}]`;
@@ -48,7 +70,10 @@ describe("display text", () => {
 
   it("labels sessions by name, else by cwd with ~", () => {
     assert.equal(sessionLabel({ cwd: "/home/me/project" }, "/home/me"), "~/project");
-    assert.equal(sessionLabel({ cwd: "/home/mex", sessionName: undefined }, "/home/me"), "/home/mex");
+    assert.equal(
+      sessionLabel({ cwd: "/home/mex", sessionName: undefined }, "/home/me"),
+      "/home/mex",
+    );
     assert.equal(sessionLabel({ cwd: "/x", sessionName: "Named" }, "/home/me"), "Named");
     assert.equal(truncateStart("/a/very/long/path", 8), "…ng/path");
   });
@@ -99,9 +124,15 @@ describe("opening a match", () => {
   });
 
   it("chooses transcript needles from the match, the call argument, and the start", () => {
-    const needles = transcriptNeedles(hitWith("Intro text\nThe retry loop backs off twice."), "retry");
+    const needles = transcriptNeedles(
+      hitWith("Intro text\nThe retry loop backs off twice."),
+      "retry",
+    );
     assert.deepEqual(needles, ["retry loop backs off twice.", "Intro text"]);
-    const call = transcriptNeedles(hitWith("bash git status --short", { kind: "toolCall", toolName: "bash" }), "");
+    const call = transcriptNeedles(
+      hitWith("bash git status --short", { kind: "toolCall", toolName: "bash" }),
+      "",
+    );
     assert.deepEqual(call, ["git status --short", "bash git status --short"]);
   });
 });
@@ -123,7 +154,11 @@ describe("transcript reveal", () => {
   it("finds the row of a needle that wraps across rows", () => {
     assert.equal(locateRow(rows, "retry loop backs off", 0), 1);
     assert.equal(locateRow(rows, "retry loop backs off", 1), 4);
-    assert.equal(locateRow(rows, "retry loop backs off", 9), undefined, "a missing occurrence is a miss, not the last one");
+    assert.equal(
+      locateRow(rows, "retry loop backs off", 9),
+      undefined,
+      "a missing occurrence is a miss, not the last one",
+    );
     assert.equal(locateRow(rows, "not present", 0), undefined);
   });
 
@@ -158,15 +193,19 @@ describe("transcript reveal", () => {
         root: { children: [{ scrollView, scrollContentLines: rows, children: [] }] },
       },
     } as never;
-    const target: RevealTarget = { needles: [{ text: "later the retry", occurrence: 0, occurrenceInMessage: 0 }] };
+    const target: RevealTarget = {
+      needles: [{ text: "later the retry", occurrence: 0, occurrenceInMessage: 0 }],
+    };
     assert.equal(await revealInTranscript(tui, target, false), "revealed");
     assert.equal(scrolledTo, 2);
   });
 });
 
-describe("snippets and previews keep the match visible", () => {
-  const plain = (part: string): string => part;
+function plain(part: string): string {
+  return part;
+}
 
+describe("snippets and previews keep the match visible", () => {
   it("budgets snippet context in columns, so a narrow snippet still shows the match", () => {
     // No space close before the match, so a word boundary cannot shorten the lead.
     const text = "see /usr/local/share/something/deeper/needle.txt for details";
@@ -195,14 +234,22 @@ describe("snippets and previews keep the match visible", () => {
 
   it("counts the leading ellipsis row of a clipped preview", () => {
     const text = `${"word ".repeat(20)}match`;
-    const preview = previewLines(hitWith(text, { clippedStart: true }), termPatterns(parseQuery("match")), 20, mark);
+    const preview = previewLines(
+      hitWith(text, { clippedStart: true }),
+      termPatterns(parseQuery("match")),
+      20,
+      mark,
+    );
     assert.equal(preview.lines[0], "…");
     assert.match(preview.lines[preview.firstMatchRow] ?? "", /\[match\]/u);
   });
 });
 
 /** A stand-in for a pi-tui Container with the row cache it keeps from its last render. */
-function container(children: Array<{ component: Record<string, unknown>; rows: string[] }>, extra: Record<string, unknown> = {}): Record<string, unknown> {
+function container(
+  children: Array<{ component: Record<string, unknown>; rows: string[] }>,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
   return {
     ...extra,
     childLines: {
@@ -231,13 +278,23 @@ describe("reveal finds the right message", () => {
       ],
     );
     // The match text renders differently, so only the start of the message is found.
-    const rows = ["Intro text one", "", "Intro text two", "", "Intro text", "The retry loop, backs off"];
+    const rows = [
+      "Intro text one",
+      "",
+      "Intro text two",
+      "",
+      "Intro text",
+      "The retry loop, backs off",
+    ];
     assert.equal(locateTarget(rows, undefined, { needles: target.needles }), 4);
   });
 
   it("counts occurrences inside the message before the match", () => {
     const entries = [userEntry("u1", null, "Before: retry later.\nAgain retry later.")];
-    const hit = hitWith("Before: retry later.\nAgain retry later.", { entryId: "u1", kind: "user" });
+    const hit = hitWith("Before: retry later.\nAgain retry later.", {
+      entryId: "u1",
+      kind: "user",
+    });
     const target = buildRevealTarget(entries, hit, "again");
     assert.ok(target !== undefined);
     assert.equal(target.needles[0]?.text, "Again retry later.");
@@ -245,12 +302,21 @@ describe("reveal finds the right message", () => {
   });
 
   it("reports a miss when a needle occurs fewer times than needed", () => {
-    const target: RevealTarget = { needles: [{ text: "retry", occurrence: 3, occurrenceInMessage: 0 }] };
+    const target: RevealTarget = {
+      needles: [{ text: "retry", occurrence: 3, occurrenceInMessage: 0 }],
+    };
     assert.equal(locateTarget(["retry", "retry"], undefined, target), undefined);
   });
 
   it("returns undefined for entries the transcript does not render", () => {
-    assert.equal(buildRevealTarget([userEntry("u1", null, "hello there")], hitWith("x", { entryId: "gone" }), "x"), undefined);
+    assert.equal(
+      buildRevealTarget(
+        [userEntry("u1", null, "hello there")],
+        hitWith("x", { entryId: "gone" }),
+        "x",
+      ),
+      undefined,
+    );
   });
 
   it("derives message and tool call identities from the entry", () => {
@@ -258,12 +324,22 @@ describe("reveal finds the right message", () => {
       { name: "bash", arguments: { command: "ls" } },
       { name: "bash", arguments: { command: "pwd" } },
     ]);
-    assert.deepEqual(transcriptIdentity(assistant, { entryId: "a1", kind: "assistant", part: 0 }), { messageId: "a1" });
-    assert.deepEqual(transcriptIdentity(assistant, { entryId: "a1", kind: "toolCall", part: 2 }), { toolCallId: "call-a1-1" });
-    const callsOnly = assistantEntry("a2", null, "", [{ name: "bash", arguments: { command: "ls" } }]);
-    assert.deepEqual(transcriptIdentity(callsOnly, { entryId: "a2", kind: "toolCall", part: 0 }), { toolCallId: "call-a2-0" });
+    assert.deepEqual(transcriptIdentity(assistant, { entryId: "a1", kind: "assistant", part: 0 }), {
+      messageId: "a1",
+    });
+    assert.deepEqual(transcriptIdentity(assistant, { entryId: "a1", kind: "toolCall", part: 2 }), {
+      toolCallId: "call-a1-1",
+    });
+    const callsOnly = assistantEntry("a2", null, "", [
+      { name: "bash", arguments: { command: "ls" } },
+    ]);
+    assert.deepEqual(transcriptIdentity(callsOnly, { entryId: "a2", kind: "toolCall", part: 0 }), {
+      toolCallId: "call-a2-0",
+    });
     const result = toolResultEntry("r1", "a1", "bash", "file.txt");
-    assert.deepEqual(transcriptIdentity(result, { entryId: "r1", kind: "toolResult", part: 0 }), { toolCallId: "call-a1-0" });
+    assert.deepEqual(transcriptIdentity(result, { entryId: "r1", kind: "toolResult", part: 0 }), {
+      toolCallId: "call-a1-0",
+    });
     assert.equal(transcriptIdentity(result, { entryId: "r1", kind: "shell", part: 0 }), undefined);
   });
 
@@ -274,21 +350,34 @@ describe("reveal finds the right message", () => {
     const chat = container([first, second]);
     const content = container([header, { component: chat, rows: [...first.rows, ...second.rows] }]);
     const rows = [...header.rows, ...first.rows, ...second.rows];
-    assert.deepEqual(findComponentRows(content, rows.length, { messageId: "a1" }), { start: 3, count: 2 });
+    assert.deepEqual(findComponentRows(content, rows.length, { messageId: "a1" }), {
+      start: 3,
+      count: 2,
+    });
     const target: RevealTarget = {
       identity: { messageId: "a1" },
       // A text-only count that would pick the first message.
       needles: [{ text: "same words here", occurrence: 0, occurrenceInMessage: 0 }],
     };
-    assert.equal(locateTarget(rows, content, target), 4, "the match row inside the identified message");
-    const notInside: RevealTarget = { identity: { messageId: "a1" }, needles: [{ text: "absent", occurrence: 0, occurrenceInMessage: 0 }] };
+    assert.equal(
+      locateTarget(rows, content, target),
+      4,
+      "the match row inside the identified message",
+    );
+    const notInside: RevealTarget = {
+      identity: { messageId: "a1" },
+      needles: [{ text: "absent", occurrence: 0, occurrenceInMessage: 0 }],
+    };
     assert.equal(locateTarget(rows, content, notInside), 3, "the start of the identified message");
   });
 
   it("finds tool components by tool call id", () => {
     const tool = { component: { toolCallId: "call-7" }, rows: ["", "$ ls", "file.txt"] };
     const content = container([{ component: { messageId: "a1" }, rows: ["text"] }, tool]);
-    assert.deepEqual(findComponentRows(content, 4, { toolCallId: "call-7" }), { start: 1, count: 3 });
+    assert.deepEqual(findComponentRows(content, 4, { toolCallId: "call-7" }), {
+      start: 1,
+      count: 3,
+    });
   });
 
   it("ignores a row cache that does not add up to the rendered rows", () => {
@@ -314,10 +403,21 @@ describe("reveal finds the right message", () => {
       requestRender() {},
       currentLayout: {
         primaryScrollView: scrollView,
-        root: { children: [{ scrollView, scrollContentLines: rows, children: [{ component: content, children: [] }] }] },
+        root: {
+          children: [
+            {
+              scrollView,
+              scrollContentLines: rows,
+              children: [{ component: content, children: [] }],
+            },
+          ],
+        },
       },
     } as never;
-    const target: RevealTarget = { identity: { messageId: "u2" }, needles: [{ text: "hello", occurrence: 0, occurrenceInMessage: 0 }] };
+    const target: RevealTarget = {
+      identity: { messageId: "u2" },
+      needles: [{ text: "hello", occurrence: 0, occurrenceInMessage: 0 }],
+    };
     assert.equal(await revealInTranscript(tui, target, false), "revealed");
     assert.equal(scrolledTo, 4 - 2);
   });

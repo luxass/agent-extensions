@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { CurrentSessionSearcher } from "../current-session-search.ts";
-import { FinderOverlay, matchCountText } from "../finder-overlay.ts";
-import type { SearchHit } from "../hits.ts";
-import type { IndexSearchReply } from "../index-client.ts";
-import type { RoleFilter } from "../query.ts";
-import type { SyncProgress, SyncSummary } from "../session-index.ts";
+
+import { CurrentSessionSearcher } from "../src/current-session-search.ts";
+import { FinderOverlay, matchCountText } from "../src/finder-overlay.ts";
+import type { SearchHit } from "../src/hits.ts";
+import type { IndexSearchReply } from "../src/index-client.ts";
+import type { RoleFilter } from "../src/query.ts";
+import type { SyncProgress, SyncSummary } from "../src/session-index.ts";
 import { assistantEntry, userEntry } from "./fixtures.ts";
 
 const plainTheme = {
@@ -60,7 +62,9 @@ function makeOverlayWith(setup: {
   let outcome: SearchHit | undefined | "open" = "open";
   const entries = setup.entries ?? [
     userEntry("u1", null, "Explain the index worker"),
-    assistantEntry("a1", "u1", "The index worker runs SQLite off the main thread.", [{ name: "bash", arguments: { command: "ls worker" } }]),
+    assistantEntry("a1", "u1", "The index worker runs SQLite off the main thread.", [
+      { name: "bash", arguments: { command: "ls worker" } },
+    ]),
     userEntry("u2", "a1", "And the picker?"),
   ];
   const overlay = new FinderOverlay({
@@ -129,12 +133,22 @@ describe("FinderOverlay", () => {
   });
 
   it("shows how many files the index update could not index or left to another pi", async () => {
-    const { overlay } = makeOverlay("worker", { files: 5, updated: 0, removed: 0, busy: 1, failed: 2, stopped: false });
+    const { overlay } = makeOverlay("worker", {
+      files: 5,
+      updated: 0,
+      removed: 0,
+      busy: 1,
+      failed: 2,
+      stopped: false,
+    });
     // The summary and the search results arrive through promises.
     await new Promise((resolve) => setImmediate(resolve));
     const text = overlay.render(100).join("\n");
     assert.match(text, /Find in all sessions/u);
-    assert.match(text, /2 file\(s\) could not be indexed · 1 file\(s\) being indexed by another pi/u);
+    assert.match(
+      text,
+      /2 file\(s\) could not be indexed · 1 file\(s\) being indexed by another pi/u,
+    );
     overlay.dispose();
   });
 
@@ -160,7 +174,7 @@ interface SearchCall {
 function controlledIndex(options: { running?: boolean } = {}) {
   const searches: SearchCall[] = [];
   const listeners = new Set<(progress: SyncProgress) => void>();
-  let finishUpdate: (summary: SyncSummary) => void = () => {};
+  let finishUpdate: ((summary: SyncSummary) => void) | undefined;
   let updateCalls = 0;
   let running = options.running ?? false;
   const updatePromise = new Promise<SyncSummary>((resolve) => {
@@ -196,7 +210,7 @@ function controlledIndex(options: { running?: boolean } = {}) {
     index,
     searches,
     listeners,
-    finishUpdate: (summary: SyncSummary) => finishUpdate(summary),
+    finishUpdate: (summary: SyncSummary) => finishUpdate?.(summary),
     updateCalls: () => updateCalls,
   };
 }
@@ -235,7 +249,14 @@ function clearInput(overlay: FinderOverlay, length: number): void {
 
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
 
-const EMPTY_SUMMARY: SyncSummary = { files: 0, updated: 0, removed: 0, busy: 0, failed: 0, stopped: false };
+const EMPTY_SUMMARY: SyncSummary = {
+  files: 0,
+  updated: 0,
+  removed: 0,
+  busy: 0,
+  failed: 0,
+  stopped: false,
+};
 
 describe("FinderOverlay never opens outdated results", () => {
   it("runs the pending current-session search before Enter opens a row", () => {
@@ -253,17 +274,27 @@ describe("FinderOverlay never opens outdated results", () => {
 
   it("waits for the all-sessions search of the new input before Enter opens a row", async () => {
     const control = controlledIndex();
-    const { overlay, result } = makeOverlayWith({ initialQuery: "old", scope: "all", index: control.index });
+    const { overlay, result } = makeOverlayWith({
+      initialQuery: "old",
+      scope: "all",
+      index: control.index,
+    });
     control.searches[0]?.resolve({ hits: [indexHit("e-old", "old text")], truncated: false });
     await settle();
 
     typeText(overlay, "er");
     overlay.handleInput(KEYS.enter);
-    assert.equal(result(), "open", "Enter must not open a row of the results for \"old\"");
-    assert.equal(control.searches.at(-1)?.queryText, "older", "Enter runs the pending search at once");
+    assert.equal(result(), "open", 'Enter must not open a row of the results for "old"');
+    assert.equal(
+      control.searches.at(-1)?.queryText,
+      "older",
+      "Enter runs the pending search at once",
+    );
     assert.match(overlay.render(120).join("\n"), /press Enter again/u);
 
-    control.searches.at(-1)?.resolve({ hits: [indexHit("e-older", "older text")], truncated: false });
+    control.searches
+      .at(-1)
+      ?.resolve({ hits: [indexHit("e-older", "older text")], truncated: false });
     await settle();
     overlay.handleInput(KEYS.enter);
     const hit = result();
@@ -274,7 +305,11 @@ describe("FinderOverlay never opens outdated results", () => {
 
   it("ignores Enter after a role filter change until its results arrive", async () => {
     const control = controlledIndex();
-    const { overlay, result } = makeOverlayWith({ initialQuery: "x", scope: "all", index: control.index });
+    const { overlay, result } = makeOverlayWith({
+      initialQuery: "x",
+      scope: "all",
+      index: control.index,
+    });
     control.searches[0]?.resolve({ hits: [indexHit("e-all", "x")], truncated: false });
     await settle();
     overlay.handleInput(KEYS.tab);
@@ -286,7 +321,11 @@ describe("FinderOverlay never opens outdated results", () => {
 
   it("drops replies and errors of superseded index searches", async () => {
     const control = controlledIndex();
-    const { overlay, result } = makeOverlayWith({ initialQuery: "first", scope: "all", index: control.index });
+    const { overlay, result } = makeOverlayWith({
+      initialQuery: "first",
+      scope: "all",
+      index: control.index,
+    });
     overlay.handleInput(KEYS.tab);
     assert.equal(control.searches.length, 2);
     // The newer search answers first, then the older one replies and fails late.
@@ -299,7 +338,10 @@ describe("FinderOverlay never opens outdated results", () => {
     assert.doesNotMatch(text, /first stale/u);
 
     overlay.handleInput(KEYS.tab);
-    control.searches[2]?.resolve({ hits: [indexHit("e-newest", "first newest")], truncated: false });
+    control.searches[2]?.resolve({
+      hits: [indexHit("e-newest", "first newest")],
+      truncated: false,
+    });
     await settle();
     control.searches[1]?.reject(new Error("late failure"));
     await settle();
@@ -326,7 +368,11 @@ describe("FinderOverlay never opens outdated results", () => {
 describe("FinderOverlay joins a running index update", () => {
   it("follows the startup update when Ctrl-S first enters all sessions", async () => {
     const control = controlledIndex({ running: true });
-    const { overlay } = makeOverlayWith({ initialQuery: "worker", scope: "current", index: control.index });
+    const { overlay } = makeOverlayWith({
+      initialQuery: "worker",
+      scope: "current",
+      index: control.index,
+    });
     assert.equal(control.updateCalls(), 0);
 
     overlay.handleInput(KEYS.ctrlS);
@@ -349,7 +395,11 @@ describe("FinderOverlay joins a running index update", () => {
 
   it("does not join twice while toggling scopes during one update", () => {
     const control = controlledIndex({ running: true });
-    const { overlay } = makeOverlayWith({ initialQuery: "", scope: "current", index: control.index });
+    const { overlay } = makeOverlayWith({
+      initialQuery: "",
+      scope: "current",
+      index: control.index,
+    });
     overlay.handleInput(KEYS.ctrlS);
     overlay.handleInput(KEYS.ctrlS);
     overlay.handleInput(KEYS.ctrlS);
@@ -374,8 +424,15 @@ describe("FinderOverlay makes filters and caps visible", () => {
   });
 
   it("shows how many current-session results are listed when the list is capped", () => {
-    const entries = Array.from({ length: 520 }, (_, index) => userEntry(`u${index}`, index === 0 ? null : `u${index - 1}`, `note ${index}`));
-    const { overlay } = makeOverlayWith({ initialQuery: "note", scope: "current", index: undefined, entries });
+    const entries = Array.from({ length: 520 }, (_, index) =>
+      userEntry(`u${index}`, index === 0 ? null : `u${index - 1}`, `note ${index}`),
+    );
+    const { overlay } = makeOverlayWith({
+      initialQuery: "note",
+      scope: "current",
+      index: undefined,
+      entries,
+    });
     assert.match(overlay.render(120).join("\n"), /showing 500 of 520 matches/u);
     overlay.dispose();
   });

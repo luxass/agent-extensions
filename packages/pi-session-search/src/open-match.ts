@@ -6,6 +6,7 @@
 
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
+
 import { cleanForDisplay, kindLabel } from "./display-text.ts";
 import type { SearchHit } from "./hits.ts";
 import { firstMatchIndex, parseQuery, termPatterns } from "./query.ts";
@@ -59,7 +60,10 @@ export function branchTipOf(entries: readonly unknown[], entryId: string): strin
     const latest = Math.max(latestInSubtree.get(link.id) ?? position, position);
     latestInSubtree.set(link.id, latest);
     if (link.parentId !== null) {
-      latestInSubtree.set(link.parentId, Math.max(latestInSubtree.get(link.parentId) ?? -1, latest));
+      latestInSubtree.set(
+        link.parentId,
+        Math.max(latestInSubtree.get(link.parentId) ?? -1, latest),
+      );
     }
   }
   const children = new Map<string, string[]>();
@@ -117,7 +121,12 @@ interface AnchoredNeedle {
  * argument of a tool call, then the start of the message. Each keeps its
  * position so occurrences before it can be counted.
  */
-function anchoredNeedles(cleaned: string, hit: Pick<SearchHit, "kind" | "fuzzy">, includeStart: boolean, queryText: string): AnchoredNeedle[] {
+function anchoredNeedles(
+  cleaned: string,
+  hit: Pick<SearchHit, "kind" | "fuzzy">,
+  includeStart: boolean,
+  queryText: string,
+): AnchoredNeedle[] {
   const needles: AnchoredNeedle[] = [];
   const patterns = termPatterns(parseQuery(queryText));
   if (patterns.length > 0 && !hit.fuzzy) {
@@ -131,7 +140,10 @@ function anchoredNeedles(cleaned: string, hit: Pick<SearchHit, "kind" | "fuzzy">
     const firstLine = cleaned.split("\n")[0] ?? "";
     const space = firstLine.indexOf(" ");
     if (space > 0) {
-      needles.push({ text: cutAtWord(firstLine.slice(space + 1).trim(), NEEDLE_CHARS), anchor: space + 1 });
+      needles.push({
+        text: cutAtWord(firstLine.slice(space + 1).trim(), NEEDLE_CHARS),
+        anchor: space + 1,
+      });
     }
   }
   if (includeStart) {
@@ -152,7 +164,9 @@ function anchoredNeedles(cleaned: string, hit: Pick<SearchHit, "kind" | "fuzzy">
  * the words at the match, then the start of the message.
  */
 export function transcriptNeedles(hit: SearchHit, queryText: string): string[] {
-  return anchoredNeedles(cleanForDisplay(hit.text), hit, !hit.clippedStart, queryText).map((needle) => needle.text);
+  return anchoredNeedles(cleanForDisplay(hit.text), hit, !hit.clippedStart, queryText).map(
+    (needle) => needle.text,
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -164,7 +178,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * components carry the entry id, tool components carry the tool call id.
  * Shell commands have no identity in the transcript.
  */
-export function transcriptIdentity(entry: unknown, hit: Pick<SearchHit, "entryId" | "kind" | "part">): TranscriptIdentity | undefined {
+export function transcriptIdentity(
+  entry: unknown,
+  hit: Pick<SearchHit, "entryId" | "kind" | "part">,
+): TranscriptIdentity | undefined {
   if (!isRecord(entry) || !isRecord(entry.message)) {
     return undefined;
   }
@@ -174,18 +191,27 @@ export function transcriptIdentity(entry: unknown, hit: Pick<SearchHit, "entryId
     case "assistant":
       return { messageId: hit.entryId };
     case "toolResult":
-      return typeof message.toolCallId === "string" ? { toolCallId: message.toolCallId } : undefined;
+      return typeof message.toolCallId === "string"
+        ? { toolCallId: message.toolCallId }
+        : undefined;
     case "toolCall": {
       // The hit's part counts the text part too; tool call items keep the order of the call blocks.
-      const callIndex = extractSearchableItems(entry).filter((item) => item.kind === "toolCall" && item.part < hit.part).length;
+      const callIndex = extractSearchableItems(entry).filter(
+        (item) => item.kind === "toolCall" && item.part < hit.part,
+      ).length;
       const calls = Array.isArray(message.content)
-        ? message.content.filter((block): block is Record<string, unknown> => isRecord(block) && block.type === "toolCall" && typeof block.name === "string")
+        ? message.content.filter(
+            (block): block is Record<string, unknown> =>
+              isRecord(block) && block.type === "toolCall" && typeof block.name === "string",
+          )
         : [];
       const id = calls[callIndex]?.id;
       return typeof id === "string" ? { toolCallId: id } : undefined;
     }
     case "shell":
       return undefined;
+    default:
+      return hit.kind satisfies never;
   }
 }
 
@@ -197,7 +223,11 @@ export function transcriptIdentity(entry: unknown, hit: Pick<SearchHit, "entryId
  * Returns undefined when the entry is not rendered, for example when a
  * compaction summary replaced it.
  */
-export function buildRevealTarget(contextEntries: readonly unknown[], hit: SearchHit, queryText: string): RevealTarget | undefined {
+export function buildRevealTarget(
+  contextEntries: readonly unknown[],
+  hit: SearchHit,
+  queryText: string,
+): RevealTarget | undefined {
   const position = contextEntries.findIndex((entry) => isRecord(entry) && entry.id === hit.entryId);
   if (position < 0) {
     return undefined;
@@ -224,7 +254,10 @@ export function buildRevealTarget(contextEntries: readonly unknown[], hit: Searc
 
   const needles: TranscriptNeedle[] = anchored.map((needle) => {
     const normalized = normalizeForComparison(needle.text);
-    const occurrenceInMessage = countOccurrences(normalizeForComparison(fullText.slice(0, needle.anchor)), normalized);
+    const occurrenceInMessage = countOccurrences(
+      normalizeForComparison(fullText.slice(0, needle.anchor)),
+      normalized,
+    );
     let before = 0;
     for (const text of earlierTexts) {
       before += countOccurrences(text, normalized);
@@ -235,24 +268,46 @@ export function buildRevealTarget(contextEntries: readonly unknown[], hit: Searc
   return identity === undefined ? { needles } : { identity, needles };
 }
 
-function revealTarget(sessionManager: ExtensionContext["sessionManager"], hit: SearchHit, queryText: string): RevealTarget | undefined {
+function revealTarget(
+  sessionManager: ExtensionContext["sessionManager"],
+  hit: SearchHit,
+  queryText: string,
+): RevealTarget | undefined {
   return buildRevealTarget(sessionManager.buildContextEntries(), hit, queryText);
 }
 
 /** Context methods used after a session switch; the replacement context provides them too. */
-type OpeningContext = Pick<ExtensionCommandContext, "ui" | "sessionManager" | "navigateTree" | "isIdle">;
+type OpeningContext = Pick<
+  ExtensionCommandContext,
+  "ui" | "sessionManager" | "navigateTree" | "isIdle"
+>;
 
-async function revealAndReport(ctx: OpeningContext, tui: TUI | undefined, hit: SearchHit, queryText: string, afterSwitch: boolean): Promise<void> {
+async function revealAndReport(
+  ctx: OpeningContext,
+  tui: TUI | undefined,
+  hit: SearchHit,
+  queryText: string,
+  afterSwitch: boolean,
+): Promise<void> {
   const target = revealTarget(ctx.sessionManager, hit, queryText);
   if (target === undefined) {
-    ctx.ui.notify("That message is folded into a compaction summary, so it is not in the transcript.", "info");
+    ctx.ui.notify(
+      "That message is folded into a compaction summary, so it is not in the transcript.",
+      "info",
+    );
     return;
   }
   const outcome = await revealInTranscript(tui, target, afterSwitch);
   if (outcome === "unsupported") {
-    ctx.ui.notify("Scroll up to find the message. Jumping to it needs fullscreen mode (tuiMode).", "info");
+    ctx.ui.notify(
+      "Scroll up to find the message. Jumping to it needs fullscreen mode (tuiMode).",
+      "info",
+    );
   } else if (outcome === "not-found") {
-    ctx.ui.notify("Could not find the message on screen. It may be inside collapsed tool output.", "info");
+    ctx.ui.notify(
+      "Could not find the message on screen. It may be inside collapsed tool output.",
+      "info",
+    );
   }
 }
 
@@ -274,13 +329,20 @@ async function switchBranch(ctx: OpeningContext, hit: SearchHit): Promise<boolea
     const result = await ctx.navigateTree(tip, { summarize: false });
     return !result.cancelled;
   } catch (error) {
-    ctx.ui.notify(`Could not switch branch: ${error instanceof Error ? error.message : String(error)}`, "error");
+    ctx.ui.notify(
+      `Could not switch branch: ${error instanceof Error ? error.message : String(error)}`,
+      "error",
+    );
     return false;
   }
 }
 
 /** Notifies through a context that may be stale after a session switch. */
-function notifySafely(ctx: Pick<ExtensionCommandContext, "ui">, message: string, type: "info" | "warning" | "error"): void {
+function notifySafely(
+  ctx: Pick<ExtensionCommandContext, "ui">,
+  message: string,
+  type: "info" | "warning" | "error",
+): void {
   try {
     ctx.ui.notify(message, type);
   } catch {
@@ -289,7 +351,12 @@ function notifySafely(ctx: Pick<ExtensionCommandContext, "ui">, message: string,
 }
 
 /** Handles Enter on a hit. Never throws: problems become notifications. */
-export async function openHit(ctx: ExtensionCommandContext, tui: TUI | undefined, hit: SearchHit, queryText: string): Promise<void> {
+export async function openHit(
+  ctx: ExtensionCommandContext,
+  tui: TUI | undefined,
+  hit: SearchHit,
+  queryText: string,
+): Promise<void> {
   const currentFile = ctx.sessionManager.getSessionFile();
   const inCurrentSession = hit.sessionFile === undefined || hit.sessionFile === currentFile;
 
@@ -313,7 +380,10 @@ export async function openHit(ctx: ExtensionCommandContext, tui: TUI | undefined
     return;
   }
   const where = hit.sessionName ?? hit.cwd;
-  const confirmed = await ctx.ui.confirm("Open another session?", `The match is in another session (${where}). Switch to it?`);
+  const confirmed = await ctx.ui.confirm(
+    "Open another session?",
+    `The match is in another session (${where}). Switch to it?`,
+  );
   if (!confirmed) {
     return;
   }
@@ -340,6 +410,10 @@ export async function openHit(ctx: ExtensionCommandContext, tui: TUI | undefined
       notifySafely(ctx, "Session switch was cancelled.", "info");
     }
   } catch (error) {
-    notifySafely(ctx, `Could not open that session: ${error instanceof Error ? error.message : String(error)}`, "error");
+    notifySafely(
+      ctx,
+      `Could not open that session: ${error instanceof Error ? error.message : String(error)}`,
+      "error",
+    );
   }
 }

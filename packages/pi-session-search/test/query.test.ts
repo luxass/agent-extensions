@@ -9,7 +9,7 @@ import {
   parseQuery,
   termPatterns,
   toolNameMatches,
-} from "../query.ts";
+} from "../src/query.ts";
 
 describe("parseQuery", () => {
   it("splits plain words into terms", () => {

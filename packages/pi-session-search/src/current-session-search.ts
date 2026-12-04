@@ -3,8 +3,17 @@
  */
 
 import { fuzzyMatch } from "@earendil-works/pi-tui";
+
 import { type SearchHit, windowAroundMatch } from "./hits.ts";
-import { kindAllowed, matchesItem, parseQuery, type ParsedQuery, type RoleFilter, termPatterns, toolNameMatches } from "./query.ts";
+import {
+  kindAllowed,
+  matchesItem,
+  parseQuery,
+  type ParsedQuery,
+  type RoleFilter,
+  termPatterns,
+  toolNameMatches,
+} from "./query.ts";
 import { extractSearchableItems, type SearchableItem } from "./searchable-text.ts";
 
 /** What the searcher needs to know about the open session. Plain data, so tests can build it. */

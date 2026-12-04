@@ -66,7 +66,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Finds the layout box that renders `scrollView`. */
-function findScrollBox(box: unknown, scrollView: unknown, depth = 0): Record<string, unknown> | undefined {
+function findScrollBox(
+  box: unknown,
+  scrollView: unknown,
+  depth = 0,
+): Record<string, unknown> | undefined {
   if (!isRecord(box) || depth > 64) {
     return undefined;
   }
@@ -107,9 +111,10 @@ function readTranscript(tui: TUI): TranscriptView | undefined {
     if (!rows.every((row) => typeof row === "string")) {
       return undefined;
     }
-    const contentBox = Array.isArray(box.children) ? box.children[0] : undefined;
+    const children: unknown = box.children;
+    const contentBox: unknown = Array.isArray(children) ? (children as unknown[])[0] : undefined;
     const content = isRecord(contentBox) ? contentBox.component : undefined;
-    return { scrollView: scrollView as unknown as ScrollViewLike, rows: rows as string[], content };
+    return { scrollView: scrollView as unknown as ScrollViewLike, rows, content };
   } catch {
     return undefined;
   }
@@ -151,7 +156,11 @@ export function countOccurrences(haystack: string, needle: string): number {
  * or undefined when the needle occurs fewer than `occurrence + 1` times. A
  * missing occurrence is a miss, never a guess at another occurrence.
  */
-export function locateRow(rows: readonly string[], needle: string, occurrence: number): number | undefined {
+export function locateRow(
+  rows: readonly string[],
+  needle: string,
+  occurrence: number,
+): number | undefined {
   const target = normalizeForComparison(needle);
   if (target === "" || occurrence < 0) {
     return undefined;
@@ -189,7 +198,10 @@ export interface ComponentRows {
   count: number;
 }
 
-function componentHasIdentity(component: Record<string, unknown>, identity: TranscriptIdentity): boolean {
+function componentHasIdentity(
+  component: Record<string, unknown>,
+  identity: TranscriptIdentity,
+): boolean {
   if (identity.messageId !== undefined && component.messageId === identity.messageId) {
     return true;
   }
@@ -197,9 +209,17 @@ function componentHasIdentity(component: Record<string, unknown>, identity: Tran
 }
 
 /** The per-child row cache of a pi-tui Container, when it has one that matches its row count. */
-function cachedChildRows(component: Record<string, unknown>, expectedRows: number): Array<{ child: unknown; rows: number }> | undefined {
+function cachedChildRows(
+  component: Record<string, unknown>,
+  expectedRows: number,
+): Array<{ child: unknown; rows: number }> | undefined {
   const cache = component.childLines;
-  if (!isRecord(cache) || !Array.isArray(cache.children) || !Array.isArray(cache.parts) || !Array.isArray(cache.lines)) {
+  if (
+    !isRecord(cache) ||
+    !Array.isArray(cache.children) ||
+    !Array.isArray(cache.parts) ||
+    !Array.isArray(cache.lines)
+  ) {
     return undefined;
   }
   if (cache.children.length !== cache.parts.length || cache.lines.length !== expectedRows) {
@@ -221,11 +241,20 @@ function cachedChildRows(component: Record<string, unknown>, expectedRows: numbe
  * row caches pi-tui containers keep from their last render. Walks only caches
  * whose row counts add up, so a stale cache never yields a wrong row.
  */
-export function findComponentRows(content: unknown, totalRows: number, identity: TranscriptIdentity): ComponentRows | undefined {
+export function findComponentRows(
+  content: unknown,
+  totalRows: number,
+  identity: TranscriptIdentity,
+): ComponentRows | undefined {
   if (identity.messageId === undefined && identity.toolCallId === undefined) {
     return undefined;
   }
-  const visit = (component: unknown, start: number, count: number, depth: number): ComponentRows | undefined => {
+  const visit = (
+    component: unknown,
+    start: number,
+    count: number,
+    depth: number,
+  ): ComponentRows | undefined => {
     if (!isRecord(component) || depth > MAX_COMPONENT_DEPTH) {
       return undefined;
     }
@@ -258,7 +287,11 @@ export function findComponentRows(content: unknown, totalRows: number, identity:
  * refined to the matched text inside it when that text is found there; then
  * the needles, each with its own occurrence count.
  */
-export function locateTarget(rows: readonly string[], content: unknown, target: RevealTarget): number | undefined {
+export function locateTarget(
+  rows: readonly string[],
+  content: unknown,
+  target: RevealTarget,
+): number | undefined {
   if (target.identity !== undefined) {
     const component = findComponentRows(content, rows.length, target.identity);
     if (component !== undefined) {
@@ -291,7 +324,11 @@ function delay(milliseconds: number): Promise<void> {
  * Scrolls the transcript so the target message is near the top. Waits a few
  * frames for pi to re-render after a session or branch switch. Never throws.
  */
-export async function revealInTranscript(tui: TUI | undefined, target: RevealTarget, afterSwitch: boolean): Promise<RevealOutcome> {
+export async function revealInTranscript(
+  tui: TUI | undefined,
+  target: RevealTarget,
+  afterSwitch: boolean,
+): Promise<RevealOutcome> {
   if (tui === undefined) {
     return "unsupported";
   }

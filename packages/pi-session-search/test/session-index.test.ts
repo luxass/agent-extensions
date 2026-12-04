@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { buildMatchExpression, listSessionFiles, SessionIndex } from "../session-index.ts";
+import { buildMatchExpression, listSessionFiles, SessionIndex } from "../src/session-index.ts";
 import {
   assistantEntry,
   header,

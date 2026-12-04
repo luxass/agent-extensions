@@ -94,5 +94,7 @@ export function checkpointDigest(fd: number, offset: number): string {
     return "";
   }
   const start = Math.max(0, offset - CHECKPOINT_BYTES);
-  return createHash("sha1").update(readBytesAt(fd, start, offset - start)).digest("hex");
+  return createHash("sha1")
+    .update(readBytesAt(fd, start, offset - start))
+    .digest("hex");
 }

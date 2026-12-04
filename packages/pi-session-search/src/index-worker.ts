@@ -7,9 +7,10 @@
  */
 
 import { parentPort, workerData } from "node:worker_threads";
+
+import { SessionIndex } from "./session-index.ts";
 import type { WorkerReply, WorkerRequest, WorkerSetup } from "./worker-protocol.ts";
 import { SEARCH_SLOT, STOP_SLOT } from "./worker-protocol.ts";
-import { SessionIndex } from "./session-index.ts";
 
 const port = parentPort;
 const setup = workerData as WorkerSetup;
@@ -58,7 +59,12 @@ function handle(request: WorkerRequest): void {
           shouldStop: () => Atomics.load(signals, SEARCH_SLOT) !== request.requestId,
         });
         if (!result.stopped) {
-          reply({ type: "results", requestId: request.requestId, hits: result.hits, truncated: result.truncated });
+          reply({
+            type: "results",
+            requestId: request.requestId,
+            hits: result.hits,
+            truncated: result.truncated,
+          });
         }
       } catch (error) {
         reply({ type: "failed", requestId: request.requestId, message: describe(error) });

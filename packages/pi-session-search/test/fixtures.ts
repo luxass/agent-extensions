@@ -33,7 +33,11 @@ export function header(id: string, cwd: string): Record<string, unknown> {
   return { type: "session", version: 3, id, timestamp: nextTimestamp(), cwd };
 }
 
-export function userEntry(id: string, parentId: string | null, text: string): Record<string, unknown> {
+export function userEntry(
+  id: string,
+  parentId: string | null,
+  text: string,
+): Record<string, unknown> {
   return {
     type: "message",
     id,
@@ -54,7 +58,12 @@ export function assistantEntry(
     content.push({ type: "text", text });
   }
   toolCalls.forEach((call, index) => {
-    content.push({ type: "toolCall", id: `call-${id}-${index}`, name: call.name, arguments: call.arguments });
+    content.push({
+      type: "toolCall",
+      id: `call-${id}-${index}`,
+      name: call.name,
+      arguments: call.arguments,
+    });
   });
   return {
     type: "message",
@@ -74,7 +83,12 @@ export function assistantEntry(
   };
 }
 
-export function toolResultEntry(id: string, parentId: string | null, toolName: string, text: string): Record<string, unknown> {
+export function toolResultEntry(
+  id: string,
+  parentId: string | null,
+  toolName: string,
+  text: string,
+): Record<string, unknown> {
   return {
     type: "message",
     id,
@@ -84,24 +98,44 @@ export function toolResultEntry(id: string, parentId: string | null, toolName: s
       role: "toolResult",
       toolCallId: `call-${parentId}-0`,
       toolName,
-      content: [{ type: "text", text }, { type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+      content: [
+        { type: "text", text },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+      ],
       isError: false,
       timestamp: clock,
     },
   };
 }
 
-export function shellEntry(id: string, parentId: string | null, command: string, output: string): Record<string, unknown> {
+export function shellEntry(
+  id: string,
+  parentId: string | null,
+  command: string,
+  output: string,
+): Record<string, unknown> {
   return {
     type: "message",
     id,
     parentId,
     timestamp: nextTimestamp(),
-    message: { role: "bashExecution", command, output, exitCode: 0, cancelled: false, truncated: false, timestamp: clock },
+    message: {
+      role: "bashExecution",
+      command,
+      output,
+      exitCode: 0,
+      cancelled: false,
+      truncated: false,
+      timestamp: clock,
+    },
   };
 }
 
-export function nameEntry(id: string, parentId: string | null, name: string): Record<string, unknown> {
+export function nameEntry(
+  id: string,
+  parentId: string | null,
+  name: string,
+): Record<string, unknown> {
   return { type: "session_info", id, parentId, timestamp: nextTimestamp(), name };
 }
 

@@ -47,7 +47,11 @@ export interface TextWindow {
  * Keeps at most `size` characters, starting a little before the first match,
  * so huge tool outputs stay cheap to send, wrap, and render.
  */
-export function windowAroundMatch(text: string, patterns: RegExp[], size = PREVIEW_WINDOW_CHARS): TextWindow {
+export function windowAroundMatch(
+  text: string,
+  patterns: RegExp[],
+  size = PREVIEW_WINDOW_CHARS,
+): TextWindow {
   if (text.length <= size) {
     return { text, clippedStart: false, clippedEnd: false };
   }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CurrentSessionSearcher } from "../current-session-search.ts";
+
+import { CurrentSessionSearcher } from "../src/current-session-search.ts";
 import { assistantEntry, shellEntry, toolResultEntry, userEntry } from "./fixtures.ts";
 
 /**
@@ -14,7 +15,9 @@ function branchedSession(): CurrentSessionSearcher {
     userEntry("u1", null, "Set up the deploy pipeline"),
     assistantEntry("a1", "u1", "Sure, starting with the pipeline config."),
     userEntry("u2", "a1", "Use GitHub Actions for deploy"),
-    assistantEntry("a2", "u2", "Writing the workflow.", [{ name: "write", arguments: { path: ".github/deploy.yml", content: "on: push" } }]),
+    assistantEntry("a2", "u2", "Writing the workflow.", [
+      { name: "write", arguments: { path: ".github/deploy.yml", content: "on: push" } },
+    ]),
     toolResultEntry("r2", "a2", "write", "Wrote .github/deploy.yml"),
     userEntry("u3", "a1", "Actually use a Makefile to deploy"),
     assistantEntry("a3", "u3", "Makefile target added."),
@@ -46,7 +49,10 @@ describe("CurrentSessionSearcher", () => {
   it("returns the newest hits first", () => {
     const outcome = branchedSession().search("deploy", "all");
     const timestamps = outcome.hits.map((hit) => hit.timestamp);
-    assert.deepEqual(timestamps, [...timestamps].sort((left, right) => right - left));
+    assert.deepEqual(
+      timestamps,
+      timestamps.toSorted((left, right) => right - left),
+    );
     assert.equal(outcome.hits[0]?.entryId, "s1");
   });
 
@@ -56,14 +62,29 @@ describe("CurrentSessionSearcher", () => {
       searcher.search("deploy", "user").hits.map((hit) => hit.entryId),
       ["s1", "u3", "u2", "u1"],
     );
-    assert.deepEqual(searcher.search("deploy", "tools").hits.map((hit) => hit.kind).sort(), ["toolCall", "toolResult"]);
-    assert.deepEqual(searcher.search("tr:write deploy", "all").hits.map((hit) => hit.entryId), ["r2"]);
-    assert.deepEqual(searcher.search("a: makefile", "all").hits.map((hit) => hit.entryId), ["a3"]);
+    assert.deepEqual(
+      searcher
+        .search("deploy", "tools")
+        .hits.map((hit) => hit.kind)
+        .toSorted(),
+      ["toolCall", "toolResult"],
+    );
+    assert.deepEqual(
+      searcher.search("tr:write deploy", "all").hits.map((hit) => hit.entryId),
+      ["r2"],
+    );
+    assert.deepEqual(
+      searcher.search("a: makefile", "all").hits.map((hit) => hit.entryId),
+      ["a3"],
+    );
   });
 
   it("requires all terms and honors smart case", () => {
     const searcher = branchedSession();
-    assert.deepEqual(searcher.search("makefile deploy", "all").hits.map((hit) => hit.entryId), ["u3"]);
+    assert.deepEqual(
+      searcher.search("makefile deploy", "all").hits.map((hit) => hit.entryId),
+      ["u3"],
+    );
     assert.equal(searcher.search("Makefile", "all").total, 2);
     assert.equal(searcher.search("MAKEFILE", "all").fuzzy, true);
   });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { extractSearchableItems, formatToolCall } from "../searchable-text.ts";
+
+import { extractSearchableItems, formatToolCall } from "../src/searchable-text.ts";
 import { assistantEntry, nameEntry, shellEntry, toolResultEntry, userEntry } from "./fixtures.ts";
 
 describe("extractSearchableItems", () => {
@@ -44,7 +45,9 @@ describe("extractSearchableItems", () => {
   });
 
   it("numbers parts the same way when the assistant has no text", () => {
-    const items = extractSearchableItems(assistantEntry("a2", "u1", "", [{ name: "bash", arguments: { command: "pwd" } }]));
+    const items = extractSearchableItems(
+      assistantEntry("a2", "u1", "", [{ name: "bash", arguments: { command: "pwd" } }]),
+    );
     assert.equal(items.length, 1);
     assert.equal(items[0]?.part, 0);
     assert.equal(items[0]?.kind, "toolCall");
@@ -68,13 +71,23 @@ describe("extractSearchableItems", () => {
     assert.deepEqual(extractSearchableItems(nameEntry("n1", null, "my session")), []);
     assert.deepEqual(extractSearchableItems({ type: "model_change", id: "m", parentId: null }), []);
     assert.deepEqual(extractSearchableItems(null), []);
-    assert.deepEqual(extractSearchableItems({ type: "message", id: "x", message: { role: "system", content: "prompt" } }), []);
+    assert.deepEqual(
+      extractSearchableItems({
+        type: "message",
+        id: "x",
+        message: { role: "system", content: "prompt" },
+      }),
+      [],
+    );
   });
 });
 
 describe("formatToolCall", () => {
   it("puts the primary argument first, then the rest", () => {
-    assert.equal(formatToolCall("grep", { limit: 5, pattern: "TODO", path: "src" }), "grep src\nlimit: 5\npattern: TODO");
+    assert.equal(
+      formatToolCall("grep", { limit: 5, pattern: "TODO", path: "src" }),
+      "grep src\nlimit: 5\npattern: TODO",
+    );
   });
 
   it("falls back to the first string argument, then to the name alone", () => {
