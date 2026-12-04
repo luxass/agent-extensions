@@ -132,12 +132,11 @@ describe("FinderOverlay", () => {
     overlay.dispose();
   });
 
-  it("shows how many files the index update could not index or left to another pi", async () => {
+  it("shows how many files the index update could not index", async () => {
     const { overlay } = makeOverlay("worker", {
       files: 5,
       updated: 0,
       removed: 0,
-      busy: 1,
       failed: 2,
       stopped: false,
     });
@@ -145,10 +144,7 @@ describe("FinderOverlay", () => {
     await new Promise((resolve) => setImmediate(resolve));
     const text = overlay.render(100).join("\n");
     assert.match(text, /Find in all sessions/u);
-    assert.match(
-      text,
-      /2 file\(s\) could not be indexed · 1 file\(s\) being indexed by another pi/u,
-    );
+    assert.match(text, /2 file\(s\) could not be indexed/u);
     overlay.dispose();
   });
 
@@ -260,7 +256,6 @@ const EMPTY_SUMMARY: SyncSummary = {
   files: 0,
   updated: 0,
   removed: 0,
-  busy: 0,
   failed: 0,
   stopped: false,
 };

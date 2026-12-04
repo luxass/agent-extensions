@@ -29,8 +29,8 @@ let sessionsRoot: string;
 let databasePath: string;
 const openIndexes: SessionIndex[] = [];
 
-function openIndex(ownerId = "owner-a", now?: () => number): SessionIndex {
-  const index = new SessionIndex(databasePath, now === undefined ? { ownerId } : { ownerId, now });
+function openIndex(): SessionIndex {
+  const index = new SessionIndex(databasePath);
   openIndexes.push(index);
   return index;
 }
@@ -72,19 +72,6 @@ function recordIndexedOffsets(index: SessionIndex): number[] {
     return indexLine(fileId, offset, ...rest);
   };
   return offsets;
-}
-
-/** Collects the cache key of every line a search reads from disk and caches from now on. */
-function recordCachedLines(index: SessionIndex): string[] {
-  const keys: string[] = [];
-  const cache = (index as unknown as { lineCache: { set(key: string, items: unknown[]): void } })
-    .lineCache;
-  const set = cache.set.bind(cache);
-  cache.set = (key, items) => {
-    keys.push(key);
-    set(key, items);
-  };
-  return keys;
 }
 
 beforeEach(() => {
@@ -357,8 +344,8 @@ describe("SessionIndex", () => {
   it("reads one snapshot even when another process commits during the search", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "alpha one")]));
-    const searcher = openIndex("searcher");
-    const writer = openIndex("writer");
+    const searcher = openIndex();
+    const writer = openIndex();
     searcher.sync([sessionsRoot]);
 
     let committed = false;
@@ -537,28 +524,24 @@ describe("SessionIndex", () => {
     assert.deepEqual(onActiveBranch(), { u1: true, u2: true, u3: true });
   });
 
-  it("keeps cached lines of a file that only grew", () => {
+  it("keeps finding indexed lines of a file that grew but is not indexed again yet", () => {
     const file = sessionPath("alpha", "s1.jsonl");
-    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "cached message")]));
+    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "first message")]));
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
-    const linesRead = recordCachedLines(index);
     assert.deepEqual(searchIds(index, "message"), ["u1:0"]);
-    assert.equal(linesRead.length, 1);
 
     // Appended but not indexed yet, as while pi writes the current session.
     appendFileSync(file, toJsonl([userEntry("u2", "u1", "another message")]));
     setModified(file, "2026-01-01T00:01:00Z");
     assert.deepEqual(searchIds(index, "message"), ["u1:0"]);
-    assert.equal(linesRead.length, 1, "the cached line is still trusted");
 
     index.sync([sessionsRoot]);
     assert.deepEqual(searchIds(index, "message").toSorted(), ["u1:0", "u2:0"]);
-    assert.equal(linesRead.length, 2, "only the appended line is read");
   });
 
-  it("does not serve cached lines of a file rewritten but not yet indexed again", () => {
+  it("does not show text of a file rewritten but not yet indexed again", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     const original = toJsonl([header("s", "/w"), userEntry("u1", null, "alpha message")]);
     writeFileSync(file, original);
@@ -570,7 +553,7 @@ describe("SessionIndex", () => {
     // Same size, same line offsets, new text. No sync in between.
     writeFileSync(file, original.replace("alpha", "bravo"));
     setModified(file, "2026-01-01T00:01:00Z");
-    assert.deepEqual(searchIds(index, "alpha"), [], "the old cached text is not reported");
+    assert.deepEqual(searchIds(index, "alpha"), [], "the old text is not reported");
 
     // Grown, but the indexed bytes changed too.
     writeFileSync(
@@ -581,7 +564,7 @@ describe("SessionIndex", () => {
     assert.deepEqual(searchIds(index, "alpha"), []);
   });
 
-  it("does not serve cached lines of a deleted file, before or after the next sync", () => {
+  it("does not show text of a deleted file, before or after the next sync", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     const original = toJsonl([header("s", "/w"), userEntry("u1", null, "alpha message")]);
     writeFileSync(file, original);
@@ -597,7 +580,7 @@ describe("SessionIndex", () => {
     );
 
     // A new file at the same path with the same layout. File systems often reuse the
-    // inode, and SQLite may reuse the row id; neither may revive the cached line.
+    // inode, and SQLite may reuse the row id; neither may revive the old text.
     index.sync([sessionsRoot]);
     writeFileSync(file, original.replace("alpha", "bravo"));
     index.sync([sessionsRoot]);
@@ -643,13 +626,16 @@ describe("SessionIndex", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     const transcript = toJsonl([header("s", "/w"), userEntry("u1", null, "elusive text")]);
     writeFileSync(file, transcript);
+    setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
 
     // Caught halfway through a rewrite: the indexed byte range no longer holds a whole line.
     truncateSync(file, statSync(file).size - 10);
     assert.deepEqual(searchIds(index, "elusive"), []);
+    // Back to the bytes and modification time the index saw. The index is not updated in between.
     writeFileSync(file, transcript);
+    setModified(file, "2026-01-01T00:00:00Z");
     assert.deepEqual(searchIds(index, "elusive"), ["u1:0"]);
   });
 
@@ -707,8 +693,8 @@ describe("SessionIndex", () => {
       file,
       toJsonl([header("s", "/w"), userEntry("u1", null, "one"), userEntry("u2", "u1", "two")]),
     );
-    const first = openIndex("process-1");
-    const second = openIndex("process-2");
+    const first = openIndex();
+    const second = openIndex();
 
     first.sync([sessionsRoot]);
     assert.equal(
@@ -721,25 +707,6 @@ describe("SessionIndex", () => {
     first.sync([sessionsRoot]);
     assert.equal(first.stats().items, 3);
     assert.deepEqual(searchIds(first, "three"), ["u3:0"]);
-  });
-
-  it("skips a file another live process has claimed, and takes over an expired claim", () => {
-    const file = sessionPath("alpha", "s1.jsonl");
-    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "claimed text")]));
-    let now = 1_000_000;
-    const holder = openIndex("holder", () => now);
-    const other = openIndex("other", () => now);
-
-    // Simulate a holder that crashed mid-file: claim taken, nothing indexed.
-    (holder as unknown as { claim(path: string): boolean }).claim(file);
-    const busy = other.sync([sessionsRoot]);
-    assert.equal(busy.busy, 1);
-    assert.equal(other.stats().items, 0);
-
-    now += 61_000;
-    const resumed = other.sync([sessionsRoot]);
-    assert.equal(resumed.busy, 0);
-    assert.equal(other.stats().items, 1);
   });
 
   it("stops between transactions when asked", () => {

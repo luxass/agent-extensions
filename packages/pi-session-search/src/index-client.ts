@@ -4,7 +4,6 @@
  * touches SQLite or reads session files.
  */
 
-import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 
 import type { SearchHit } from "./hits.ts";
@@ -84,11 +83,7 @@ class IndexWorker {
   ) {
     const sharedSignals = new SharedArrayBuffer(SIGNAL_SLOTS * Int32Array.BYTES_PER_ELEMENT);
     this.signals = new Int32Array(sharedSignals);
-    const setup: WorkerSetup = {
-      databasePath,
-      ownerId: `${process.pid}:${randomUUID()}`,
-      signals: sharedSignals,
-    };
+    const setup: WorkerSetup = { databasePath, signals: sharedSignals };
     // stdout and stderr are captured so warnings never draw over pi's screen.
     this.worker = new Worker(indexWorkerLoaderSource(), {
       eval: true,

@@ -71,7 +71,7 @@ describe("index worker", () => {
     );
 
     // Opening the index creates its tables. Then SQLite is told to refuse one of the files.
-    new SessionIndex(refusing.databasePath, { ownerId: "test" }).close();
+    new SessionIndex(refusing.databasePath).close();
     const database = new DatabaseSync(refusing.databasePath);
     database.exec(
       `CREATE TRIGGER refuse_one_file BEFORE INSERT ON session_files WHEN NEW.path LIKE '%refused.jsonl'
@@ -140,7 +140,6 @@ describe("index worker loader", () => {
         eval: true,
         workerData: {
           databasePath: join(temp.path, "index.sqlite"),
-          ownerId: "loader-test",
           signals,
         },
         stderr: true,

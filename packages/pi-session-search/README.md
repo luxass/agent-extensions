@@ -67,4 +67,4 @@ Scrolling to the message needs Pi's fullscreen mode (`tuiMode: "fullscreen"`, th
 - It stores no message text. It keeps a case-folded trigram index and the position of each message in its session file. Every candidate is read back from the session file and checked with the same rules as `/find`, so both scopes match the same way.
 - It updates in a background worker a few seconds after Pi starts, and on each `/find-all`. Updates read only what was appended since the last one. A file that was replaced, shrank, or was rewritten is indexed again, and a search never shows text that is no longer in its file.
 - Terms shorter than three characters cannot use the trigram index. They are checked against the most recent messages only. When that cuts a search short, the match count ends with `+`, such as `200+ matches`.
-- Several Pi processes can share the index. Each file is indexed by one process at a time.
+- Several Pi processes can share the index, and no message is indexed twice.

@@ -10,8 +10,6 @@ import type { SyncProgress, SyncSummary } from "./session-index.ts";
 /** Passed as workerData. */
 export interface WorkerSetup {
   databasePath: string;
-  /** Identifies this pi process in file claims. */
-  ownerId: string;
   /**
    * Shared Int32 slots the main thread writes while the worker is busy:
    * the newest search request id, and a stop flag for indexing.

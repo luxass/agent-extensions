@@ -27,7 +27,7 @@ function describe(error: unknown): string {
 
 function openIndex(): SessionIndex {
   if (index === undefined) {
-    index = new SessionIndex(setup.databasePath, { ownerId: setup.ownerId });
+    index = new SessionIndex(setup.databasePath);
   }
   return index;
 }
