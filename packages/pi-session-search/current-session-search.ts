@@ -1,0 +1,126 @@
+/**
+ * /find: searches the current session in memory, across every branch.
+ */
+
+import { fuzzyMatch } from "@earendil-works/pi-tui";
+import { type SearchHit, windowAroundMatch } from "./hits.ts";
+import { kindAllowed, matchesItem, parseQuery, type ParsedQuery, type RoleFilter, termPatterns, toolNameMatches } from "./query.ts";
+import { extractSearchableItems, type SearchableItem } from "./searchable-text.ts";
+
+/** What the searcher needs to know about the open session. Plain data, so tests can build it. */
+export interface CurrentSessionSnapshot {
+  sessionFile: string | undefined;
+  sessionId: string;
+  sessionName?: string;
+  cwd: string;
+  /** Every entry of the session file, in file order. */
+  entries: readonly unknown[];
+  /** Entry ids on the branch that is open now. */
+  activeEntryIds: ReadonlySet<string>;
+}
+
+export interface SearchOutcome {
+  hits: SearchHit[];
+  /** Number of matches, which can exceed hits.length. */
+  total: number;
+  /** True when no literal match existed and the hits come from the fuzzy fallback. */
+  fuzzy: boolean;
+}
+
+/** How much of each message the fuzzy fallback looks at. */
+const FUZZY_PREFIX_CHARS = 160;
+
+export class CurrentSessionSearcher {
+  private readonly snapshot: CurrentSessionSnapshot;
+  /** Newest first, which is the result order. */
+  private readonly items: SearchableItem[];
+
+  constructor(snapshot: CurrentSessionSnapshot) {
+    this.snapshot = snapshot;
+    const items: SearchableItem[] = [];
+    for (const entry of snapshot.entries) {
+      items.push(...extractSearchableItems(entry));
+    }
+    items.reverse();
+    // Entries are in append order; a stable sort keeps that order for equal timestamps.
+    items.sort((left, right) => right.timestamp - left.timestamp);
+    this.items = items;
+  }
+
+  /** True when the entry is on the branch that is open now. */
+  isOnActiveBranch(entryId: string): boolean {
+    return this.snapshot.activeEntryIds.has(entryId);
+  }
+
+  /** Number of searchable items, for the picker's status line. */
+  get size(): number {
+    return this.items.length;
+  }
+
+  search(queryText: string, roleFilter: RoleFilter, limit = 500): SearchOutcome {
+    const query = parseQuery(queryText);
+    const patterns = termPatterns(query);
+    const hits: SearchHit[] = [];
+    let total = 0;
+
+    for (const item of this.items) {
+      if (!matchesItem(item, query, roleFilter, patterns)) {
+        continue;
+      }
+      total += 1;
+      if (hits.length < limit) {
+        hits.push(this.toHit(item, patterns, false));
+      }
+    }
+
+    if (total === 0 && query.terms.length > 0) {
+      return this.fuzzySearch(query, roleFilter, limit);
+    }
+    return { hits, total, fuzzy: false };
+  }
+
+  /** Fallback when nothing matches literally: fuzzy-match the start of each message. */
+  private fuzzySearch(query: ParsedQuery, roleFilter: RoleFilter, limit: number): SearchOutcome {
+    const scored: Array<{ item: SearchableItem; score: number; order: number }> = [];
+    this.items.forEach((item, order) => {
+      if (!kindAllowed(item.kind, query, roleFilter)) {
+        return;
+      }
+      if (query.toolName !== undefined && !toolNameMatches(item.toolName, query.toolName)) {
+        return;
+      }
+      const result = fuzzyMatch(query.fuzzyText, item.text.slice(0, FUZZY_PREFIX_CHARS));
+      if (result.matches) {
+        scored.push({ item, score: result.score, order });
+      }
+    });
+    scored.sort((left, right) => left.score - right.score || left.order - right.order);
+    const hits = scored.slice(0, limit).map(({ item }) => this.toHit(item, [], true));
+    return { hits, total: scored.length, fuzzy: true };
+  }
+
+  private toHit(item: SearchableItem, patterns: RegExp[], fuzzy: boolean): SearchHit {
+    const window = windowAroundMatch(item.text, patterns);
+    const hit: SearchHit = {
+      sessionFile: this.snapshot.sessionFile,
+      sessionId: this.snapshot.sessionId,
+      cwd: this.snapshot.cwd,
+      entryId: item.entryId,
+      part: item.part,
+      kind: item.kind,
+      timestamp: item.timestamp,
+      onActiveBranch: this.snapshot.activeEntryIds.has(item.entryId),
+      text: window.text,
+      clippedStart: window.clippedStart,
+      clippedEnd: window.clippedEnd,
+      fuzzy,
+    };
+    if (this.snapshot.sessionName !== undefined) {
+      hit.sessionName = this.snapshot.sessionName;
+    }
+    if (item.toolName !== undefined) {
+      hit.toolName = item.toolName;
+    }
+    return hit;
+  }
+}

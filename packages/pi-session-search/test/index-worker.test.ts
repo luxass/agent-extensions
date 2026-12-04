@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, before, describe, it } from "node:test";
+import { IndexSearcher, IndexUpdater } from "../index-client.ts";
+import { SessionIndex, type SyncProgress } from "../session-index.ts";
+import { assistantEntry, header, makeTempDir, toJsonl, userEntry } from "./fixtures.ts";
+
+describe("index worker", () => {
+  let temp: { path: string; remove: () => void };
+  let location: { databasePath: string; sessionRoots: string[] };
+  let sessionFile: string;
+
+  before(() => {
+    temp = makeTempDir();
+    const sessionsRoot = join(temp.path, "sessions");
+    mkdirSync(join(sessionsRoot, "--project--"), { recursive: true });
+    sessionFile = join(sessionsRoot, "--project--", "s1.jsonl");
+    writeFileSync(
+      sessionFile,
+      toJsonl([
+        header("s1", "/work/project"),
+        userEntry("u1", null, "how do workers load typescript"),
+        assistantEntry("a1", "u1", "Node strips the types before running the worker."),
+      ]),
+    );
+    location = { databasePath: join(temp.path, "cache", "index.sqlite"), sessionRoots: [sessionsRoot] };
+  });
+
+  after(() => {
+    temp.remove();
+  });
+
+  it("indexes off the main thread, reports progress, and shares a running update", async () => {
+    const updater = new IndexUpdater(location);
+    const progress: SyncProgress[] = [];
+    updater.onProgress((step) => progress.push(step));
+    const first = updater.update();
+    const second = updater.update();
+    assert.equal(first, second);
+    assert.equal(updater.isRunning, true);
+    const summary = await first;
+    assert.equal(summary.files, 1);
+    assert.equal(summary.updated, 1);
+    assert.deepEqual(progress.at(-1), { done: 1, total: 1, changed: true });
+    assert.equal(updater.isRunning, false);
+  });
+
+  it("counts a file that fails to index and still indexes the others", async () => {
+    const sessionsRoot = join(temp.path, "refusing", "sessions");
+    mkdirSync(sessionsRoot, { recursive: true });
+    const refusing = { databasePath: join(temp.path, "refusing", "index.sqlite"), sessionRoots: [sessionsRoot] };
+    writeFileSync(join(sessionsRoot, "refused.jsonl"), toJsonl([header("r", "/work"), userEntry("r1", null, "never indexed")]));
+    writeFileSync(join(sessionsRoot, "accepted.jsonl"), toJsonl([header("a", "/work"), userEntry("a1", null, "indexed")]));
+
+    // Opening the index creates its tables. Then SQLite is told to refuse one of the files.
+    new SessionIndex(refusing.databasePath, { ownerId: "test" }).close();
+    const database = new DatabaseSync(refusing.databasePath);
+    database.exec(
+      `CREATE TRIGGER refuse_one_file BEFORE INSERT ON session_files WHEN NEW.path LIKE '%refused.jsonl'
+       BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`,
+    );
+    database.close();
+
+    const summary = await new IndexUpdater(refusing).update();
+    assert.equal(summary.files, 2);
+    assert.equal(summary.updated, 1);
+    assert.equal(summary.failed, 1);
+  });
+
+  it("searches in a worker and sees appended messages after the next update", async () => {
+    const searcher = new IndexSearcher(location);
+    try {
+      const reply = await searcher.search("worker", "all", 10);
+      assert.deepEqual(reply?.hits.map((hit) => hit.entryId).sort(), ["a1", "u1"]);
+
+      appendFileSync(sessionFile, toJsonl([userEntry("u2", "a1", "thanks, worker")]));
+      await new IndexUpdater(location).update();
+      const after = await searcher.search("thanks", "user", 10);
+      assert.deepEqual(after?.hits.map((hit) => hit.entryId), ["u2"]);
+    } finally {
+      searcher.close();
+    }
+  });
+
+  it("resolves a superseded search to undefined", async () => {
+    const searcher = new IndexSearcher(location);
+    try {
+      const older = searcher.search("worker", "all", 10);
+      const newer = searcher.search("typescript", "all", 10);
+      assert.equal(await older, undefined);
+      assert.deepEqual((await newer)?.hits.map((hit) => hit.entryId), ["u1"]);
+    } finally {
+      searcher.close();
+    }
+  });
+});

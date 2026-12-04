@@ -1,0 +1,557 @@
+/**
+ * The /find and /find-all picker: a query prompt, a result list, and a
+ * preview of the selected match. It searches the current session in memory
+ * and all sessions through the index worker, and never blocks on the index.
+ */
+
+import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { type Component, type Focusable, Input, matchesKey, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { CurrentSessionSearcher } from "./current-session-search.ts";
+import { kindLabel, previewLines, relativeAge, sessionLabel, snippetLine, truncateStart } from "./display-text.ts";
+import { hitKey, type SearchHit } from "./hits.ts";
+import type { IndexSearcher, IndexUpdater } from "./index-client.ts";
+import { parseQuery, ROLE_FILTERS, type RoleFilter, termPatterns } from "./query.ts";
+import type { SyncProgress } from "./session-index.ts";
+
+export type FinderScope = "current" | "all";
+
+export interface FinderOptions {
+  tui: TUI;
+  theme: Theme;
+  keybindings: KeybindingsManager;
+  done: (hit: SearchHit | undefined) => void;
+  scope: FinderScope;
+  initialQuery: string;
+  current: CurrentSessionSearcher;
+  /** Index access for the all-sessions scope. Undefined when the index cannot run. */
+  index: { searcher: IndexSearcher; updater: IndexUpdater } | undefined;
+  currentSessionFile: string | undefined;
+  homeDirectory: string;
+}
+
+/** Results requested from the index per search. */
+const INDEX_RESULT_LIMIT = 200;
+/** Wait after a keystroke before searching, so fast typing sends one search. */
+const CURRENT_DEBOUNCE_MS = 30;
+const INDEX_DEBOUNCE_MS = 90;
+/** Least time between result refreshes while the index is being updated. */
+const INDEX_REFRESH_MS = 1200;
+/** Rows of context kept above the first match when a preview opens. */
+const PREVIEW_CONTEXT_ROWS = 2;
+
+const ROLE_FILTER_LABELS: Record<RoleFilter, string> = {
+  all: "all",
+  user: "user",
+  assistant: "assistant",
+  tools: "tools",
+};
+
+export class FinderOverlay implements Component, Focusable {
+  private readonly options: FinderOptions;
+  private readonly input: Input;
+  private scope: FinderScope;
+  private roleFilter: RoleFilter = "all";
+  private hits: SearchHit[] = [];
+  private total = 0;
+  private truncated = false;
+  private fuzzy = false;
+  private searching = false;
+  private errorMessage: string | undefined;
+  private selected = 0;
+  private listTop = 0;
+  private previewTop: number | undefined;
+  private previewCache: { key: string; width: number; lines: string[]; firstMatchRow: number } | undefined;
+  private indexProgress: SyncProgress | undefined;
+  private indexNote: string | undefined;
+  private searchTimer: ReturnType<typeof setTimeout> | undefined;
+  private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastIndexRefresh = 0;
+  private stopListening: (() => void) | undefined;
+  private closed = false;
+  private listHeight = 5;
+  private previewHeight = 5;
+  private _focused = false;
+
+  constructor(options: FinderOptions) {
+    this.options = options;
+    this.scope = options.index === undefined ? "current" : options.scope;
+    this.input = new Input({ prompt: "› " });
+    this.input.setValue(options.initialQuery);
+    if (this.scope === "all") {
+      this.startIndexUpdate();
+    }
+    this.runSearch();
+  }
+
+  /** The query as typed, used to find the message in the transcript after Enter. */
+  get queryText(): string {
+    return this.input.getValue();
+  }
+
+  get focused(): boolean {
+    return this._focused;
+  }
+
+  set focused(value: boolean) {
+    this._focused = value;
+    this.input.focused = value;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Searching
+
+  private scheduleSearch(): void {
+    if (this.searchTimer !== undefined) {
+      clearTimeout(this.searchTimer);
+    }
+    const delay = this.scope === "current" ? CURRENT_DEBOUNCE_MS : INDEX_DEBOUNCE_MS;
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = undefined;
+      this.runSearch();
+    }, delay);
+  }
+
+  private runSearch(): void {
+    if (this.closed) {
+      return;
+    }
+    const queryText = this.input.getValue();
+    this.errorMessage = undefined;
+    if (this.scope === "current") {
+      const outcome = this.options.current.search(queryText, this.roleFilter);
+      this.searching = false;
+      this.showResults(outcome.hits, outcome.total, false, outcome.fuzzy);
+      return;
+    }
+
+    const index = this.options.index;
+    if (index === undefined) {
+      return;
+    }
+    this.searching = true;
+    this.requestRender();
+    const scopeAtStart = this.scope;
+    index.searcher.search(queryText, this.roleFilter, INDEX_RESULT_LIMIT).then(
+      (reply) => {
+        // undefined means a newer search replaced this one.
+        if (reply === undefined || this.closed || this.scope !== scopeAtStart) {
+          return;
+        }
+        this.searching = false;
+        const hits = reply.hits.map((hit) => this.withLiveBranch(hit));
+        this.showResults(hits, hits.length, reply.truncated, false);
+      },
+      (error: unknown) => {
+        if (this.closed) {
+          return;
+        }
+        this.searching = false;
+        this.errorMessage = `Index search failed: ${error instanceof Error ? error.message : String(error)}`;
+        this.showResults([], 0, false, false);
+      },
+    );
+  }
+
+  /**
+   * The index guesses the active branch from the end of the file. For the open
+   * session the live branch is known, so use it.
+   */
+  private withLiveBranch(hit: SearchHit): SearchHit {
+    if (hit.sessionFile === undefined || hit.sessionFile !== this.options.currentSessionFile) {
+      return hit;
+    }
+    return { ...hit, onActiveBranch: this.options.current.isOnActiveBranch(hit.entryId) };
+  }
+
+  private showResults(hits: SearchHit[], total: number, truncated: boolean, fuzzy: boolean): void {
+    const previous = this.hits[this.selected];
+    this.hits = hits;
+    this.total = total;
+    this.truncated = truncated;
+    this.fuzzy = fuzzy;
+    let nextSelected = 0;
+    if (previous !== undefined) {
+      const key = hitKey(previous);
+      const kept = hits.findIndex((hit) => hitKey(hit) === key);
+      nextSelected = kept >= 0 ? kept : 0;
+    }
+    this.select(nextSelected);
+    this.requestRender();
+  }
+
+  private startIndexUpdate(): void {
+    const index = this.options.index;
+    if (index === undefined) {
+      return;
+    }
+    if (this.stopListening === undefined) {
+      this.stopListening = index.updater.onProgress((progress) => {
+        this.indexProgress = progress;
+        if (progress.changed) {
+          this.scheduleIndexRefresh();
+        }
+        this.requestRender();
+      });
+    }
+    this.indexProgress = index.updater.progress;
+    this.indexNote = undefined;
+    index.updater.update().then(
+      (summary) => {
+        this.indexProgress = undefined;
+        const notes: string[] = [];
+        if (summary.failed > 0) {
+          notes.push(`${summary.failed} file(s) could not be indexed`);
+        }
+        if (summary.busy > 0) {
+          notes.push(`${summary.busy} file(s) being indexed by another pi`);
+        }
+        if (notes.length > 0) {
+          this.indexNote = notes.join(" · ");
+        }
+        if (summary.updated > 0 || summary.removed > 0) {
+          this.scheduleIndexRefresh(true);
+        }
+        this.requestRender();
+      },
+      (error: unknown) => {
+        this.indexProgress = undefined;
+        this.indexNote = `index update failed: ${error instanceof Error ? error.message : String(error)}`;
+        this.requestRender();
+      },
+    );
+  }
+
+  /** Refreshes all-sessions results as new index data lands, at most every INDEX_REFRESH_MS. */
+  private scheduleIndexRefresh(immediate = false): void {
+    if (this.scope !== "all" || this.closed || this.refreshTimer !== undefined) {
+      return;
+    }
+    const wait = immediate ? 0 : Math.max(0, this.lastIndexRefresh + INDEX_REFRESH_MS - Date.now());
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      this.lastIndexRefresh = Date.now();
+      if (this.searchTimer === undefined) {
+        this.runSearch();
+      }
+    }, wait);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Input
+
+  handleInput(data: string): void {
+    const { keybindings } = this.options;
+    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || keybindings.matches(data, "tui.select.cancel")) {
+      this.close(undefined);
+      return;
+    }
+    if (matchesKey(data, "enter") || keybindings.matches(data, "tui.select.confirm")) {
+      const hit = this.hits[this.selected];
+      if (hit !== undefined) {
+        this.close(hit);
+      }
+      return;
+    }
+    if (matchesKey(data, "up") || matchesKey(data, "ctrl+p") || matchesKey(data, "ctrl+k") || keybindings.matches(data, "tui.select.up")) {
+      this.select(this.selected - 1);
+    } else if (matchesKey(data, "down") || matchesKey(data, "ctrl+n") || matchesKey(data, "ctrl+j") || keybindings.matches(data, "tui.select.down")) {
+      this.select(this.selected + 1);
+    } else if (matchesKey(data, "pageUp") || keybindings.matches(data, "tui.select.pageUp")) {
+      this.select(this.selected - this.listHeight);
+    } else if (matchesKey(data, "pageDown") || keybindings.matches(data, "tui.select.pageDown")) {
+      this.select(this.selected + this.listHeight);
+    } else if (matchesKey(data, "ctrl+u")) {
+      this.scrollPreview(-Math.max(1, Math.floor(this.previewHeight / 2)));
+    } else if (matchesKey(data, "ctrl+d")) {
+      this.scrollPreview(Math.max(1, Math.floor(this.previewHeight / 2)));
+    } else if (matchesKey(data, "shift+tab")) {
+      this.cycleRoleFilter(-1);
+    } else if (matchesKey(data, "tab")) {
+      this.cycleRoleFilter(1);
+    } else if (matchesKey(data, "ctrl+s")) {
+      this.toggleScope();
+    } else {
+      const before = this.input.getValue();
+      this.input.handleInput(data);
+      if (this.input.getValue() !== before) {
+        this.scheduleSearch();
+      }
+    }
+    this.requestRender();
+  }
+
+  private select(index: number): void {
+    const last = this.hits.length - 1;
+    const next = last < 0 ? 0 : Math.max(0, Math.min(last, index));
+    if (next !== this.selected) {
+      this.previewTop = undefined;
+    }
+    this.selected = next;
+    if (this.selected < this.listTop) {
+      this.listTop = this.selected;
+    } else if (this.selected >= this.listTop + this.listHeight) {
+      this.listTop = this.selected - this.listHeight + 1;
+    }
+    this.listTop = Math.max(0, Math.min(this.listTop, Math.max(0, this.hits.length - this.listHeight)));
+  }
+
+  private scrollPreview(rows: number): void {
+    const preview = this.previewCache;
+    if (preview === undefined) {
+      return;
+    }
+    const current = this.previewTop ?? this.initialPreviewTop(preview.firstMatchRow);
+    const maxTop = Math.max(0, preview.lines.length - this.previewHeight);
+    this.previewTop = Math.max(0, Math.min(maxTop, current + rows));
+  }
+
+  private cycleRoleFilter(step: number): void {
+    const position = ROLE_FILTERS.indexOf(this.roleFilter);
+    const next = (position + step + ROLE_FILTERS.length) % ROLE_FILTERS.length;
+    this.roleFilter = ROLE_FILTERS[next] ?? "all";
+    this.runSearch();
+  }
+
+  private toggleScope(): void {
+    if (this.options.index === undefined) {
+      this.errorMessage = "The all-sessions index is not available.";
+      return;
+    }
+    this.scope = this.scope === "current" ? "all" : "current";
+    this.hits = [];
+    this.selected = 0;
+    this.listTop = 0;
+    this.previewTop = undefined;
+    if (this.scope === "all" && !this.options.index.updater.isRunning) {
+      this.startIndexUpdate();
+    }
+    this.runSearch();
+  }
+
+  private close(hit: SearchHit | undefined): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    this.dispose();
+    this.options.done(hit);
+  }
+
+  dispose(): void {
+    if (this.searchTimer !== undefined) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = undefined;
+    }
+    if (this.refreshTimer !== undefined) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = undefined;
+    }
+    this.stopListening?.();
+    this.stopListening = undefined;
+  }
+
+  private requestRender(): void {
+    if (!this.closed) {
+      this.options.tui.requestRender();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendering
+
+  invalidate(): void {
+    this.previewCache = undefined;
+    this.input.invalidate();
+  }
+
+  render(width: number): string[] {
+    const { theme } = this.options;
+    const inner = Math.max(10, width - 4);
+    const totalHeight = Math.max(14, Math.floor(this.options.tui.terminal.rows * 0.85));
+    // Rows used by borders, the prompt, separators, and the hint line.
+    const fixedRows = 7;
+    const flexible = Math.max(6, totalHeight - fixedRows);
+    this.listHeight = Math.max(3, Math.floor(flexible * 0.45));
+    this.previewHeight = Math.max(3, flexible - this.listHeight);
+    this.select(this.selected);
+
+    const border = (text: string): string => theme.fg("border", text);
+    const row = (content: string): string => {
+      const fitted = truncateToWidth(content, inner);
+      const padding = " ".repeat(Math.max(0, inner - visibleWidth(fitted)));
+      return `${border("│")} ${fitted}${padding} ${border("│")}`;
+    };
+    const rule = (label: string): string => {
+      const title = label === "" ? "" : ` ${label} `;
+      const fitted = truncateToWidth(title, inner);
+      return border(`├─${fitted}${"─".repeat(Math.max(0, inner - visibleWidth(fitted)))}─┤`);
+    };
+
+    const lines: string[] = [];
+    const title = truncateToWidth(` ${this.titleText()} `, inner);
+    lines.push(border(`╭─${title}${"─".repeat(Math.max(0, inner - visibleWidth(title)))}─╮`));
+    lines.push(row(this.input.render(inner)[0] ?? ""));
+    lines.push(rule(this.statusText()));
+    lines.push(...this.renderList(inner).map(row));
+    lines.push(rule(this.previewTitle()));
+    lines.push(...this.renderPreview(inner).map(row));
+    lines.push(rule(""));
+    lines.push(row(theme.fg("dim", this.hintText())));
+    lines.push(border(`╰${"─".repeat(inner + 2)}╯`));
+    return lines;
+  }
+
+  private titleText(): string {
+    const { theme } = this.options;
+    const scope = this.scope === "current" ? "Find in this session" : "Find in all sessions";
+    const role = this.roleFilter === "all" ? "" : theme.fg("warning", ` [${ROLE_FILTER_LABELS[this.roleFilter]}]`);
+    return `${theme.fg("accent", theme.bold(scope))}${role}`;
+  }
+
+  private statusText(): string {
+    const { theme } = this.options;
+    const parts: string[] = [];
+    if (this.errorMessage !== undefined) {
+      parts.push(theme.fg("error", this.errorMessage));
+    } else if (this.searching && this.hits.length === 0) {
+      parts.push("searching…");
+    } else {
+      const count = this.truncated ? `${this.hits.length}+` : String(this.total);
+      parts.push(`${count} ${this.total === 1 && !this.truncated ? "match" : "matches"}`);
+      if (this.fuzzy) {
+        parts.push(theme.fg("warning", "fuzzy"));
+      }
+      if (this.searching) {
+        parts.push("searching…");
+      }
+    }
+    if (this.scope === "all") {
+      if (this.indexProgress !== undefined) {
+        parts.push(`indexing ${this.indexProgress.done}/${this.indexProgress.total}`);
+      } else if (this.indexNote !== undefined) {
+        parts.push(this.indexNote);
+      }
+    }
+    return theme.fg("muted", parts.join(" · "));
+  }
+
+  private hintText(): string {
+    return "↑↓ move · tab role · ^s scope · ^u/^d preview · enter open · esc close";
+  }
+
+  private highlight = (part: string): string => {
+    const { theme } = this.options;
+    return theme.fg("warning", theme.bold(part));
+  };
+
+  private renderList(width: number): string[] {
+    const { theme } = this.options;
+    const rows: string[] = [];
+    const patterns = termPatterns(parseQuery(this.input.getValue()));
+    const now = Date.now();
+    const roleWidth = 13;
+
+    for (let offset = 0; offset < this.listHeight; offset += 1) {
+      const index = this.listTop + offset;
+      const hit = this.hits[index];
+      if (hit === undefined) {
+        rows.push(offset === 0 && this.hits.length === 0 && !this.searching ? theme.fg("dim", "  no matches") : "");
+        continue;
+      }
+      const isSelected = index === this.selected;
+      const marker = isSelected ? theme.fg("accent", "▸ ") : "  ";
+      const role = truncateToWidth(kindLabel(hit), roleWidth, "…", true);
+
+      const metaParts: string[] = [];
+      if (!hit.onActiveBranch) {
+        metaParts.push("branch");
+      }
+      if (this.scope === "all") {
+        const label = hit.sessionFile !== undefined && hit.sessionFile === this.options.currentSessionFile
+          ? "this session"
+          : sessionLabel(hit, this.options.homeDirectory);
+        metaParts.push(truncateStart(label, Math.max(8, Math.floor(width * 0.25))));
+      }
+      metaParts.push(relativeAge(hit.timestamp, now).padStart(3));
+      const meta = metaParts.join("  ");
+
+      const snippetWidth = Math.max(4, width - 2 - roleWidth - 1 - visibleWidth(meta) - 2);
+      const snippet = snippetLine(hit.text, patterns, snippetWidth, this.highlight);
+      const gap = " ".repeat(Math.max(1, snippetWidth - visibleWidth(snippet) + 1));
+      const roleColored = theme.fg(roleColor(hit.kind), role);
+      let line = `${marker}${roleColored} ${snippet}${gap}${theme.fg("dim", meta)}`;
+      line = truncateToWidth(line, width);
+      if (isSelected) {
+        line = selectedRow(theme, line + " ".repeat(Math.max(0, width - visibleWidth(line))));
+      }
+      rows.push(line);
+    }
+    return rows;
+  }
+
+  private previewTitle(): string {
+    const { theme } = this.options;
+    const hit = this.hits[this.selected];
+    if (hit === undefined) {
+      return "";
+    }
+    const parts = [kindLabel(hit)];
+    if (hit.timestamp > 0) {
+      parts.push(new Date(hit.timestamp).toLocaleString());
+    }
+    if (this.scope === "all") {
+      parts.push(sessionLabel(hit, this.options.homeDirectory));
+    }
+    if (!hit.onActiveBranch) {
+      parts.push("on another branch");
+    }
+    return theme.fg("muted", parts.join(" · "));
+  }
+
+  private renderPreview(width: number): string[] {
+    const hit = this.hits[this.selected];
+    if (hit === undefined) {
+      return Array.from({ length: this.previewHeight }, () => "");
+    }
+    const key = `${hitKey(hit)}|${this.input.getValue()}`;
+    if (this.previewCache === undefined || this.previewCache.key !== key || this.previewCache.width !== width) {
+      const patterns = termPatterns(parseQuery(this.input.getValue()));
+      const built = previewLines(hit, patterns, width, this.highlight);
+      this.previewCache = { key, width, lines: built.lines, firstMatchRow: built.firstMatchRow };
+    }
+    const preview = this.previewCache;
+    const maxTop = Math.max(0, preview.lines.length - this.previewHeight);
+    const top = Math.min(maxTop, this.previewTop ?? this.initialPreviewTop(preview.firstMatchRow));
+    const rows = preview.lines.slice(top, top + this.previewHeight);
+    while (rows.length < this.previewHeight) {
+      rows.push("");
+    }
+    return rows;
+  }
+
+  private initialPreviewTop(firstMatchRow: number): number {
+    return Math.max(0, firstMatchRow - PREVIEW_CONTEXT_ROWS);
+  }
+}
+
+/**
+ * Paints the selected row. Truncation inserts full style resets, which would
+ * end the background early, so the background is applied again after each one.
+ */
+function selectedRow(theme: Theme, line: string): string {
+  const background = theme.getBgAnsi("selectedBg");
+  return theme.bg("selectedBg", line.replaceAll("\u001b[0m", `\u001b[0m${background}`));
+}
+
+function roleColor(kind: SearchHit["kind"]): "accent" | "success" | "muted" | "warning" {
+  switch (kind) {
+    case "user":
+      return "accent";
+    case "assistant":
+      return "success";
+    case "shell":
+      return "warning";
+    default:
+      return "muted";
+  }
+}

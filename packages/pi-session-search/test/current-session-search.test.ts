@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { CurrentSessionSearcher } from "../current-session-search.ts";
+import { assistantEntry, shellEntry, toolResultEntry, userEntry } from "./fixtures.ts";
+
+/**
+ * A session with two branches below u1:
+ *   u1 ─ a1 ─ u2 ─ a2 ─ r2      (old branch)
+ *          └─ u3 ─ a3            (active branch)
+ * plus a shell command s1 after a3.
+ */
+function branchedSession(): CurrentSessionSearcher {
+  const entries = [
+    userEntry("u1", null, "Set up the deploy pipeline"),
+    assistantEntry("a1", "u1", "Sure, starting with the pipeline config."),
+    userEntry("u2", "a1", "Use GitHub Actions for deploy"),
+    assistantEntry("a2", "u2", "Writing the workflow.", [{ name: "write", arguments: { path: ".github/deploy.yml", content: "on: push" } }]),
+    toolResultEntry("r2", "a2", "write", "Wrote .github/deploy.yml"),
+    userEntry("u3", "a1", "Actually use a Makefile to deploy"),
+    assistantEntry("a3", "u3", "Makefile target added."),
+    shellEntry("s1", "a3", "make deploy", "deployed ok"),
+  ];
+  const active = new Set(["u1", "a1", "u3", "a3", "s1"]);
+  return new CurrentSessionSearcher({
+    sessionFile: "/tmp/session.jsonl",
+    sessionId: "session-1",
+    cwd: "/work/project",
+    entries,
+    activeEntryIds: active,
+  });
+}
+
+describe("CurrentSessionSearcher", () => {
+  it("searches every branch and marks hits off the active branch", () => {
+    const outcome = branchedSession().search("deploy", "all");
+    const byId = new Map(outcome.hits.map((hit) => [`${hit.entryId}:${hit.part}`, hit]));
+    assert.equal(outcome.fuzzy, false);
+    assert.ok(byId.has("u2:0"));
+    assert.ok(byId.has("u3:0"));
+    assert.equal(byId.get("u2:0")?.onActiveBranch, false);
+    assert.equal(byId.get("u3:0")?.onActiveBranch, true);
+    assert.equal(byId.get("a2:1")?.kind, "toolCall");
+    assert.equal(byId.get("r2:0")?.toolName, "write");
+  });
+
+  it("returns the newest hits first", () => {
+    const outcome = branchedSession().search("deploy", "all");
+    const timestamps = outcome.hits.map((hit) => hit.timestamp);
+    assert.deepEqual(timestamps, [...timestamps].sort((left, right) => right - left));
+    assert.equal(outcome.hits[0]?.entryId, "s1");
+  });
+
+  it("applies the role filter and role prefixes", () => {
+    const searcher = branchedSession();
+    assert.deepEqual(
+      searcher.search("deploy", "user").hits.map((hit) => hit.entryId),
+      ["s1", "u3", "u2", "u1"],
+    );
+    assert.deepEqual(searcher.search("deploy", "tools").hits.map((hit) => hit.kind).sort(), ["toolCall", "toolResult"]);
+    assert.deepEqual(searcher.search("tr:write deploy", "all").hits.map((hit) => hit.entryId), ["r2"]);
+    assert.deepEqual(searcher.search("a: makefile", "all").hits.map((hit) => hit.entryId), ["a3"]);
+  });
+
+  it("requires all terms and honors smart case", () => {
+    const searcher = branchedSession();
+    assert.deepEqual(searcher.search("makefile deploy", "all").hits.map((hit) => hit.entryId), ["u3"]);
+    assert.equal(searcher.search("Makefile", "all").total, 2);
+    assert.equal(searcher.search("MAKEFILE", "all").fuzzy, true);
+  });
+
+  it("falls back to fuzzy matching on the start of each message", () => {
+    const outcome = branchedSession().search("stp dply", "all");
+    assert.equal(outcome.fuzzy, true);
+    assert.equal(outcome.hits[0]?.entryId, "u1");
+    assert.ok(outcome.hits.every((hit) => hit.fuzzy));
+  });
+
+  it("lists everything for an empty query", () => {
+    const searcher = branchedSession();
+    const outcome = searcher.search("", "all");
+    assert.equal(outcome.total, searcher.size);
+    assert.equal(outcome.fuzzy, false);
+  });
+
+  it("limits returned hits but reports the full count", () => {
+    const outcome = branchedSession().search("deploy", "all", 2);
+    assert.equal(outcome.hits.length, 2);
+    assert.ok(outcome.total > 2);
+  });
+});
