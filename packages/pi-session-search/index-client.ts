@@ -25,8 +25,13 @@ export interface IndexLocation {
   sessionRoots: string[];
 }
 
+/**
+ * The worker starts through a small JavaScript loader. Node will not strip
+ * TypeScript types under node_modules, where pi installs packages, so the
+ * loader strips them for this package's own files.
+ */
 function workerScriptPath(): string {
-  return fileURLToPath(new URL("./index-worker.ts", import.meta.url));
+  return fileURLToPath(new URL("./index-worker-loader.mjs", import.meta.url));
 }
 
 /** One worker thread plus the shared slots used to stop or supersede its work. */
@@ -136,41 +141,49 @@ export class IndexUpdater {
     }
     this.latest = undefined;
     this.stopRequested = false;
-    const running = new Promise<SyncSummary>((resolve, reject) => {
-      let settled = false;
-      const finish = (outcome: () => void): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        this.worker?.close();
-        this.worker = undefined;
-        this.running = undefined;
-        outcome();
-      };
-      try {
-        this.worker = new IndexWorker(
-          this.location.databasePath,
-          (reply) => {
-            if (reply.type === "progress") {
-              this.latest = { done: reply.done, total: reply.total, changed: reply.changed };
-              for (const listener of this.listeners) {
-                listener(this.latest);
-              }
-            } else if (reply.type === "synced") {
-              finish(() => resolve(reply.summary));
-            } else if (reply.type === "failed") {
-              finish(() => reject(new Error(reply.message)));
-            }
-          },
-          (message) => finish(() => reject(new Error(message))),
-        );
-        this.worker.send({ type: "sync", roots: this.location.sessionRoots });
-      } catch (error) {
-        finish(() => reject(error instanceof Error ? error : new Error(String(error))));
-      }
+    let resolve: (summary: SyncSummary) => void = () => undefined;
+    let reject: (error: Error) => void = () => undefined;
+    const running = new Promise<SyncSummary>((resolveRunning, rejectRunning) => {
+      resolve = resolveRunning;
+      reject = rejectRunning;
     });
+    // Publish the running update before the worker starts, so a worker that
+    // fails at once still clears it and the next update can start fresh.
     this.running = running;
+    let settled = false;
+    const finish = (outcome: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      this.worker?.close();
+      this.worker = undefined;
+      if (this.running === running) {
+        this.running = undefined;
+      }
+      outcome();
+    };
+    try {
+      this.worker = new IndexWorker(
+        this.location.databasePath,
+        (reply) => {
+          if (reply.type === "progress") {
+            this.latest = { done: reply.done, total: reply.total, changed: reply.changed };
+            for (const listener of this.listeners) {
+              listener(this.latest);
+            }
+          } else if (reply.type === "synced") {
+            finish(() => resolve(reply.summary));
+          } else if (reply.type === "failed") {
+            finish(() => reject(new Error(reply.message)));
+          }
+        },
+        (message) => finish(() => reject(new Error(message))),
+      );
+      this.worker.send({ type: "sync", roots: this.location.sessionRoots });
+    } catch (error) {
+      finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+    }
     return running;
   }
 
