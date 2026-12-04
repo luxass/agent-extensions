@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { findTermRanges, isEmptyQuery, matchesItem, parseQuery, termPatterns, toolNameMatches } from "../query.ts";
+
+import {
+  findTermRanges,
+  foldForIndex,
+  isEmptyQuery,
+  matchesItem,
+  parseQuery,
+  termPatterns,
+  toolNameMatches,
+} from "../query.ts";
 
 describe("parseQuery", () => {
   it("splits plain words into terms", () => {
@@ -106,6 +115,48 @@ describe("matchesItem", () => {
     assert.equal(matchesItem(result, parseQuery("t:read"), "all"), false);
     assert.equal(toolNameMatches("Bash", "bash"), true);
     assert.equal(toolNameMatches("rebash", "bash"), false);
+  });
+});
+
+describe("foldForIndex", () => {
+  it("maps every member of a case-folding class to the same text", () => {
+    assert.equal(foldForIndex("k"), foldForIndex("\u212a"), "Kelvin sign");
+    assert.equal(foldForIndex("s"), foldForIndex("\u017f"), "long s");
+    assert.equal(foldForIndex("σ"), foldForIndex("ς"), "final sigma");
+    assert.equal(foldForIndex("ß"), foldForIndex("\u1e9e"), "capital sharp s");
+    assert.equal(foldForIndex("é"), foldForIndex("É"));
+  });
+
+  it("keeps every case-insensitive match a substring of the folded text", () => {
+    // Every character with a case mapping, and the characters those mappings produce.
+    const cased = new Set<string>();
+    for (let codePoint = 0; codePoint <= 0x10ffff; codePoint += 1) {
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+        continue;
+      }
+      const character = String.fromCodePoint(codePoint);
+      const lower = character.toLowerCase();
+      const upper = character.toUpperCase();
+      if (lower !== character || upper !== character) {
+        cased.add(character);
+        for (const produced of Array.from(lower + upper)) {
+          cased.add(produced);
+        }
+      }
+    }
+    const characters = [...cased];
+    const failures: string[] = [];
+    for (const term of characters) {
+      // The escaped term from termPatterns(), forced case-insensitive even for uppercase terms.
+      const pattern = termPatterns(parseQuery(term))[0];
+      const insensitive = new RegExp(pattern?.source ?? "", "iu");
+      for (const text of characters) {
+        if (insensitive.test(text) && !foldForIndex(text).includes(foldForIndex(term))) {
+          failures.push(`${term} ~ ${text}`);
+        }
+      }
+    }
+    assert.deepEqual(failures, []);
   });
 });
 

@@ -156,11 +156,33 @@ export function parseQuery(input: string): ParsedQuery {
 
 /** True when the query has no terms and no filters, so it matches everything. */
 export function isEmptyQuery(query: ParsedQuery): boolean {
-  return query.terms.length === 0 && query.kinds === undefined && query.toolName === undefined && query.cwd === undefined;
+  return (
+    query.terms.length === 0 &&
+    query.kinds === undefined &&
+    query.toolName === undefined &&
+    query.cwd === undefined
+  );
 }
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/**
+ * Folds text for the /find-all substring index, so the index can find
+ * candidates for the case-insensitive matching done by termPatterns().
+ *
+ * termPatterns() uses the `iu` flags, which compare characters by Unicode
+ * simple case folding. Lowercasing and then uppercasing maps every character
+ * of one such folding class to the same text: `k`, `K`, and the Kelvin sign
+ * all become `K`, and `s`, `S`, and the long s all become `S`. Whenever a term
+ * matches a text under `iu`, the folded term is therefore a substring of the
+ * folded text. The reverse need not hold, because the folding can be looser
+ * (`ß` becomes `SS`), so the index only finds candidates and matchesItem()
+ * decides. The fold is used only for index lookups, never for display.
+ */
+export function foldForIndex(text: string): string {
+  return text.toLowerCase().toUpperCase();
 }
 
 /** Builds one global regular expression per term, honoring smart case. */

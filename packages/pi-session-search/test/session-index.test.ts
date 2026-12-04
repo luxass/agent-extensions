@@ -1,10 +1,28 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it } from "node:test";
+
 import { buildMatchExpression, listSessionFiles, SessionIndex } from "../session-index.ts";
-import { assistantEntry, header, makeTempDir, nameEntry, toJsonl, toolResultEntry, userEntry } from "./fixtures.ts";
+import {
+  assistantEntry,
+  header,
+  makeTempDir,
+  nameEntry,
+  toJsonl,
+  toolResultEntry,
+  userEntry,
+} from "./fixtures.ts";
 
 let temp: { path: string; remove: () => void };
 let sessionsRoot: string;
@@ -23,8 +41,14 @@ function sessionPath(project: string, name: string): string {
   return join(directory, name);
 }
 
-function searchIds(index: SessionIndex, queryText: string, roleFilter: "all" | "user" | "assistant" | "tools" = "all"): string[] {
-  return index.search({ queryText, roleFilter, limit: 100 }).hits.map((hit) => `${hit.entryId}:${hit.part}`);
+function searchIds(
+  index: SessionIndex,
+  queryText: string,
+  roleFilter: "all" | "user" | "assistant" | "tools" = "all",
+): string[] {
+  return index
+    .search({ queryText, roleFilter, limit: 100 })
+    .hits.map((hit) => `${hit.entryId}:${hit.part}`);
 }
 
 /**
@@ -39,13 +63,28 @@ function setModified(file: string, isoTime: string): void {
 /** Collects the byte offset of every line the index reads from now on. */
 function recordIndexedOffsets(index: SessionIndex): number[] {
   const offsets: number[] = [];
-  const internals = index as unknown as { indexLine(fileId: number, offset: number, ...rest: unknown[]): boolean };
-  const indexLine = internals.indexLine;
+  const internals = index as unknown as {
+    indexLine(fileId: number, offset: number, ...rest: unknown[]): boolean;
+  };
+  const indexLine = internals.indexLine.bind(index);
   internals.indexLine = (fileId, offset, ...rest) => {
     offsets.push(offset);
-    return indexLine.call(index, fileId, offset, ...rest);
+    return indexLine(fileId, offset, ...rest);
   };
   return offsets;
+}
+
+/** Collects the cache key of every line a search reads from disk and caches from now on. */
+function recordCachedLines(index: SessionIndex): string[] {
+  const keys: string[] = [];
+  const cache = (index as unknown as { lineCache: { set(key: string, items: unknown[]): void } })
+    .lineCache;
+  const set = cache.set.bind(cache);
+  cache.set = (key, items) => {
+    keys.push(key);
+    set(key, items);
+  };
+  return keys;
 }
 
 beforeEach(() => {
@@ -70,14 +109,38 @@ describe("listSessionFiles", () => {
     writeFileSync(join(sessionsRoot, "notes.txt"), "");
     mkdirSync(join(sessionsRoot, "--work--", "deeper"), { recursive: true });
     writeFileSync(join(sessionsRoot, "--work--", "deeper", "too-deep.jsonl"), "");
-    assert.deepEqual(listSessionFiles([sessionsRoot]).sort(), [nested, join(sessionsRoot, "top.jsonl")].sort());
+    assert.deepEqual(
+      listSessionFiles([sessionsRoot]).toSorted(),
+      [nested, join(sessionsRoot, "top.jsonl")].toSorted(),
+    );
   });
 });
 
 describe("buildMatchExpression", () => {
-  it("makes one prefix phrase per term and skips terms without words", () => {
-    assert.equal(buildMatchExpression(["foo.bar", "-->", "baz"]), '"foo bar"* AND "baz"*');
-    assert.equal(buildMatchExpression(["->"]), undefined);
+  it("looks up every folded trigram of every term, punctuation included", () => {
+    assert.equal(
+      buildMatchExpression(["foo.b", "-->", "baz"]),
+      '"FOO" AND "OO." AND "O.B" AND "-->" AND "BAZ"',
+    );
+  });
+
+  it("leaves terms shorter than three characters to the exact check", () => {
+    assert.equal(buildMatchExpression(["->", "ab"]), undefined);
+    assert.equal(buildMatchExpression(["ab", "cde"]), '"CDE"');
+  });
+
+  it("counts characters, not UTF-16 units, and escapes quotes", () => {
+    assert.equal(buildMatchExpression(["🎉🎉"]), undefined);
+    assert.equal(buildMatchExpression(["a🎉b"]), '"A🎉B"');
+    assert.equal(buildMatchExpression(['a"b']), '"A""B"');
+  });
+
+  it("spreads a bounded number of trigrams over a long term, keeping both ends", () => {
+    const expression = buildMatchExpression(["abcdefghijklmnopqrstuvwxyz0123456789"]) ?? "";
+    const trigrams = expression.split(" AND ");
+    assert.equal(trigrams.length, 24);
+    assert.equal(trigrams[0], '"ABC"');
+    assert.equal(trigrams.at(-1), '"789"');
   });
 });
 
@@ -89,7 +152,9 @@ describe("SessionIndex", () => {
       toJsonl([
         header("session-alpha", "/work/alpha"),
         userEntry("u1", null, "Where is the retry logic?"),
-        assistantEntry("a1", "u1", "The retry logic lives in client.ts", [{ name: "read", arguments: { path: "src/client.ts" } }]),
+        assistantEntry("a1", "u1", "The retry logic lives in client.ts", [
+          { name: "read", arguments: { path: "src/client.ts" } },
+        ]),
         toolResultEntry("r1", "a1", "read", "export function retryRequest() {}"),
       ]),
     );
@@ -99,7 +164,7 @@ describe("SessionIndex", () => {
     assert.equal(summary.updated, 1);
     assert.deepEqual(index.stats(), { files: 1, items: 4 });
 
-    assert.deepEqual(searchIds(index, "retry logic").sort(), ["a1:0", "u1:0"]);
+    assert.deepEqual(searchIds(index, "retry logic").toSorted(), ["a1:0", "u1:0"]);
     // FTS finds "retry" as a prefix of "retryRequest"; the exact check keeps it.
     assert.deepEqual(searchIds(index, "retryreq"), ["r1:0"]);
     assert.deepEqual(searchIds(index, "tc:read client"), ["a1:1"]);
@@ -127,12 +192,208 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
     assert.deepEqual(searchIds(index, "Session"), ["u2:0"]);
     assert.deepEqual(searchIds(index, '"session search"'), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "earch").length, 0, "FTS matches word starts only");
+    assert.deepEqual(
+      searchIds(index, "earch").toSorted(),
+      ["u1:0", "u2:0"],
+      "terms match mid-word",
+    );
+    assert.deepEqual(searchIds(index, "ession").toSorted(), ["u1:0", "u2:0"]);
+    assert.deepEqual(searchIds(index, "ession lis"), ["u2:0"]);
+    assert.deepEqual(searchIds(index, "ESSION"), [], "uppercase in a term makes it case-sensitive");
+  });
+
+  it("matches the same substrings as /find: mid-word, punctuation, phrases, and short terms", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(
+      file,
+      toJsonl([
+        header("s", "/w"),
+        userEntry("u1", null, "call retryRequest() --> ok"),
+        userEntry("u2", "u1", "a->b and x.y"),
+        userEntry("u3", "u2", "nothing here"),
+      ]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    assert.deepEqual(searchIds(index, "request"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "tryReq"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "tryreq"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "TRYREQ"), []);
+    assert.deepEqual(searchIds(index, "()"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "-->"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "->").toSorted(), ["u1:0", "u2:0"]);
+    assert.deepEqual(searchIds(index, '"st() -"'), ["u1:0"]);
+    assert.deepEqual(searchIds(index, '"() ok"'), [], "a phrase is one literal term");
+    assert.deepEqual(searchIds(index, "x.y"), ["u2:0"]);
+    assert.deepEqual(searchIds(index, "x"), ["u2:0"]);
+    assert.deepEqual(
+      searchIds(index, "a").toSorted(),
+      ["u1:0", "u2:0"],
+      "one character matches anywhere",
+    );
+    assert.deepEqual(searchIds(index, "y re"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "he"), ["u3:0"]);
+  });
+
+  it("matches Unicode text with the same case folding as /find", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(
+      file,
+      toJsonl([
+        header("s", "/w"),
+        userEntry("u1", null, "Visit the CAFÉ today"),
+        userEntry("u2", "u1", "Straße und Maſs"),
+        userEntry("u3", "u2", "ΟΔΟΣ οδός"),
+        userEntry("u4", "u3", "全文検索機能を追加"),
+        userEntry("u5", "u4", "party 🎉🎊 time"),
+        userEntry("u6", "u5", "4 \u212Aelvin"),
+      ]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    assert.deepEqual(searchIds(index, "café"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "afé t"), ["u1:0"]);
+    assert.deepEqual(searchIds(index, "Café"), [], "smart case applies to accented letters");
+    assert.deepEqual(searchIds(index, "straße"), ["u2:0"]);
+    assert.deepEqual(searchIds(index, "mass"), ["u2:0"], "long s folds to s");
+    assert.deepEqual(searchIds(index, "οδος"), ["u3:0"], "final sigma folds to sigma");
+    assert.deepEqual(searchIds(index, "索機能"), ["u4:0"]);
+    assert.deepEqual(
+      searchIds(index, "検索"),
+      ["u4:0"],
+      "two characters fall back to verification",
+    );
+    assert.deepEqual(searchIds(index, "🎉🎊"), ["u5:0"]);
+    assert.deepEqual(searchIds(index, "y 🎉"), ["u5:0"]);
+    assert.deepEqual(searchIds(index, "kelvin"), ["u6:0"], "the Kelvin sign folds to k");
+  });
+
+  it("filters by tool name with Unicode lowercasing and the part after __", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(
+      file,
+      toJsonl([
+        header("s", "/w"),
+        toolResultEntry("r1", null, "Größe", "measured output"),
+        toolResultEntry("r2", "r1", "mcp__server__Bash", "shell output"),
+        toolResultEntry("r3", "r2", "rebash", "other output"),
+      ]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    assert.deepEqual(searchIds(index, "tr:größe output"), ["r1:0"]);
+    assert.deepEqual(searchIds(index, "t:GRÖSSE"), [], "tool names compare lowercased, not folded");
+    assert.deepEqual(searchIds(index, "t:bash utput"), ["r2:0"]);
+    assert.deepEqual(searchIds(index, "t:mcp__server__bash"), ["r2:0"]);
+    assert.deepEqual(searchIds(index, "tc:bash"), []);
+  });
+
+  it("marks a short-term search truncated when it stops at its bound of lines", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    const entries = [header("s", "/w"), userEntry("old", null, "needle qz")];
+    for (let number = 0; number < 4100; number += 1) {
+      entries.push(userEntry(`n${number}`, number === 0 ? "old" : `n${number - 1}`, "filler"));
+    }
+    writeFileSync(file, toJsonl(entries));
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+
+    const short = index.search({ queryText: "qz", roleFilter: "all", limit: 100 });
+    assert.deepEqual(short.hits, []);
+    assert.equal(short.truncated, true, "the bound is reported, not hidden");
+
+    // The same text with a trigram skips the filler and finds the old message.
+    const long = index.search({ queryText: "dle qz", roleFilter: "all", limit: 100 });
+    assert.deepEqual(
+      long.hits.map((hit) => hit.entryId),
+      ["old"],
+    );
+    assert.equal(long.truncated, false);
+  });
+
+  it("reports truncation only when another candidate exists past the limit", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(
+      file,
+      toJsonl([header("s", "/w"), userEntry("u1", null, "word"), userEntry("u2", "u1", "word")]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    assert.equal(index.search({ queryText: "word", roleFilter: "all", limit: 2 }).truncated, false);
+    const limited = index.search({ queryText: "word", roleFilter: "all", limit: 1 });
+    assert.deepEqual(
+      limited.hits.map((hit) => hit.entryId),
+      ["u2"],
+      "newest first",
+    );
+    assert.equal(limited.truncated, true);
+  });
+
+  it("stops a search when asked, before reading further candidates", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(
+      file,
+      toJsonl([header("s", "/w"), userEntry("u1", null, "word"), userEntry("u2", "u1", "word")]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    let checks = 0;
+    const result = index.search({
+      queryText: "word",
+      roleFilter: "all",
+      limit: 10,
+      shouldStop: () => {
+        checks += 1;
+        return checks > 1;
+      },
+    });
+    assert.equal(result.stopped, true);
+    assert.deepEqual(
+      result.hits.map((hit) => hit.entryId),
+      ["u2"],
+    );
+  });
+
+  it("reads one snapshot even when another process commits during the search", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "alpha one")]));
+    const searcher = openIndex("searcher");
+    const writer = openIndex("writer");
+    searcher.sync([sessionsRoot]);
+
+    let committed = false;
+    const during = searcher.search({
+      queryText: "alpha",
+      roleFilter: "all",
+      limit: 10,
+      shouldStop: () => {
+        if (!committed) {
+          committed = true;
+          appendFileSync(file, toJsonl([userEntry("u2", "u1", "alpha two")]));
+          assert.equal(writer.sync([sessionsRoot]).updated, 1);
+        }
+        return false;
+      },
+    });
+    assert.equal(committed, true);
+    assert.deepEqual(
+      during.hits.map((hit) => hit.entryId),
+      ["u1"],
+      "the search keeps the snapshot it started with",
+    );
+    assert.deepEqual(
+      searchIds(searcher, "alpha").toSorted(),
+      ["u1:0", "u2:0"],
+      "the next search sees the commit",
+    );
   });
 
   it("indexes only appended lines on the next run and waits for unfinished lines", () => {
     const file = sessionPath("alpha", "s1.jsonl");
-    writeFileSync(file, toJsonl([header("s", "/work/alpha"), userEntry("u1", null, "first message")]));
+    writeFileSync(
+      file,
+      toJsonl([header("s", "/work/alpha"), userEntry("u1", null, "first message")]),
+    );
     const index = openIndex();
     index.sync([sessionsRoot]);
     assert.equal(index.stats().items, 1);
@@ -165,12 +426,19 @@ describe("SessionIndex", () => {
     setModified(file, "2026-01-01T00:01:00Z");
     assert.equal(index.sync([sessionsRoot]).updated, 1);
     assert.deepEqual(offsetsRead, [sizeBeforeAppend], "earlier lines are not read again");
-    assert.deepEqual(searchIds(index, "message").sort(), ["u1:0", "u2:0"]);
+    assert.deepEqual(searchIds(index, "message").toSorted(), ["u1:0", "u2:0"]);
   });
 
   it("re-indexes a file that shrank", () => {
     const file = sessionPath("alpha", "s1.jsonl");
-    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "alpha one"), userEntry("u2", "u1", "alpha two")]));
+    writeFileSync(
+      file,
+      toJsonl([
+        header("s", "/w"),
+        userEntry("u1", null, "alpha one"),
+        userEntry("u2", "u1", "alpha two"),
+      ]),
+    );
     const index = openIndex();
     index.sync([sessionsRoot]);
     assert.equal(index.stats().items, 2);
@@ -189,7 +457,14 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
 
     // Same path, longer content, different bytes before the old end.
-    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "rewritten text"), userEntry("u2", "u1", "more")]));
+    writeFileSync(
+      file,
+      toJsonl([
+        header("s", "/w"),
+        userEntry("u1", null, "rewritten text"),
+        userEntry("u2", "u1", "more"),
+      ]),
+    );
     index.sync([sessionsRoot]);
     assert.deepEqual(searchIds(index, "original"), []);
     assert.deepEqual(searchIds(index, "rewritten"), ["u1:0"]);
@@ -197,7 +472,14 @@ describe("SessionIndex", () => {
 
     // Replaced through a rename, as atomic writers do.
     const replacement = join(temp.path, "replacement.jsonl");
-    writeFileSync(replacement, toJsonl([header("s", "/w"), userEntry("u5", null, "replacement text"), userEntry("u6", "u5", "x")]));
+    writeFileSync(
+      replacement,
+      toJsonl([
+        header("s", "/w"),
+        userEntry("u5", null, "replacement text"),
+        userEntry("u6", "u5", "x"),
+      ]),
+    );
     renameSync(replacement, file);
     index.sync([sessionsRoot]);
     assert.deepEqual(searchIds(index, "rewritten"), []);
@@ -253,6 +535,79 @@ describe("SessionIndex", () => {
     setModified(file, "2026-01-01T00:01:00Z");
     index.sync([sessionsRoot]);
     assert.deepEqual(onActiveBranch(), { u1: true, u2: true, u3: true });
+  });
+
+  it("keeps cached lines of a file that only grew", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "cached message")]));
+    setModified(file, "2026-01-01T00:00:00Z");
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    const linesRead = recordCachedLines(index);
+    assert.deepEqual(searchIds(index, "message"), ["u1:0"]);
+    assert.equal(linesRead.length, 1);
+
+    // Appended but not indexed yet, as while pi writes the current session.
+    appendFileSync(file, toJsonl([userEntry("u2", "u1", "another message")]));
+    setModified(file, "2026-01-01T00:01:00Z");
+    assert.deepEqual(searchIds(index, "message"), ["u1:0"]);
+    assert.equal(linesRead.length, 1, "the cached line is still trusted");
+
+    index.sync([sessionsRoot]);
+    assert.deepEqual(searchIds(index, "message").toSorted(), ["u1:0", "u2:0"]);
+    assert.equal(linesRead.length, 2, "only the appended line is read");
+  });
+
+  it("does not serve cached lines of a file rewritten but not yet indexed again", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    const original = toJsonl([header("s", "/w"), userEntry("u1", null, "alpha message")]);
+    writeFileSync(file, original);
+    setModified(file, "2026-01-01T00:00:00Z");
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    assert.deepEqual(searchIds(index, "alpha"), ["u1:0"]);
+
+    // Same size, same line offsets, new text. No sync in between.
+    writeFileSync(file, original.replace("alpha", "bravo"));
+    setModified(file, "2026-01-01T00:01:00Z");
+    assert.deepEqual(searchIds(index, "alpha"), [], "the old cached text is not reported");
+
+    // Grown, but the indexed bytes changed too.
+    writeFileSync(
+      file,
+      `${original.replace("alpha", "bravo")}${toJsonl([userEntry("u2", "u1", "tail")])}`,
+    );
+    setModified(file, "2026-01-01T00:02:00Z");
+    assert.deepEqual(searchIds(index, "alpha"), []);
+  });
+
+  it("does not serve cached lines of a deleted file, before or after the next sync", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    const original = toJsonl([header("s", "/w"), userEntry("u1", null, "alpha message")]);
+    writeFileSync(file, original);
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    assert.deepEqual(searchIds(index, "alpha"), ["u1:0"]);
+
+    rmSync(file);
+    assert.deepEqual(
+      searchIds(index, "alpha"),
+      [],
+      "a deleted file has no hits before the next sync",
+    );
+
+    // A new file at the same path with the same layout. File systems often reuse the
+    // inode, and SQLite may reuse the row id; neither may revive the cached line.
+    index.sync([sessionsRoot]);
+    writeFileSync(file, original.replace("alpha", "bravo"));
+    index.sync([sessionsRoot]);
+    const recycled = index.search({ queryText: "message", roleFilter: "all", limit: 10 }).hits;
+    assert.deepEqual(
+      recycled.map((hit) => hit.entryId),
+      ["u1"],
+    );
+    assert.match(recycled[0]?.text ?? "", /bravo/u);
+    assert.deepEqual(searchIds(index, "alpha"), []);
   });
 
   it("drops deleted files", () => {
@@ -332,8 +687,12 @@ describe("SessionIndex", () => {
     const index = openIndex();
     index.sync([sessionsRoot]);
 
-    const alphaHits = index.search({ queryText: "cwd:alpha topic", roleFilter: "all", limit: 10 }).hits;
-    assert.deepEqual(alphaHits.map((hit) => hit.entryId).sort(), ["u1", "u2", "u3"]);
+    const alphaHits = index.search({
+      queryText: "cwd:alpha topic",
+      roleFilter: "all",
+      limit: 10,
+    }).hits;
+    assert.deepEqual(alphaHits.map((hit) => hit.entryId).toSorted(), ["u1", "u2", "u3"]);
     assert.ok(alphaHits.every((hit) => hit.sessionName === "Alpha work"));
     const active = new Map(alphaHits.map((hit) => [hit.entryId, hit.onActiveBranch]));
     assert.deepEqual(Object.fromEntries(active), { u1: true, u2: false, u3: true });
@@ -344,12 +703,19 @@ describe("SessionIndex", () => {
 
   it("lets two processes share the index without indexing a file twice", () => {
     const file = sessionPath("alpha", "s1.jsonl");
-    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "one"), userEntry("u2", "u1", "two")]));
+    writeFileSync(
+      file,
+      toJsonl([header("s", "/w"), userEntry("u1", null, "one"), userEntry("u2", "u1", "two")]),
+    );
     const first = openIndex("process-1");
     const second = openIndex("process-2");
 
     first.sync([sessionsRoot]);
-    assert.equal(second.sync([sessionsRoot]).updated, 0, "the second process sees the first one's offset");
+    assert.equal(
+      second.sync([sessionsRoot]).updated,
+      0,
+      "the second process sees the first one's offset",
+    );
     appendFileSync(file, toJsonl([userEntry("u3", "u2", "three")]));
     second.sync([sessionsRoot]);
     first.sync([sessionsRoot]);
@@ -378,7 +744,10 @@ describe("SessionIndex", () => {
 
   it("stops between transactions when asked", () => {
     for (let fileNumber = 0; fileNumber < 3; fileNumber += 1) {
-      writeFileSync(sessionPath("alpha", `s${fileNumber}.jsonl`), toJsonl([header(`s${fileNumber}`, "/w"), userEntry(`u${fileNumber}`, null, "text")]));
+      writeFileSync(
+        sessionPath("alpha", `s${fileNumber}.jsonl`),
+        toJsonl([header(`s${fileNumber}`, "/w"), userEntry(`u${fileNumber}`, null, "text")]),
+      );
     }
     const index = openIndex();
     let calls = 0;
@@ -408,5 +777,27 @@ describe("SessionIndex", () => {
     assert.deepEqual(reopened.stats(), { files: 0, items: 0 });
     reopened.sync([sessionsRoot]);
     assert.deepEqual(searchIds(reopened, "kept"), ["u1:0"]);
+  });
+
+  it("keeps the index on reopen, and rebuilds it when the Unicode version changes", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "kept")]));
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    index.close();
+    openIndexes.pop();
+
+    const same = openIndex();
+    assert.deepEqual(same.stats(), { files: 1, items: 1 });
+    same.close();
+    openIndexes.pop();
+
+    // Case mappings come from Node.js's Unicode data. Text folded with other data is not reused.
+    const raw = new DatabaseSync(databasePath);
+    raw.exec(
+      "UPDATE index_meta SET value = replace(value, 'unicode-', 'unicode-0.') WHERE key = 'schema_version'",
+    );
+    raw.close();
+    assert.deepEqual(openIndex().stats(), { files: 0, items: 0 });
   });
 });

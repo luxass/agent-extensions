@@ -1,25 +1,59 @@
 /**
- * The /find-all index: a SQLite database with a contentless FTS5 table.
+ * The /find-all index: a SQLite database with a contentless FTS5 trigram table.
  *
  * The index never stores message text. Each searchable item keeps the byte
  * range of its session-file line, and search reads that line back to verify
- * the hit and build the preview. Several pi processes can share the database:
- * every write runs in a BEGIN IMMEDIATE transaction that rereads the file's
- * indexed offset first, and a short claim keeps two processes off one file.
+ * the hit and build the preview. The FTS table holds the trigrams of each
+ * item's case-folded text (see foldForIndex()), so any substring of three or
+ * more characters narrows the candidates, mid-word included. Shorter terms
+ * fall back to verifying the most recent items, and the result says it was
+ * truncated when that bound was reached.
+ *
+ * Several pi processes can share the database: every write runs in a
+ * BEGIN IMMEDIATE transaction that rereads the file's indexed offset first,
+ * and a short claim keeps two processes off one file. Each search reads one
+ * consistent snapshot inside a read transaction.
  *
  * Runs only in the index worker: erasable TypeScript only, no pi imports.
  */
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, statSync, type BigIntStats } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  statSync,
+  type BigIntStats,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from "node:sqlite";
+
 import { type SearchHit, windowAroundMatch } from "./hits.ts";
 import { checkpointDigest, readCompleteLines, readLineAt } from "./jsonl-reader.ts";
-import { cwdMatches, kindAllowed, matchesItem, parseQuery, type RoleFilter, termPatterns } from "./query.ts";
+import {
+  cwdMatches,
+  foldForIndex,
+  kindAllowed,
+  matchesItem,
+  parseQuery,
+  type ParsedQuery,
+  type RoleFilter,
+  termPatterns,
+} from "./query.ts";
 import { extractSearchableItems, type ItemKind, type SearchableItem } from "./searchable-text.ts";
 
 /** Bump when the tables change. An index with another version is dropped and rebuilt. */
-const SCHEMA_VERSION = "2";
+const SCHEMA_VERSION = "3";
+
+/**
+ * The stored format: the schema version plus the Unicode version that
+ * foldForIndex() used. A Node.js upgrade can change case mappings, and text
+ * folded the old way could hide matches, so either change rebuilds the index.
+ */
+const INDEX_FORMAT = `${SCHEMA_VERSION}+unicode-${process.versions.unicode}`;
 
 /** Bytes of session file read per write transaction, to keep lock times short. */
 const BYTES_PER_TRANSACTION = 4 * 1024 * 1024;
@@ -27,7 +61,7 @@ const BYTES_PER_TRANSACTION = 4 * 1024 * 1024;
 /** How long a claim on a file lasts unless renewed. Covers crashed processes. */
 const CLAIM_MILLISECONDS = 60_000;
 
-/** Upper bound of candidates read from FTS for one search. */
+/** Upper bound of candidate rows one search looks at. */
 const MAX_CANDIDATES = 20_000;
 
 /** Upper bound of candidate lines read back from disk for one search. */
@@ -35,6 +69,18 @@ const MAX_VERIFIED_LINES = 4_000;
 
 /** Parsed lines kept between searches, so typing more letters stays fast. */
 const LINE_CACHE_ENTRIES = 3_000;
+
+/** Upper bound of item text, in UTF-16 code units, kept in the line cache. */
+const LINE_CACHE_CHARS = 32 * 1024 * 1024;
+
+/** Session files one search keeps open at a time. Others are opened again when needed. */
+const OPEN_FILES_PER_SEARCH = 64;
+
+/**
+ * Upper bound of trigrams looked up for one term. A longer term uses evenly
+ * spread trigrams. Fewer trigrams only loosen the candidates, never lose one.
+ */
+const MAX_TRIGRAMS_PER_TERM = 24;
 
 const ALL_KINDS: readonly ItemKind[] = ["user", "assistant", "toolCall", "toolResult", "shell"];
 
@@ -49,7 +95,7 @@ CREATE TABLE IF NOT EXISTS session_files (
   identity TEXT NOT NULL DEFAULT '',
   file_size INTEGER NOT NULL DEFAULT 0,
   modified_ns TEXT NOT NULL DEFAULT '',
-  generation INTEGER NOT NULL DEFAULT 0,
+  epoch TEXT NOT NULL DEFAULT '',
   indexed_bytes INTEGER NOT NULL DEFAULT 0,
   checkpoint TEXT NOT NULL DEFAULT '',
   session_id TEXT NOT NULL DEFAULT '',
@@ -73,6 +119,8 @@ CREATE TABLE IF NOT EXISTS items (
   part INTEGER NOT NULL,
   kind TEXT NOT NULL,
   tool_name TEXT,
+  tool_name_key TEXT,
+  tool_name_tail TEXT,
   line_offset INTEGER NOT NULL,
   line_length INTEGER NOT NULL,
   created_at INTEGER NOT NULL
@@ -83,7 +131,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_text USING fts5 (
   body,
   content = '',
   contentless_delete = 1,
-  tokenize = 'unicode61 remove_diacritics 2'
+  detail = none,
+  tokenize = 'trigram case_sensitive 1'
 );
 `;
 
@@ -129,6 +178,66 @@ function modificationTime(stats: BigIntStats): string {
 }
 
 /**
+ * The keys toolNameMatches() compares: the whole name lowercased, and the
+ * lowercased part after the last `__`. Stored per item so SQL can filter by
+ * tool with the same Unicode lowercasing as JavaScript.
+ */
+function toolNameKeys(toolName: string | undefined): { key: string | null; tail: string | null } {
+  if (toolName === undefined) {
+    return { key: null, tail: null };
+  }
+  const key = toolName.toLowerCase();
+  const separator = key.lastIndexOf("__");
+  return { key, tail: separator >= 0 ? key.slice(separator + 2) : null };
+}
+
+/** What the index recorded about a file's bytes when it last indexed it. */
+interface IndexedFileRecord {
+  identity: string;
+  fileSize: number;
+  modifiedNs: string;
+  indexedBytes: number;
+  checkpoint: string;
+}
+
+/**
+ * True when the bytes the index covers are still the same in the open file,
+ * so indexed offsets are valid and only appended bytes may be new.
+ *
+ * False when the file was replaced, shrank below the indexed offset, was
+ * written to without growing, or no longer has the checkpoint bytes before the
+ * indexed offset. With `trustUnchangedStat`, a file whose size and
+ * modification time are both unchanged counts as intact without reading it.
+ */
+function indexedBytesIntact(
+  record: IndexedFileRecord,
+  stats: BigIntStats,
+  fd: number,
+  trustUnchangedStat: boolean,
+): boolean {
+  if (record.identity !== fileIdentity(stats)) {
+    return false;
+  }
+  const size = Number(stats.size);
+  if (size < record.indexedBytes) {
+    return false;
+  }
+  if (record.indexedBytes === 0) {
+    return true;
+  }
+  const modified = modificationTime(stats);
+  if (trustUnchangedStat && size === record.fileSize && modified === record.modifiedNs) {
+    return true;
+  }
+  // An append makes a file longer. A file that was written to but did not grow had
+  // existing bytes changed. They can be anywhere, so the checkpoint cannot clear it.
+  if (size <= record.fileSize && modified !== record.modifiedNs) {
+    return false;
+  }
+  return checkpointDigest(fd, record.indexedBytes) === record.checkpoint;
+}
+
+/**
  * Lists session files below each root: `root/*.jsonl` and `root/<dir>/*.jsonl`,
  * which is how pi lays out its session directory. Newest files come first so
  * recent sessions become searchable early in a first build.
@@ -158,24 +267,45 @@ export function listSessionFiles(roots: readonly string[]): string[] {
   for (const root of roots) {
     visit(root, 1);
   }
-  return [...found.entries()].sort((left, right) => right[1] - left[1]).map(([path]) => path);
+  return [...found.entries()].toSorted((left, right) => right[1] - left[1]).map(([path]) => path);
+}
+
+/** Picks `count` indexes spread evenly over 0..total-1, always including both ends. */
+function spreadIndexes(total: number, count: number): number[] {
+  if (total <= count) {
+    return Array.from({ length: total }, (_, index) => index);
+  }
+  const picked = new Set<number>();
+  for (let step = 0; step < count; step += 1) {
+    picked.add(Math.round((step * (total - 1)) / (count - 1)));
+  }
+  return [...picked];
 }
 
 /**
- * Turns query terms into an FTS5 expression that finds candidates. Each term
- * becomes a phrase of its word tokens with a prefix match on the last token,
- * so `sess` finds `session`. Terms without letters or digits are left to the
- * exact check. Returns undefined when no term has a token.
+ * Turns query terms into an FTS5 expression that finds candidates: every
+ * trigram of every folded term, joined with AND. A term that matches an item
+ * has all its trigrams in the item, so no match is lost. Phrases, punctuation,
+ * and mid-word terms need no special case because trigrams cover every
+ * character. Terms shorter than three characters after folding are left to
+ * the exact check. Returns undefined when no term has a trigram.
  */
 export function buildMatchExpression(terms: readonly string[]): string | undefined {
-  const phrases: string[] = [];
+  const trigrams = new Set<string>();
   for (const term of terms) {
-    const tokens = term.match(/[\p{L}\p{N}\p{Co}]+/gu);
-    if (tokens !== null) {
-      phrases.push(`"${tokens.join(" ")}"*`);
+    const characters = Array.from(foldForIndex(term));
+    const windows = characters.length - 2;
+    if (windows <= 0) {
+      continue;
+    }
+    for (const start of spreadIndexes(windows, MAX_TRIGRAMS_PER_TERM)) {
+      trigrams.add(characters.slice(start, start + 3).join(""));
     }
   }
-  return phrases.length > 0 ? phrases.join(" AND ") : undefined;
+  if (trigrams.size === 0) {
+    return undefined;
+  }
+  return [...trigrams].map((trigram) => `"${trigram.replaceAll('"', '""')}"`).join(" AND ");
 }
 
 export type FileSyncResult = "unchanged" | "updated" | "busy" | "stopped" | "missing";
@@ -206,28 +336,34 @@ export interface IndexSearchRequest {
   queryText: string;
   roleFilter: RoleFilter;
   limit: number;
-  /** Checked between candidate lines. Return true to abandon the search. */
+  /** Checked before each candidate. Return true to abandon the search. */
   shouldStop?: () => boolean;
 }
 
 export interface IndexSearchResult {
   hits: SearchHit[];
-  /** True when more matches may exist than were returned or verified. */
+  /**
+   * True when more matches may exist than were returned or verified: the
+   * limit was reached, or the search stopped at its bound of candidates or
+   * lines read, which short terms without trigrams reach most often.
+   */
   truncated: boolean;
   /** True when shouldStop ended the search early. */
   stopped: boolean;
 }
 
-interface FileInfo {
+interface FileInfo extends IndexedFileRecord {
   path: string;
-  identity: string;
-  /** Goes up each time the file is indexed again from the start. Part of every cache key. */
-  generation: number;
+  /**
+   * Random id given each time the file is indexed from the start, and to every
+   * new row. Never reused, so cache keys that include it cannot outlive a
+   * rewrite, a delete, or a new file that reuses the same row id or inode.
+   */
+  epoch: string;
   sessionId: string;
   cwd: string;
   sessionName: string | undefined;
   lastEntryId: string | undefined;
-  indexedBytes: number;
 }
 
 interface Candidate {
@@ -253,11 +389,148 @@ export interface SessionIndexOptions {
   now?: () => number;
 }
 
+/**
+ * Parsed session lines, least recently used first. Bounded both by entries
+ * and by total text, because one tool result line can hold megabytes.
+ */
+class LineCache {
+  private readonly entries = new Map<string, { items: SearchableItem[]; chars: number }>();
+  private chars = 0;
+
+  get(key: string): SearchableItem[] | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) {
+      return undefined;
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.items;
+  }
+
+  set(key: string, items: SearchableItem[]): void {
+    const chars = items.reduce((total, item) => total + item.text.length, 0);
+    if (chars > LINE_CACHE_CHARS / 4) {
+      return;
+    }
+    this.delete(key);
+    this.entries.set(key, { items, chars });
+    this.chars += chars;
+    while (this.entries.size > LINE_CACHE_ENTRIES || this.chars > LINE_CACHE_CHARS) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done === true) {
+        break;
+      }
+      this.delete(oldest.value);
+    }
+  }
+
+  private delete(key: string): void {
+    const entry = this.entries.get(key);
+    if (entry !== undefined) {
+      this.entries.delete(key);
+      this.chars -= entry.chars;
+    }
+  }
+}
+
+/** A session file as one search sees it. */
+interface FileAccess {
+  /**
+   * True when the file on disk still holds the bytes the snapshot indexed, so
+   * cached lines for it are valid. False when it changed in a way the index
+   * has not caught up with: its lines are then read from disk and not cached.
+   */
+  trusted: boolean;
+}
+
+/**
+ * The session files one search reads. Checks each file once against the
+ * snapshot, and keeps a bounded number of descriptors open so a search over
+ * thousands of files cannot run out of them.
+ */
+class SearchFiles {
+  private readonly checked = new Map<number, FileAccess | null>();
+  private readonly open = new Map<number, number>();
+
+  /** Checks a file on first use. Undefined when it cannot be opened in this search. */
+  access(fileId: number, file: FileInfo): FileAccess | undefined {
+    const known = this.checked.get(fileId);
+    if (known !== undefined) {
+      return known ?? undefined;
+    }
+    const fd = this.openFile(fileId, file);
+    if (fd === undefined) {
+      return undefined;
+    }
+    let access: FileAccess;
+    try {
+      access = { trusted: indexedBytesIntact(file, fstatSync(fd, { bigint: true }), fd, true) };
+    } catch {
+      access = { trusted: false };
+    }
+    this.checked.set(fileId, access);
+    return access;
+  }
+
+  /** A descriptor for a file that access() accepted. */
+  descriptor(fileId: number, file: FileInfo): number | undefined {
+    const fd = this.open.get(fileId);
+    if (fd !== undefined) {
+      this.open.delete(fileId);
+      this.open.set(fileId, fd);
+      return fd;
+    }
+    const reopened = this.openFile(fileId, file);
+    const access = this.checked.get(fileId);
+    if (reopened !== undefined && access !== undefined && access !== null && access.trusted) {
+      // The file may have been replaced since the first check. Stop trusting it if so.
+      try {
+        access.trusted = indexedBytesIntact(
+          file,
+          fstatSync(reopened, { bigint: true }),
+          reopened,
+          true,
+        );
+      } catch {
+        access.trusted = false;
+      }
+    }
+    return reopened;
+  }
+
+  close(): void {
+    for (const fd of this.open.values()) {
+      closeSync(fd);
+    }
+    this.open.clear();
+  }
+
+  private openFile(fileId: number, file: FileInfo): number | undefined {
+    let fd: number;
+    try {
+      fd = openSync(file.path, "r");
+    } catch {
+      // Tried once per search, not once per candidate.
+      this.checked.set(fileId, null);
+      return undefined;
+    }
+    this.open.set(fileId, fd);
+    if (this.open.size > OPEN_FILES_PER_SEARCH) {
+      const oldest = this.open.entries().next();
+      if (oldest.done !== true) {
+        this.open.delete(oldest.value[0]);
+        closeSync(oldest.value[1]);
+      }
+    }
+    return fd;
+  }
+}
+
 export class SessionIndex {
   private readonly db: DatabaseSync;
   private readonly ownerId: string;
   private readonly now: () => number;
-  private readonly lineCache = new Map<string, SearchableItem[]>();
+  private readonly lineCache = new LineCache();
   private readonly activeBranchCache = new Map<string, Set<string>>();
   private readonly statements = new Map<string, StatementSync>();
 
@@ -283,8 +556,10 @@ export class SessionIndex {
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_meta'")
         .get();
       if (hasMeta !== undefined) {
-        const row = this.db.prepare("SELECT value FROM index_meta WHERE key = 'schema_version'").get();
-        if (row !== undefined && text(row.value) === SCHEMA_VERSION) {
+        const row = this.db
+          .prepare("SELECT value FROM index_meta WHERE key = 'schema_version'")
+          .get();
+        if (row !== undefined && text(row.value) === INDEX_FORMAT) {
           return;
         }
         this.db.exec(DROP_SQL);
@@ -292,7 +567,7 @@ export class SessionIndex {
       this.db.exec(SCHEMA_SQL);
       this.db
         .prepare("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)")
-        .run(SCHEMA_VERSION);
+        .run(INDEX_FORMAT);
     });
   }
 
@@ -320,12 +595,34 @@ export class SessionIndex {
     }
   }
 
+  /**
+   * Runs `work` in a read transaction. In WAL mode every read inside sees one
+   * snapshot, even while other processes commit, and does not block them.
+   */
+  private inReadTransaction<T>(work: () => T): T {
+    this.db.exec("BEGIN");
+    try {
+      return work();
+    } finally {
+      if (this.db.isTransaction) {
+        this.db.exec("COMMIT");
+      }
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Indexing
 
   /** Brings the index up to date with the session files below `roots`. */
   sync(roots: readonly string[], options: SyncOptions = {}): SyncSummary {
-    const summary: SyncSummary = { files: 0, updated: 0, removed: 0, busy: 0, failed: 0, stopped: false };
+    const summary: SyncSummary = {
+      files: 0,
+      updated: 0,
+      removed: 0,
+      busy: 0,
+      failed: 0,
+      stopped: false,
+    };
     summary.removed = this.removeDeletedFiles();
 
     const files = listSessionFiles(roots);
@@ -378,7 +675,9 @@ export class SessionIndex {
   }
 
   private clearFileContent(fileId: number): void {
-    this.statement("DELETE FROM items_text WHERE rowid IN (SELECT item_id FROM items WHERE file_id = ?)").run(fileId);
+    this.statement(
+      "DELETE FROM items_text WHERE rowid IN (SELECT item_id FROM items WHERE file_id = ?)",
+    ).run(fileId);
     this.statement("DELETE FROM items WHERE file_id = ?").run(fileId);
     this.statement("DELETE FROM entry_parents WHERE file_id = ?").run(fileId);
   }
@@ -399,7 +698,9 @@ export class SessionIndex {
     } catch {
       return "missing";
     }
-    const row = this.statement("SELECT identity, modified_ns, indexed_bytes FROM session_files WHERE path = ?").get(path);
+    const row = this.statement(
+      "SELECT identity, modified_ns, indexed_bytes FROM session_files WHERE path = ?",
+    ).get(path);
     if (
       row !== undefined &&
       text(row.identity) === fileIdentity(stats) &&
@@ -433,24 +734,22 @@ export class SessionIndex {
   private claim(path: string): boolean {
     return this.inWriteTransaction(() => {
       const now = this.now();
-      const row = this.statement("SELECT claimed_by, claimed_until FROM session_files WHERE path = ?").get(path);
+      const row = this.statement(
+        "SELECT claimed_by, claimed_until FROM session_files WHERE path = ?",
+      ).get(path);
       if (row === undefined) {
-        this.statement("INSERT INTO session_files (path, claimed_by, claimed_until) VALUES (?, ?, ?)").run(
-          path,
-          this.ownerId,
-          now + CLAIM_MILLISECONDS,
-        );
+        this.statement(
+          "INSERT INTO session_files (path, epoch, claimed_by, claimed_until) VALUES (?, ?, ?, ?)",
+        ).run(path, randomUUID(), this.ownerId, now + CLAIM_MILLISECONDS);
         return true;
       }
       const holder = optionalText(row.claimed_by);
       if (holder !== undefined && holder !== this.ownerId && integer(row.claimed_until) > now) {
         return false;
       }
-      this.statement("UPDATE session_files SET claimed_by = ?, claimed_until = ? WHERE path = ?").run(
-        this.ownerId,
-        now + CLAIM_MILLISECONDS,
-        path,
-      );
+      this.statement(
+        "UPDATE session_files SET claimed_by = ?, claimed_until = ? WHERE path = ?",
+      ).run(this.ownerId, now + CLAIM_MILLISECONDS, path);
       return true;
     });
   }
@@ -468,10 +767,9 @@ export class SessionIndex {
    * The stored offset is read inside the transaction, so a line can never be
    * indexed twice even if another process indexed the same file meanwhile.
    *
-   * Starts again from the first byte when the indexed bytes may have changed:
-   * the file was replaced, shrank, was written to without growing, or no longer
-   * has the checkpoint bytes before the stored offset. Only a file that grew
-   * and still has those bytes is treated as an append.
+   * Starts again from the first byte, with a new epoch, unless
+   * indexedBytesIntact() says the indexed bytes are unchanged. Only a file that
+   * grew and still has the checkpoint bytes is treated as an append.
    */
   private indexNextChunk(path: string): { changed: boolean; more: boolean } {
     let fd: number;
@@ -486,15 +784,20 @@ export class SessionIndex {
         // size and time older than the file's, and the next sync looks at the file again.
         const stats = fstatSync(fd, { bigint: true });
         const size = Number(stats.size);
-        const identity = fileIdentity(stats);
-        const modified = modificationTime(stats);
         const row = this.statement("SELECT * FROM session_files WHERE path = ?").get(path);
         if (row === undefined) {
           return { changed: false, more: false };
         }
         const fileId = integer(row.file_id);
-        let offset = integer(row.indexed_bytes);
-        let generation = integer(row.generation);
+        const record: IndexedFileRecord = {
+          identity: text(row.identity),
+          fileSize: integer(row.file_size),
+          modifiedNs: text(row.modified_ns),
+          indexedBytes: integer(row.indexed_bytes),
+          checkpoint: text(row.checkpoint),
+        };
+        let offset = record.indexedBytes;
+        let epoch = text(row.epoch);
         const state: IndexedEntryState = {
           sessionId: text(row.session_id),
           cwd: text(row.cwd),
@@ -503,19 +806,11 @@ export class SessionIndex {
           lastActivity: integer(row.last_activity),
         };
 
-        const replaced = text(row.identity) !== identity;
-        const shrank = size < offset;
-        // An append makes a file longer. A file that was written to but did not grow had
-        // existing bytes changed. They can be anywhere, so the checkpoint cannot clear it.
-        const writtenInPlace =
-          !replaced && offset > 0 && size <= integer(row.file_size) && modified !== text(row.modified_ns);
-        const rewritten =
-          !replaced && !shrank && !writtenInPlace && offset > 0 && checkpointDigest(fd, offset) !== text(row.checkpoint);
         let changed = false;
-        if (replaced || shrank || writtenInPlace || rewritten) {
+        if (epoch === "" || !indexedBytesIntact(record, stats, fd, false)) {
           this.clearFileContent(fileId);
           offset = 0;
-          generation += 1;
+          epoch = randomUUID();
           state.sessionId = "";
           state.cwd = "";
           state.sessionName = undefined;
@@ -532,15 +827,15 @@ export class SessionIndex {
         }
 
         this.statement(
-          `UPDATE session_files SET identity = ?, file_size = ?, modified_ns = ?, generation = ?, indexed_bytes = ?,
+          `UPDATE session_files SET identity = ?, file_size = ?, modified_ns = ?, epoch = ?, indexed_bytes = ?,
              checkpoint = ?, session_id = ?, cwd = ?, session_name = ?, last_entry_id = ?, last_activity = ?,
              claimed_until = ?
            WHERE file_id = ?`,
         ).run(
-          identity,
+          fileIdentity(stats),
           size,
-          modified,
-          generation,
+          modificationTime(stats),
+          epoch,
           batch.nextOffset,
           checkpointDigest(fd, batch.nextOffset),
           state.sessionId,
@@ -560,7 +855,13 @@ export class SessionIndex {
   }
 
   /** Records one JSONL line. Returns true when it added searchable items. */
-  private indexLine(fileId: number, offset: number, length: number, lineText: string, state: IndexedEntryState): boolean {
+  private indexLine(
+    fileId: number,
+    offset: number,
+    length: number,
+    lineText: string,
+    state: IndexedEntryState,
+  ): boolean {
     let entry: unknown;
     try {
       entry = JSON.parse(lineText);
@@ -581,23 +882,38 @@ export class SessionIndex {
     }
     state.lastEntryId = record.id;
     const parentId = typeof record.parentId === "string" ? record.parentId : null;
-    this.statement("INSERT OR REPLACE INTO entry_parents (file_id, entry_id, parent_id) VALUES (?, ?, ?)").run(
-      fileId,
-      record.id,
-      parentId,
-    );
+    this.statement(
+      "INSERT OR REPLACE INTO entry_parents (file_id, entry_id, parent_id) VALUES (?, ?, ?)",
+    ).run(fileId, record.id, parentId);
     if (record.type === "session_info") {
-      state.sessionName = typeof record.name === "string" && record.name.trim() !== "" ? record.name : undefined;
+      state.sessionName =
+        typeof record.name === "string" && record.name.trim() !== "" ? record.name : undefined;
       return false;
     }
 
     const items = extractSearchableItems(entry);
     for (const item of items) {
+      const toolKeys = toolNameKeys(item.toolName);
       const inserted = this.statement(
-        `INSERT INTO items (file_id, entry_id, part, kind, tool_name, line_offset, line_length, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(fileId, item.entryId, item.part, item.kind, item.toolName ?? null, offset, length, item.timestamp);
-      this.statement("INSERT INTO items_text (rowid, body) VALUES (?, ?)").run(inserted.lastInsertRowid, item.text);
+        `INSERT INTO items (file_id, entry_id, part, kind, tool_name, tool_name_key, tool_name_tail,
+           line_offset, line_length, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        fileId,
+        item.entryId,
+        item.part,
+        item.kind,
+        item.toolName ?? null,
+        toolKeys.key,
+        toolKeys.tail,
+        offset,
+        length,
+        item.timestamp,
+      );
+      this.statement("INSERT INTO items_text (rowid, body) VALUES (?, ?)").run(
+        inserted.lastInsertRowid,
+        foldForIndex(item.text),
+      );
       state.lastActivity = Math.max(state.lastActivity, item.timestamp);
     }
     return items.length > 0;
@@ -606,73 +922,107 @@ export class SessionIndex {
   // ---------------------------------------------------------------------------
   // Searching
 
-  /** Finds candidates with FTS, then verifies each against the real session text. */
+  /**
+   * Finds candidates with the trigram index, newest first, then verifies each
+   * against the real session text with the same rules as /find.
+   */
   search(request: IndexSearchRequest): IndexSearchResult {
     const query = parseQuery(request.queryText);
-    const patterns = termPatterns(query);
-    const files = this.loadFiles();
-
     const kinds = ALL_KINDS.filter((kind) => kindAllowed(kind, query, request.roleFilter));
     if (kinds.length === 0) {
       return { hits: [], truncated: false, stopped: false };
     }
+    return this.inReadTransaction(() => this.searchSnapshot(request, query, kinds));
+  }
+
+  private searchSnapshot(
+    request: IndexSearchRequest,
+    query: ParsedQuery,
+    kinds: readonly ItemKind[],
+  ): IndexSearchResult {
+    const patterns = termPatterns(query);
+    const files = this.loadFiles();
     let fileIds: number[] | undefined;
     if (query.cwd !== undefined) {
       const wanted = query.cwd;
-      fileIds = [...files.entries()].filter(([, file]) => cwdMatches(file.cwd, wanted)).map(([fileId]) => fileId);
+      fileIds = [...files.entries()]
+        .filter(([, file]) => cwdMatches(file.cwd, wanted))
+        .map(([fileId]) => fileId);
       if (fileIds.length === 0) {
         return { hits: [], truncated: false, stopped: false };
       }
     }
 
-    const candidates = this.findCandidates(buildMatchExpression(query.terms), kinds, query.toolName, fileIds);
+    const candidates = this.candidates(
+      buildMatchExpression(query.terms),
+      kinds,
+      query.toolName,
+      fileIds,
+    );
+    const searchFiles = new SearchFiles();
     const hits: SearchHit[] = [];
-    const descriptors = new Map<number, number>();
-    // Files that could not be opened. Each is tried once per search, not once per candidate.
-    const unopenable = new Set<number>();
+    let examined = 0;
     let verifiedLines = 0;
-    let truncated = candidates.length >= MAX_CANDIDATES;
+    let truncated = false;
     let stopped = false;
 
     try {
-      for (let index = 0; index < candidates.length; index += 1) {
-        if (hits.length >= request.limit || verifiedLines >= MAX_VERIFIED_LINES) {
-          truncated = true;
-          break;
-        }
-        if (index % 32 === 0 && request.shouldStop?.() === true) {
+      for (;;) {
+        if (request.shouldStop?.() === true) {
           stopped = true;
           break;
         }
-        const candidate = candidates[index] as Candidate;
+        const next = candidates.next();
+        if (next.done === true) {
+          break;
+        }
+        if (
+          hits.length >= request.limit ||
+          verifiedLines >= MAX_VERIFIED_LINES ||
+          examined >= MAX_CANDIDATES
+        ) {
+          truncated = true;
+          break;
+        }
+        examined += 1;
+        const candidate = next.value;
         const file = files.get(candidate.fileId);
         if (file === undefined) {
           continue;
         }
-        const cacheKey = `${file.identity}:${file.generation}:${candidate.lineOffset}:${candidate.lineLength}`;
-        let items = this.lineCache.get(cacheKey);
+        const access = searchFiles.access(candidate.fileId, file);
+        if (access === undefined) {
+          continue;
+        }
+        // Only lines of a file that still holds the indexed bytes are cached. The epoch
+        // keeps keys from matching after a rewrite, a delete, or a reused row id.
+        const cacheKey = access.trusted
+          ? `${candidate.fileId}:${file.epoch}:${candidate.lineOffset}:${candidate.lineLength}`
+          : undefined;
+        let items = cacheKey === undefined ? undefined : this.lineCache.get(cacheKey);
         if (items === undefined) {
-          if (unopenable.has(candidate.fileId)) {
-            continue;
-          }
           verifiedLines += 1;
-          items = this.readItems(file.path, candidate, descriptors, unopenable);
+          const fd = searchFiles.descriptor(candidate.fileId, file);
+          items = fd === undefined ? undefined : readItemsAt(fd, candidate);
           if (items === undefined) {
             // Not remembered: the next search reads the line again.
             continue;
           }
-          this.rememberLine(cacheKey, items);
+          if (cacheKey !== undefined && access.trusted) {
+            this.lineCache.set(cacheKey, items);
+          }
         }
-        const item = items.find((each) => each.part === candidate.part && each.entryId === candidate.entryId);
+        const item = items.find(
+          (each) => each.part === candidate.part && each.entryId === candidate.entryId,
+        );
         if (item === undefined || !matchesItem(item, query, request.roleFilter, patterns)) {
           continue;
         }
         hits.push(this.toHit(candidate.fileId, file, item, patterns));
       }
     } finally {
-      for (const fd of descriptors.values()) {
-        closeSync(fd);
-      }
+      candidates.return(undefined);
+      searchFiles.close();
     }
     return { hits, truncated, stopped };
   }
@@ -680,103 +1030,95 @@ export class SessionIndex {
   private loadFiles(): Map<number, FileInfo> {
     const files = new Map<number, FileInfo>();
     const rows = this.statement(
-      `SELECT file_id, path, identity, generation, session_id, cwd, session_name, last_entry_id, indexed_bytes
+      `SELECT file_id, path, identity, file_size, modified_ns, epoch, indexed_bytes, checkpoint,
+         session_id, cwd, session_name, last_entry_id
        FROM session_files`,
     ).all();
     for (const row of rows) {
       files.set(integer(row.file_id), {
         path: text(row.path),
         identity: text(row.identity),
-        generation: integer(row.generation),
+        fileSize: integer(row.file_size),
+        modifiedNs: text(row.modified_ns),
+        epoch: text(row.epoch),
+        indexedBytes: integer(row.indexed_bytes),
+        checkpoint: text(row.checkpoint),
         sessionId: text(row.session_id),
         cwd: text(row.cwd),
         sessionName: optionalText(row.session_name),
         lastEntryId: optionalText(row.last_entry_id),
-        indexedBytes: integer(row.indexed_bytes),
       });
     }
     return files;
   }
 
-  private findCandidates(
+  /**
+   * Streams candidate items, newest first, so a search that fills its limit
+   * early never reads the rest. Kind and tool filters run in SQL. If FTS
+   * rejects the expression, falls back to all items that pass the filters:
+   * slower and bounded, but never silently empty.
+   */
+  private *candidates(
     matchExpression: string | undefined,
     kinds: readonly ItemKind[],
     toolName: string | undefined,
     fileIds: number[] | undefined,
-  ): Candidate[] {
+  ): Generator<Candidate, void, undefined> {
+    let rows = this.candidateRows(matchExpression, kinds, toolName, fileIds);
+    try {
+      let next: IteratorResult<Row>;
+      try {
+        next = rows.next();
+      } catch (error) {
+        if (matchExpression === undefined) {
+          throw error;
+        }
+        rows = this.candidateRows(undefined, kinds, toolName, fileIds);
+        next = rows.next();
+      }
+      while (next.done !== true) {
+        const row = next.value;
+        yield {
+          fileId: integer(row.file_id),
+          entryId: text(row.entry_id),
+          part: integer(row.part),
+          lineOffset: integer(row.line_offset),
+          lineLength: integer(row.line_length),
+        };
+        next = rows.next();
+      }
+    } finally {
+      rows.return?.();
+    }
+  }
+
+  private candidateRows(
+    matchExpression: string | undefined,
+    kinds: readonly ItemKind[],
+    toolName: string | undefined,
+    fileIds: number[] | undefined,
+  ): Iterator<Row> {
     const conditions = [`kind IN (${kinds.map(() => "?").join(", ")})`];
     const parameters: Array<string | number> = [...kinds];
     if (toolName !== undefined) {
       // Same rule as toolNameMatches(): the whole name, or the part after the last "__".
-      conditions.push("(lower(tool_name) = lower(?) OR substr(lower(tool_name), -length(?) - 2) = '__' || lower(?))");
-      parameters.push(toolName, toolName, toolName);
+      const wanted = toolName.toLowerCase();
+      conditions.push("(tool_name_key = ? OR tool_name_tail = ?)");
+      parameters.push(wanted, wanted);
     }
     if (matchExpression !== undefined) {
       conditions.push("item_id IN (SELECT rowid FROM items_text WHERE items_text MATCH ?)");
       parameters.push(matchExpression);
     }
     if (fileIds !== undefined) {
-      conditions.push(`file_id IN (${fileIds.map(() => "?").join(", ")})`);
-      parameters.push(...fileIds);
+      // json_each() keeps the statement within SQLite's limit on bound parameters.
+      conditions.push("file_id IN (SELECT value FROM json_each(?))");
+      parameters.push(JSON.stringify(fileIds));
     }
     const sql = `SELECT file_id, entry_id, part, line_offset, line_length FROM items
       WHERE ${conditions.join(" AND ")}
-      ORDER BY created_at DESC, item_id DESC
-      LIMIT ${MAX_CANDIDATES}`;
-    let rows: Row[];
-    try {
-      rows = this.db.prepare(sql).all(...parameters);
-    } catch {
-      // An FTS syntax edge case should mean "no candidates", not a crash.
-      return [];
-    }
-    return rows.map((row) => ({
-      fileId: integer(row.file_id),
-      entryId: text(row.entry_id),
-      part: integer(row.part),
-      lineOffset: integer(row.line_offset),
-      lineLength: integer(row.line_length),
-    }));
-  }
-
-  /**
-   * Reads a candidate's line back and extracts its items. Returns undefined,
-   * not an empty list, when the file cannot be opened or the line cannot be
-   * read or parsed: an empty list means the line has nothing searchable and is
-   * safe to cache, a failure may be gone by the next search. A file that
-   * cannot be opened is added to `unopenable`.
-   */
-  private readItems(
-    path: string,
-    candidate: Candidate,
-    descriptors: Map<number, number>,
-    unopenable: Set<number>,
-  ): SearchableItem[] | undefined {
-    let fd = descriptors.get(candidate.fileId);
-    if (fd === undefined) {
-      try {
-        fd = openSync(path, "r");
-      } catch {
-        unopenable.add(candidate.fileId);
-        return undefined;
-      }
-      descriptors.set(candidate.fileId, fd);
-    }
-    try {
-      return extractSearchableItems(JSON.parse(readLineAt(fd, candidate.lineOffset, candidate.lineLength)));
-    } catch {
-      return undefined;
-    }
-  }
-
-  private rememberLine(key: string, items: SearchableItem[]): void {
-    this.lineCache.set(key, items);
-    if (this.lineCache.size > LINE_CACHE_ENTRIES) {
-      const oldest = this.lineCache.keys().next();
-      if (oldest.done !== true) {
-        this.lineCache.delete(oldest.value);
-      }
-    }
+      ORDER BY created_at DESC, item_id DESC`;
+    return this.statement(sql).iterate(...parameters);
   }
 
   /**
@@ -784,13 +1126,16 @@ export class SessionIndex {
    * in the file up to the root, because pi sets the leaf to the last entry.
    */
   private activeBranch(fileId: number, file: FileInfo): Set<string> {
-    const key = `${fileId}:${file.generation}:${file.indexedBytes}`;
+    // Within one epoch a file only grows, so the indexed length identifies its entries.
+    const key = `${fileId}:${file.epoch}:${file.indexedBytes}`;
     const cached = this.activeBranchCache.get(key);
     if (cached !== undefined) {
       return cached;
     }
     const parents = new Map<string, string | null>();
-    const rows = this.statement("SELECT entry_id, parent_id FROM entry_parents WHERE file_id = ?").all(fileId);
+    const rows = this.statement(
+      "SELECT entry_id, parent_id FROM entry_parents WHERE file_id = ?",
+    ).all(fileId);
     for (const row of rows) {
       parents.set(text(row.entry_id), optionalText(row.parent_id) ?? null);
     }
@@ -808,7 +1153,12 @@ export class SessionIndex {
     return branch;
   }
 
-  private toHit(fileId: number, file: FileInfo, item: SearchableItem, patterns: RegExp[]): SearchHit {
+  private toHit(
+    fileId: number,
+    file: FileInfo,
+    item: SearchableItem,
+    patterns: RegExp[],
+  ): SearchHit {
     const window = windowAroundMatch(item.text, patterns);
     const hit: SearchHit = {
       sessionFile: file.path,
@@ -838,5 +1188,21 @@ export class SessionIndex {
     const files = integer(this.statement("SELECT count(*) AS n FROM session_files").get()?.n);
     const items = integer(this.statement("SELECT count(*) AS n FROM items").get()?.n);
     return { files, items };
+  }
+}
+
+/**
+ * Reads a candidate's line back and extracts its items. Returns undefined,
+ * not an empty list, when the line cannot be read or parsed: an empty list
+ * means the line has nothing searchable and is safe to cache, a failure may be
+ * gone by the next search.
+ */
+function readItemsAt(fd: number, candidate: Candidate): SearchableItem[] | undefined {
+  try {
+    return extractSearchableItems(
+      JSON.parse(readLineAt(fd, candidate.lineOffset, candidate.lineLength)),
+    );
+  } catch {
+    return undefined;
   }
 }
