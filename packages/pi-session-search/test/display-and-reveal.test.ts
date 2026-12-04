@@ -206,6 +206,12 @@ function plain(part: string): string {
 }
 
 describe("snippets and previews keep the match visible", () => {
+  it("shows a line whole when it fits, even with the match at the end", () => {
+    const text = "kubectl rollout status deploy/zebra";
+    const snippet = snippetLine(text, termPatterns(parseQuery("zebra")), 52, plain);
+    assert.equal(snippet, text);
+  });
+
   it("budgets snippet context in columns, so a narrow snippet still shows the match", () => {
     // No space close before the match, so a word boundary cannot shorten the lead.
     const text = "see /usr/local/share/something/deeper/needle.txt for details";

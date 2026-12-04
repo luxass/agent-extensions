@@ -124,7 +124,10 @@ export class FinderOverlay implements Component, Focusable {
     this.options = options;
     this.scope = options.index === undefined ? "current" : options.scope;
     this.input = new Input({ prompt: "› " });
-    this.input.setValue(options.initialQuery);
+    // A bracketed paste inserts the text and leaves the cursor after it. With
+    // setValue the cursor would stay at the start, so typing would land before
+    // the query from the command line.
+    this.input.handleInput(`\u001b[200~${options.initialQuery}\u001b[201~`);
     if (this.scope === "all") {
       this.startIndexUpdate();
     }

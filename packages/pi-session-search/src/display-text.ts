@@ -188,7 +188,12 @@ export function snippetLine(
     firstRange !== undefined && firstRange.start === 0
       ? visibleWidth(after.slice(0, firstRange.end))
       : 0;
-  const budget = snippetLeadColumns(width, matchColumns);
+  // When the text after the match is short, spend the spare width on the lead,
+  // so a line that fits is shown whole.
+  const budget = Math.max(
+    snippetLeadColumns(width, matchColumns),
+    width - visibleWidth(after.trimEnd()),
+  );
   const beforeCharacters = graphemes(before);
   let start = beforeCharacters.length;
   let used = 0;

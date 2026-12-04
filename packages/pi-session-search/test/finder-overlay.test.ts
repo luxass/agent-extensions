@@ -152,6 +152,13 @@ describe("FinderOverlay", () => {
     overlay.dispose();
   });
 
+  it("puts the cursor after the query from the command line", () => {
+    const { overlay } = makeOverlay("zeb");
+    overlay.handleInput("r");
+    overlay.handleInput("a");
+    assert.ok(overlay.render(80).some((line) => line.includes("› zebra")));
+  });
+
   it("closes with Escape and returns nothing", () => {
     const { overlay, result } = makeOverlay("");
     overlay.handleInput(KEYS.escape);
