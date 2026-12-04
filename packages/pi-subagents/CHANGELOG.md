@@ -1,5 +1,11 @@
 # @luxass/pi-subagents
 
+## 0.2.1
+
+### Patch Changes
+
+- [#57](https://github.com/luxass/agent-extensions/pull/57) [`2fe8778`](https://github.com/luxass/agent-extensions/commit/2fe877817b1da60a125019261ce4adab6dad8e07) Thanks [@luxass](https://github.com/luxass)! - Include subagent usage in Pi's footer and session stats when `pi.appendUsage()` is available. Keep the existing format on older hosts and count both formats in `/cost`.
+
 ## 0.2.0
 
 ### Minor Changes
