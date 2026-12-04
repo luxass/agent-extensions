@@ -1,22 +1,45 @@
 /**
  * Scrolls pi's fullscreen transcript to a message.
  *
- * pi has no public API for this, so this module reads pi-tui internals: the
- * fullscreen renderer's last layout (`currentLayout`), its primary scroll view,
- * and the rendered transcript rows. Every step is feature-detected and nothing
- * here throws. When anything is missing, callers get "unsupported" and fall
- * back to closing the picker with a notice. Keep all internal access here.
+ * pi has no public API for this, so this module reads pi-tui and pi internals:
+ * the fullscreen renderer's last layout (`currentLayout`), its primary scroll
+ * view, the rendered transcript rows, and the per-child row cache that pi-tui
+ * containers keep (`childLines`). pi's message components store the session
+ * entry id (`messageId`) and tool components store the tool call id
+ * (`toolCallId`), so a message can be found by identity before falling back
+ * to text search.
+ *
+ * Every step is feature-detected and nothing here throws. When anything is
+ * missing, callers get "unsupported" and fall back to closing the picker with
+ * a notice. Keep all internal access here.
  */
 
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 
 export type RevealOutcome = "revealed" | "not-found" | "unsupported";
 
-export interface RevealTarget {
-  /** Texts to look for, best first. Each is tried until one is found. */
-  needles: string[];
-  /** Which occurrence of the needle to use (0-based), when it appears more than once. */
+/** Identity of the transcript component that renders a message. */
+export interface TranscriptIdentity {
+  /** Session entry id, which pi stores as `messageId` on user and assistant message components. */
+  messageId?: string;
+  /** Tool call id, which pi stores as `toolCallId` on tool execution components. */
+  toolCallId?: string;
+}
+
+/** A text to look for, and which of its occurrences belongs to the message. */
+export interface TranscriptNeedle {
+  text: string;
+  /** Occurrences of `text` rendered before the message's own one, counted over the whole transcript (0-based). */
   occurrence: number;
+  /** Occurrences of `text` inside the message before the matched one (0-based). Used within an identified component. */
+  occurrenceInMessage: number;
+}
+
+export interface RevealTarget {
+  /** Tried first. Undefined when the message kind has no identity in the transcript. */
+  identity?: TranscriptIdentity;
+  /** Texts to look for, best first. Each is tried until one is found. */
+  needles: TranscriptNeedle[];
 }
 
 /** Rows kept above the message after scrolling, so its start is easy to see. */
@@ -24,42 +47,46 @@ const ROWS_ABOVE = 2;
 /** Attempts to find the message while pi re-renders after a switch. */
 const ATTEMPTS = 12;
 const ATTEMPT_DELAY_MS = 50;
+/** Deepest component nesting walked when looking for an identity. */
+const MAX_COMPONENT_DEPTH = 32;
 
 interface ScrollViewLike {
   scrollTo(row: number, options?: { disableFollow?: boolean }): void;
 }
 
-interface TranscriptRows {
+interface TranscriptView {
   scrollView: ScrollViewLike;
   rows: readonly string[];
+  /** The component rendered inside the scroll view, when the layout exposes it. */
+  content: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** Finds the layout box that renders `scrollView` and returns its content rows. */
-function findScrollRows(box: unknown, scrollView: unknown, depth = 0): readonly string[] | undefined {
+/** Finds the layout box that renders `scrollView`. */
+function findScrollBox(box: unknown, scrollView: unknown, depth = 0): Record<string, unknown> | undefined {
   if (!isRecord(box) || depth > 64) {
     return undefined;
   }
   if (box.scrollView === scrollView && Array.isArray(box.scrollContentLines)) {
-    return box.scrollContentLines.every((row) => typeof row === "string") ? (box.scrollContentLines as string[]) : undefined;
+    return box;
   }
   if (!Array.isArray(box.children)) {
     return undefined;
   }
   for (const child of box.children) {
-    const rows = findScrollRows(child, scrollView, depth + 1);
-    if (rows !== undefined) {
-      return rows;
+    const found = findScrollBox(child, scrollView, depth + 1);
+    if (found !== undefined) {
+      return found;
     }
   }
   return undefined;
 }
 
-/** Reads the transcript rows of the fullscreen renderer, or undefined when not available. */
-function readTranscript(tui: TUI): TranscriptRows | undefined {
+/** Reads the transcript of the fullscreen renderer, or undefined when not available. */
+function readTranscript(tui: TUI): TranscriptView | undefined {
   try {
     if (tui.mode !== "fullscreen") {
       return undefined;
@@ -72,11 +99,17 @@ function readTranscript(tui: TUI): TranscriptRows | undefined {
     if (!isRecord(scrollView) || typeof scrollView.scrollTo !== "function") {
       return undefined;
     }
-    const rows = findScrollRows(layout.root, scrollView);
-    if (rows === undefined) {
+    const box = findScrollBox(layout.root, scrollView);
+    if (box === undefined) {
       return undefined;
     }
-    return { scrollView: scrollView as unknown as ScrollViewLike, rows };
+    const rows = box.scrollContentLines as unknown[];
+    if (!rows.every((row) => typeof row === "string")) {
+      return undefined;
+    }
+    const contentBox = Array.isArray(box.children) ? box.children[0] : undefined;
+    const content = isRecord(contentBox) ? contentBox.component : undefined;
+    return { scrollView: scrollView as unknown as ScrollViewLike, rows: rows as string[], content };
   } catch {
     return undefined;
   }
@@ -113,10 +146,14 @@ export function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
-/** Returns the transcript row where the chosen occurrence of a needle starts. */
+/**
+ * Returns the transcript row where the chosen occurrence of a needle starts,
+ * or undefined when the needle occurs fewer than `occurrence + 1` times. A
+ * missing occurrence is a miss, never a guess at another occurrence.
+ */
 export function locateRow(rows: readonly string[], needle: string, occurrence: number): number | undefined {
   const target = normalizeForComparison(needle);
-  if (target === "") {
+  if (target === "" || occurrence < 0) {
     return undefined;
   }
   const rowStarts: number[] = [];
@@ -126,16 +163,13 @@ export function locateRow(rows: readonly string[], needle: string, occurrence: n
     const normalized = normalizeForComparison(row);
     joined += normalized === "" ? "" : `${normalized} `;
   }
-  const positions: number[] = [];
-  let from = joined.indexOf(target);
-  while (from >= 0) {
-    positions.push(from);
-    from = joined.indexOf(target, from + target.length);
+  let position = joined.indexOf(target);
+  for (let skipped = 0; skipped < occurrence && position >= 0; skipped += 1) {
+    position = joined.indexOf(target, position + target.length);
   }
-  if (positions.length === 0) {
+  if (position < 0) {
     return undefined;
   }
-  const position = positions[Math.min(Math.max(0, occurrence), positions.length - 1)] as number;
   let low = 0;
   let high = rowStarts.length - 1;
   while (low < high) {
@@ -147,6 +181,104 @@ export function locateRow(rows: readonly string[], needle: string, occurrence: n
     }
   }
   return low;
+}
+
+/** Rows a component rendered, and where they start in the transcript. */
+export interface ComponentRows {
+  start: number;
+  count: number;
+}
+
+function componentHasIdentity(component: Record<string, unknown>, identity: TranscriptIdentity): boolean {
+  if (identity.messageId !== undefined && component.messageId === identity.messageId) {
+    return true;
+  }
+  return identity.toolCallId !== undefined && component.toolCallId === identity.toolCallId;
+}
+
+/** The per-child row cache of a pi-tui Container, when it has one that matches its row count. */
+function cachedChildRows(component: Record<string, unknown>, expectedRows: number): Array<{ child: unknown; rows: number }> | undefined {
+  const cache = component.childLines;
+  if (!isRecord(cache) || !Array.isArray(cache.children) || !Array.isArray(cache.parts) || !Array.isArray(cache.lines)) {
+    return undefined;
+  }
+  if (cache.children.length !== cache.parts.length || cache.lines.length !== expectedRows) {
+    return undefined;
+  }
+  const children: Array<{ child: unknown; rows: number }> = [];
+  for (let index = 0; index < cache.children.length; index += 1) {
+    const part: unknown = cache.parts[index];
+    if (!Array.isArray(part)) {
+      return undefined;
+    }
+    children.push({ child: cache.children[index], rows: part.length });
+  }
+  return children;
+}
+
+/**
+ * Finds the rows of the first component with the given identity, walking the
+ * row caches pi-tui containers keep from their last render. Walks only caches
+ * whose row counts add up, so a stale cache never yields a wrong row.
+ */
+export function findComponentRows(content: unknown, totalRows: number, identity: TranscriptIdentity): ComponentRows | undefined {
+  if (identity.messageId === undefined && identity.toolCallId === undefined) {
+    return undefined;
+  }
+  const visit = (component: unknown, start: number, count: number, depth: number): ComponentRows | undefined => {
+    if (!isRecord(component) || depth > MAX_COMPONENT_DEPTH) {
+      return undefined;
+    }
+    if (componentHasIdentity(component, identity)) {
+      return count > 0 ? { start, count } : undefined;
+    }
+    const children = cachedChildRows(component, count);
+    if (children === undefined) {
+      return undefined;
+    }
+    let offset = start;
+    for (const { child, rows } of children) {
+      const found = visit(child, offset, rows, depth + 1);
+      if (found !== undefined) {
+        return found;
+      }
+      offset += rows;
+    }
+    return undefined;
+  };
+  try {
+    return visit(content, 0, totalRows, 0);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The transcript row to show for a target: the identified component first,
+ * refined to the matched text inside it when that text is found there; then
+ * the needles, each with its own occurrence count.
+ */
+export function locateTarget(rows: readonly string[], content: unknown, target: RevealTarget): number | undefined {
+  if (target.identity !== undefined) {
+    const component = findComponentRows(content, rows.length, target.identity);
+    if (component !== undefined) {
+      const componentRows = rows.slice(component.start, component.start + component.count);
+      for (const needle of target.needles) {
+        const row = locateRow(componentRows, needle.text, needle.occurrenceInMessage);
+        if (row !== undefined) {
+          return component.start + row;
+        }
+      }
+      return component.start;
+    }
+  }
+  for (const needle of target.needles) {
+    const row = locateRow(rows, needle.text, needle.occurrence);
+    if (row !== undefined) {
+      return row;
+    }
+  }
+  return undefined;
 }
 
 function delay(milliseconds: number): Promise<void> {
@@ -174,13 +306,11 @@ export async function revealInTranscript(tui: TUI | undefined, target: RevealTar
       if (transcript === undefined) {
         return "unsupported";
       }
-      for (const needle of target.needles) {
-        const row = locateRow(transcript.rows, needle, target.occurrence);
-        if (row !== undefined) {
-          transcript.scrollView.scrollTo(Math.max(0, row - ROWS_ABOVE), { disableFollow: true });
-          tui.requestRender();
-          return "revealed";
-        }
+      const row = locateTarget(transcript.rows, transcript.content, target);
+      if (row !== undefined) {
+        transcript.scrollView.scrollTo(Math.max(0, row - ROWS_ABOVE), { disableFollow: true });
+        tui.requestRender();
+        return "revealed";
       }
       tui.requestRender();
       await delay(ATTEMPT_DELAY_MS);

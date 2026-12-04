@@ -10,7 +10,14 @@ import { cleanForDisplay, kindLabel } from "./display-text.ts";
 import type { SearchHit } from "./hits.ts";
 import { firstMatchIndex, parseQuery, termPatterns } from "./query.ts";
 import { extractSearchableItems } from "./searchable-text.ts";
-import { countOccurrences, normalizeForComparison, type RevealTarget, revealInTranscript } from "./transcript-scroll.ts";
+import {
+  countOccurrences,
+  normalizeForComparison,
+  type RevealTarget,
+  revealInTranscript,
+  type TranscriptIdentity,
+  type TranscriptNeedle,
+} from "./transcript-scroll.ts";
 
 /** Longest text used to find a message in the rendered transcript. */
 const NEEDLE_CHARS = 48;
@@ -98,56 +105,138 @@ function cutAtWord(text: string, limit: number): string {
   return text.slice(0, space > limit / 2 ? space : limit);
 }
 
+/** A needle and where it starts in the message text it was cut from. */
+interface AnchoredNeedle {
+  text: string;
+  /** Index in the cleaned message text where this needle's own occurrence starts. */
+  anchor: number;
+}
+
 /**
- * Texts that identify the message in the rendered transcript, best first:
- * the words at the match, then the start of the message.
+ * Needles cut from `cleaned`, best first: the words at the match, the primary
+ * argument of a tool call, then the start of the message. Each keeps its
+ * position so occurrences before it can be counted.
  */
-export function transcriptNeedles(hit: SearchHit, queryText: string): string[] {
-  const cleaned = cleanForDisplay(hit.text);
-  const needles: string[] = [];
+function anchoredNeedles(cleaned: string, hit: Pick<SearchHit, "kind" | "fuzzy">, includeStart: boolean, queryText: string): AnchoredNeedle[] {
+  const needles: AnchoredNeedle[] = [];
   const patterns = termPatterns(parseQuery(queryText));
   if (patterns.length > 0 && !hit.fuzzy) {
     const at = firstMatchIndex(cleaned, patterns);
     const lineEnd = cleaned.indexOf("\n", at);
     const rest = cleaned.slice(at, lineEnd < 0 ? undefined : lineEnd);
-    needles.push(cutAtWord(rest.trim(), NEEDLE_CHARS));
+    needles.push({ text: cutAtWord(rest.trim(), NEEDLE_CHARS), anchor: at });
   }
   if (hit.kind === "toolCall") {
     // Tool calls render their primary argument, not the tool name we prefix.
     const firstLine = cleaned.split("\n")[0] ?? "";
     const space = firstLine.indexOf(" ");
     if (space > 0) {
-      needles.push(cutAtWord(firstLine.slice(space + 1).trim(), NEEDLE_CHARS));
+      needles.push({ text: cutAtWord(firstLine.slice(space + 1).trim(), NEEDLE_CHARS), anchor: space + 1 });
     }
   }
-  if (!hit.clippedStart) {
-    needles.push(leadingText(cleaned));
+  if (includeStart) {
+    needles.push({ text: leadingText(cleaned), anchor: 0 });
   }
-  return [...new Set(needles.filter((needle) => normalizeForComparison(needle).length >= 3))];
+  const seen = new Set<string>();
+  return needles.filter((needle) => {
+    if (normalizeForComparison(needle.text).length < 3 || seen.has(needle.text)) {
+      return false;
+    }
+    seen.add(needle.text);
+    return true;
+  });
 }
 
 /**
- * Builds the reveal target: which occurrence of the first needle belongs to the
- * hit, counted over the messages pi renders before it.
+ * Texts that identify the message in the rendered transcript, best first:
+ * the words at the match, then the start of the message.
  */
-function revealTarget(sessionManager: ExtensionContext["sessionManager"], hit: SearchHit, queryText: string): RevealTarget | undefined {
-  const contextEntries = sessionManager.buildContextEntries();
-  const position = contextEntries.findIndex((entry) => entry.id === hit.entryId);
+export function transcriptNeedles(hit: SearchHit, queryText: string): string[] {
+  return anchoredNeedles(cleanForDisplay(hit.text), hit, !hit.clippedStart, queryText).map((needle) => needle.text);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/**
+ * How pi's transcript identifies the component that renders a hit: message
+ * components carry the entry id, tool components carry the tool call id.
+ * Shell commands have no identity in the transcript.
+ */
+export function transcriptIdentity(entry: unknown, hit: Pick<SearchHit, "entryId" | "kind" | "part">): TranscriptIdentity | undefined {
+  if (!isRecord(entry) || !isRecord(entry.message)) {
+    return undefined;
+  }
+  const message = entry.message;
+  switch (hit.kind) {
+    case "user":
+    case "assistant":
+      return { messageId: hit.entryId };
+    case "toolResult":
+      return typeof message.toolCallId === "string" ? { toolCallId: message.toolCallId } : undefined;
+    case "toolCall": {
+      // The hit's part counts the text part too; tool call items keep the order of the call blocks.
+      const callIndex = extractSearchableItems(entry).filter((item) => item.kind === "toolCall" && item.part < hit.part).length;
+      const calls = Array.isArray(message.content)
+        ? message.content.filter((block): block is Record<string, unknown> => isRecord(block) && block.type === "toolCall" && typeof block.name === "string")
+        : [];
+      const id = calls[callIndex]?.id;
+      return typeof id === "string" ? { toolCallId: id } : undefined;
+    }
+    case "shell":
+      return undefined;
+  }
+}
+
+/**
+ * Builds the reveal target for a hit, given the entries pi renders on the
+ * open branch. Every needle gets its own occurrence count: the times it
+ * appears in earlier messages and earlier parts of the same message, plus the
+ * times it appears in the hit's own text before the matched spot.
+ * Returns undefined when the entry is not rendered, for example when a
+ * compaction summary replaced it.
+ */
+export function buildRevealTarget(contextEntries: readonly unknown[], hit: SearchHit, queryText: string): RevealTarget | undefined {
+  const position = contextEntries.findIndex((entry) => isRecord(entry) && entry.id === hit.entryId);
   if (position < 0) {
     return undefined;
   }
-  const needles = transcriptNeedles(hit, queryText);
-  const first = needles[0];
-  let occurrence = 0;
-  if (first !== undefined) {
-    const needle = normalizeForComparison(first);
-    for (const entry of contextEntries.slice(0, position)) {
-      for (const item of extractSearchableItems(entry)) {
-        occurrence += countOccurrences(normalizeForComparison(item.text), needle);
-      }
+  const entry = contextEntries[position];
+  const entryItems = extractSearchableItems(entry);
+  const item = entryItems.find((candidate) => candidate.part === hit.part);
+  // The full item text, so occurrences before a clipped preview window are counted too.
+  const fullText = cleanForDisplay(item?.text ?? hit.text);
+  const includeStart = item !== undefined || !hit.clippedStart;
+  const anchored = anchoredNeedles(fullText, hit, includeStart, queryText);
+
+  const earlierTexts: string[] = [];
+  for (const earlier of contextEntries.slice(0, position)) {
+    for (const earlierItem of extractSearchableItems(earlier)) {
+      earlierTexts.push(normalizeForComparison(earlierItem.text));
     }
   }
-  return { needles, occurrence };
+  for (const sibling of entryItems) {
+    if (sibling.part < hit.part) {
+      earlierTexts.push(normalizeForComparison(sibling.text));
+    }
+  }
+
+  const needles: TranscriptNeedle[] = anchored.map((needle) => {
+    const normalized = normalizeForComparison(needle.text);
+    const occurrenceInMessage = countOccurrences(normalizeForComparison(fullText.slice(0, needle.anchor)), normalized);
+    let before = 0;
+    for (const text of earlierTexts) {
+      before += countOccurrences(text, normalized);
+    }
+    return { text: needle.text, occurrence: before + occurrenceInMessage, occurrenceInMessage };
+  });
+  const identity = transcriptIdentity(entry, hit);
+  return identity === undefined ? { needles } : { identity, needles };
+}
+
+function revealTarget(sessionManager: ExtensionContext["sessionManager"], hit: SearchHit, queryText: string): RevealTarget | undefined {
+  return buildRevealTarget(sessionManager.buildContextEntries(), hit, queryText);
 }
 
 /** Context methods used after a session switch; the replacement context provides them too. */

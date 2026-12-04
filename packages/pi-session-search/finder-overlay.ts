@@ -31,6 +31,8 @@ export interface FinderOptions {
 
 /** Results requested from the index per search. */
 const INDEX_RESULT_LIMIT = 200;
+/** Most current-session results listed; the status line shows the full count. */
+const CURRENT_RESULT_LIMIT = 500;
 /** Wait after a keystroke before searching, so fast typing sends one search. */
 const CURRENT_DEBOUNCE_MS = 30;
 const INDEX_DEBOUNCE_MS = 90;
@@ -46,12 +48,35 @@ const ROLE_FILTER_LABELS: Record<RoleFilter, string> = {
   tools: "tools",
 };
 
+/** The inputs of one search. Results are only acted on while they match what is on screen. */
+interface SearchRequest {
+  queryText: string;
+  roleFilter: RoleFilter;
+  scope: FinderScope;
+}
+
+function sameRequest(left: SearchRequest | undefined, right: SearchRequest): boolean {
+  return left !== undefined && left.queryText === right.queryText && left.roleFilter === right.roleFilter && left.scope === right.scope;
+}
+
 export class FinderOverlay implements Component, Focusable {
   private readonly options: FinderOptions;
   private readonly input: Input;
   private scope: FinderScope;
   private roleFilter: RoleFilter = "all";
   private hits: SearchHit[] = [];
+  /** The search that produced `hits`. Undefined until the first results arrive. */
+  private resultsRequest: SearchRequest | undefined;
+  /** The all-sessions search waiting for its reply. */
+  private pendingRequest: SearchRequest | undefined;
+  /** Increases with every search; replies from older searches are dropped. */
+  private searchGeneration = 0;
+  /** The query of the hit chosen with Enter, for finding it in the transcript. */
+  private acceptedQueryText: string | undefined;
+  /** True from the moment this picker starts or joins an index update until it ends. */
+  private followingIndexUpdate = false;
+  /** Shown once when Enter is pressed before the all-sessions results are current. */
+  private enterNote: string | undefined;
   private total = 0;
   private truncated = false;
   private fuzzy = false;
@@ -83,9 +108,13 @@ export class FinderOverlay implements Component, Focusable {
     this.runSearch();
   }
 
-  /** The query as typed, used to find the message in the transcript after Enter. */
+  /**
+   * The query that produced the chosen hit, used to find the message in the
+   * transcript after Enter. Before a hit is chosen: the query of the results
+   * on screen, else the typed text.
+   */
   get queryText(): string {
-    return this.input.getValue();
+    return this.acceptedQueryText ?? this.resultsRequest?.queryText ?? this.input.getValue();
   }
 
   get focused(): boolean {
@@ -111,16 +140,47 @@ export class FinderOverlay implements Component, Focusable {
     }, delay);
   }
 
+  /** What a search started now would use. */
+  private currentRequest(): SearchRequest {
+    return { queryText: this.input.getValue(), roleFilter: this.roleFilter, scope: this.scope };
+  }
+
+  /**
+   * True when the listed results belong to the query, role filter, and scope
+   * on screen, and no search for newer input is due. A refresh of the same
+   * query while the index grows does not make them outdated.
+   */
+  private resultsAreCurrent(): boolean {
+    return this.searchTimer === undefined && sameRequest(this.resultsRequest, this.currentRequest());
+  }
+
+  /** Runs a debounced search now instead of waiting for its timer. */
+  private flushScheduledSearch(): void {
+    if (this.searchTimer !== undefined) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = undefined;
+      this.runSearch();
+    } else {
+      const request = this.currentRequest();
+      if (!sameRequest(this.resultsRequest, request) && !(this.searching && sameRequest(this.pendingRequest, request))) {
+        this.runSearch();
+      }
+    }
+  }
+
   private runSearch(): void {
     if (this.closed) {
       return;
     }
-    const queryText = this.input.getValue();
+    this.searchGeneration += 1;
+    const generation = this.searchGeneration;
+    const request = this.currentRequest();
     this.errorMessage = undefined;
-    if (this.scope === "current") {
-      const outcome = this.options.current.search(queryText, this.roleFilter);
+    this.enterNote = undefined;
+    if (request.scope === "current") {
+      const outcome = this.options.current.search(request.queryText, request.roleFilter, CURRENT_RESULT_LIMIT);
       this.searching = false;
-      this.showResults(outcome.hits, outcome.total, false, outcome.fuzzy);
+      this.showResults(request, outcome.hits, outcome.total, false, outcome.fuzzy);
       return;
     }
 
@@ -129,25 +189,27 @@ export class FinderOverlay implements Component, Focusable {
       return;
     }
     this.searching = true;
+    this.pendingRequest = request;
     this.requestRender();
-    const scopeAtStart = this.scope;
-    index.searcher.search(queryText, this.roleFilter, INDEX_RESULT_LIMIT).then(
+    // Only the newest search may change the list, whether it succeeds or fails.
+    const isLatest = (): boolean => !this.closed && generation === this.searchGeneration;
+    index.searcher.search(request.queryText, request.roleFilter, INDEX_RESULT_LIMIT).then(
       (reply) => {
-        // undefined means a newer search replaced this one.
-        if (reply === undefined || this.closed || this.scope !== scopeAtStart) {
+        // undefined means a newer search replaced this one inside the searcher.
+        if (reply === undefined || !isLatest()) {
           return;
         }
         this.searching = false;
         const hits = reply.hits.map((hit) => this.withLiveBranch(hit));
-        this.showResults(hits, hits.length, reply.truncated, false);
+        this.showResults(request, hits, hits.length, reply.truncated, false);
       },
       (error: unknown) => {
-        if (this.closed) {
+        if (!isLatest()) {
           return;
         }
         this.searching = false;
         this.errorMessage = `Index search failed: ${error instanceof Error ? error.message : String(error)}`;
-        this.showResults([], 0, false, false);
+        this.showResults(request, [], 0, false, false);
       },
     );
   }
@@ -163,8 +225,10 @@ export class FinderOverlay implements Component, Focusable {
     return { ...hit, onActiveBranch: this.options.current.isOnActiveBranch(hit.entryId) };
   }
 
-  private showResults(hits: SearchHit[], total: number, truncated: boolean, fuzzy: boolean): void {
+  private showResults(request: SearchRequest, hits: SearchHit[], total: number, truncated: boolean, fuzzy: boolean): void {
     const previous = this.hits[this.selected];
+    this.resultsRequest = request;
+    this.enterNote = undefined;
     this.hits = hits;
     this.total = total;
     this.truncated = truncated;
@@ -179,11 +243,16 @@ export class FinderOverlay implements Component, Focusable {
     this.requestRender();
   }
 
+  /**
+   * Starts an index update, or joins the one already running (for example the
+   * startup update), so progress shows and results refresh when it ends.
+   */
   private startIndexUpdate(): void {
     const index = this.options.index;
-    if (index === undefined) {
+    if (index === undefined || this.followingIndexUpdate) {
       return;
     }
+    this.followingIndexUpdate = true;
     if (this.stopListening === undefined) {
       this.stopListening = index.updater.onProgress((progress) => {
         this.indexProgress = progress;
@@ -197,6 +266,7 @@ export class FinderOverlay implements Component, Focusable {
     this.indexNote = undefined;
     index.updater.update().then(
       (summary) => {
+        this.followingIndexUpdate = false;
         this.indexProgress = undefined;
         const notes: string[] = [];
         if (summary.failed > 0) {
@@ -214,6 +284,7 @@ export class FinderOverlay implements Component, Focusable {
         this.requestRender();
       },
       (error: unknown) => {
+        this.followingIndexUpdate = false;
         this.indexProgress = undefined;
         this.indexNote = `index update failed: ${error instanceof Error ? error.message : String(error)}`;
         this.requestRender();
@@ -246,10 +317,8 @@ export class FinderOverlay implements Component, Focusable {
       return;
     }
     if (matchesKey(data, "enter") || keybindings.matches(data, "tui.select.confirm")) {
-      const hit = this.hits[this.selected];
-      if (hit !== undefined) {
-        this.close(hit);
-      }
+      this.accept();
+      this.requestRender();
       return;
     }
     if (matchesKey(data, "up") || matchesKey(data, "ctrl+p") || matchesKey(data, "ctrl+k") || keybindings.matches(data, "tui.select.up")) {
@@ -278,6 +347,27 @@ export class FinderOverlay implements Component, Focusable {
       }
     }
     this.requestRender();
+  }
+
+  /**
+   * Opens the selected row, but never one from outdated results. A search the
+   * debounce still holds runs first. The current session searches at once, so
+   * its fresh selection opens; an all-sessions search answers later, so Enter
+   * waits for it and must be pressed again.
+   */
+  private accept(): void {
+    if (!this.resultsAreCurrent()) {
+      this.flushScheduledSearch();
+      if (!this.resultsAreCurrent()) {
+        this.enterNote = "results are updating; press Enter again";
+        return;
+      }
+    }
+    const hit = this.hits[this.selected];
+    if (hit !== undefined) {
+      this.acceptedQueryText = this.resultsRequest?.queryText;
+      this.close(hit);
+    }
   }
 
   private select(index: number): void {
@@ -319,10 +409,18 @@ export class FinderOverlay implements Component, Focusable {
     }
     this.scope = this.scope === "current" ? "all" : "current";
     this.hits = [];
+    this.total = 0;
+    this.truncated = false;
+    this.resultsRequest = undefined;
     this.selected = 0;
     this.listTop = 0;
     this.previewTop = undefined;
-    if (this.scope === "all" && !this.options.index.updater.isRunning) {
+    if (this.searchTimer !== undefined) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = undefined;
+    }
+    if (this.scope === "all") {
+      // Joins an update that is already running, such as the startup one.
       this.startIndexUpdate();
     }
     this.runSearch();
@@ -416,14 +514,19 @@ export class FinderOverlay implements Component, Focusable {
     } else if (this.searching && this.hits.length === 0) {
       parts.push("searching…");
     } else {
-      const count = this.truncated ? `${this.hits.length}+` : String(this.total);
-      parts.push(`${count} ${this.total === 1 && !this.truncated ? "match" : "matches"}`);
+      parts.push(matchCountText(this.hits.length, this.total, this.truncated));
       if (this.fuzzy) {
         parts.push(theme.fg("warning", "fuzzy"));
       }
       if (this.searching) {
         parts.push("searching…");
       }
+    }
+    if (this.enterNote !== undefined) {
+      parts.push(theme.fg("warning", this.enterNote));
+    }
+    if (this.scope === "current" && parseQuery(this.input.getValue()).cwd !== undefined) {
+      parts.push(theme.fg("warning", "cwd: applies only to all sessions (^s)"));
     }
     if (this.scope === "all") {
       if (this.indexProgress !== undefined) {
@@ -447,7 +550,7 @@ export class FinderOverlay implements Component, Focusable {
   private renderList(width: number): string[] {
     const { theme } = this.options;
     const rows: string[] = [];
-    const patterns = termPatterns(parseQuery(this.input.getValue()));
+    const patterns = this.highlightPatterns();
     const now = Date.now();
     const roleWidth = 13;
 
@@ -489,6 +592,15 @@ export class FinderOverlay implements Component, Focusable {
     return rows;
   }
 
+  /** The query of the listed results; highlights follow it, not text typed since. */
+  private resultsQueryText(): string {
+    return this.resultsRequest?.queryText ?? this.input.getValue();
+  }
+
+  private highlightPatterns(): RegExp[] {
+    return termPatterns(parseQuery(this.resultsQueryText()));
+  }
+
   private previewTitle(): string {
     const { theme } = this.options;
     const hit = this.hits[this.selected];
@@ -513,9 +625,9 @@ export class FinderOverlay implements Component, Focusable {
     if (hit === undefined) {
       return Array.from({ length: this.previewHeight }, () => "");
     }
-    const key = `${hitKey(hit)}|${this.input.getValue()}`;
+    const key = `${hitKey(hit)}|${this.resultsQueryText()}`;
     if (this.previewCache === undefined || this.previewCache.key !== key || this.previewCache.width !== width) {
-      const patterns = termPatterns(parseQuery(this.input.getValue()));
+      const patterns = this.highlightPatterns();
       const built = previewLines(hit, patterns, width, this.highlight);
       this.previewCache = { key, width, lines: built.lines, firstMatchRow: built.firstMatchRow };
     }
@@ -532,6 +644,21 @@ export class FinderOverlay implements Component, Focusable {
   private initialPreviewTop(firstMatchRow: number): number {
     return Math.max(0, firstMatchRow - PREVIEW_CONTEXT_ROWS);
   }
+}
+
+/**
+ * Status text for the result count: "3 matches", "200+ matches" when the
+ * index stopped early, or "showing 500 of 812 matches" when the list is capped.
+ */
+export function matchCountText(listed: number, total: number, truncated: boolean): string {
+  if (truncated) {
+    return `${listed}+ matches`;
+  }
+  const noun = total === 1 ? "match" : "matches";
+  if (listed < total) {
+    return `showing ${listed} of ${total} ${noun}`;
+  }
+  return `${total} ${noun}`;
 }
 
 /**

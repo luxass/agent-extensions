@@ -118,12 +118,27 @@ export function applyRanges(text: string, ranges: readonly TextRange[], style: (
   return output + text.slice(cursor);
 }
 
-/** Characters of context shown before the first match in a one-line snippet. */
-const SNIPPET_LEAD = 24;
+/** Most columns of context shown before the first match in a one-line snippet. */
+const SNIPPET_LEAD_COLUMNS = 24;
+
+/** Collapses runs of whitespace, including newlines, to single spaces. */
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/gu, " ");
+}
+
+/**
+ * Columns of context to keep before the match: at most a third of the width,
+ * and never so many that the match and the closing "…" stop fitting.
+ */
+export function snippetLeadColumns(width: number, matchColumns = 0): number {
+  const roomBesideMatch = width - matchColumns - 1;
+  return Math.max(0, Math.min(SNIPPET_LEAD_COLUMNS, Math.floor(width / 3), roomBesideMatch));
+}
 
 /**
  * One line of text around the first match, whitespace collapsed, highlighted,
- * and cut to `width` columns.
+ * and cut to `width` columns. The context before the match is budgeted in
+ * display columns, "…" included, so the match stays visible at any width.
  */
 export function snippetLine(text: string, patterns: RegExp[], width: number, highlight: (part: string) => string): string {
   if (width <= 0) {
@@ -131,19 +146,38 @@ export function snippetLine(text: string, patterns: RegExp[], width: number, hig
   }
   const cleaned = cleanForDisplay(text);
   const matchAt = firstMatchIndex(cleaned, patterns);
-  let start = Math.max(0, matchAt - SNIPPET_LEAD);
-  // Begin at a word boundary so the snippet does not open mid-word.
-  if (start > 0) {
-    const space = cleaned.lastIndexOf(" ", matchAt);
-    if (space >= start && space < matchAt) {
-      start = space + 1;
+  // Collapse each side on its own so the match position stays known.
+  const before = collapseWhitespace(cleaned.slice(0, matchAt)).trimStart();
+  const after = collapseWhitespace(cleaned.slice(matchAt, matchAt + width * 4 + 64));
+
+  const firstRange = findTermRanges(after, patterns, 64)[0];
+  const matchColumns = firstRange !== undefined && firstRange.start === 0 ? visibleWidth(after.slice(0, firstRange.end)) : 0;
+  const budget = snippetLeadColumns(width, matchColumns);
+  const beforeCharacters = [...before];
+  let start = beforeCharacters.length;
+  let used = 0;
+  while (start > 0) {
+    const next = visibleWidth(beforeCharacters[start - 1] as string);
+    // When text is cut off in front, "…" takes one column of the budget.
+    const ellipsis = start - 1 > 0 ? 1 : 0;
+    if (used + next + ellipsis > budget) {
+      break;
     }
+    used += next;
+    start -= 1;
   }
-  const slice = cleaned.slice(start, start + width * 4 + 64).replace(/\s+/gu, " ");
-  const prefix = start > 0 ? "…" : "";
-  const flattened = `${prefix}${slice.trimStart()}`;
+  let lead = beforeCharacters.slice(start).join("");
+  if (start > 0) {
+    // Begin at a word boundary so the snippet does not open mid-word.
+    const space = lead.indexOf(" ");
+    if (space >= 0) {
+      lead = lead.slice(space + 1);
+    }
+    lead = `…${lead}`;
+  }
+  const flattened = lead === "" ? after.trimStart() : `${lead}${after}`;
   const ranges = findTermRanges(flattened, patterns, 64);
-  return truncateToWidth(applyRanges(flattened, ranges, highlight), width);
+  return truncateToWidth(applyRanges(flattened, ranges, highlight), width, "…");
 }
 
 export interface PreviewLines {
@@ -154,6 +188,51 @@ export interface PreviewLines {
 
 /** Most wrapped rows a preview builds; enough for any terminal height. */
 const MAX_PREVIEW_ROWS = 2000;
+
+/** Stand-ins for a matched character while finding its wrapped row; they never break or join words. */
+const NARROW_MARKER = "\u{F0000}";
+const WIDE_MARKER = "\u3007";
+
+/**
+ * The wrapped row, counted from 0, on which the character at `index` of
+ * `line` lands, when `line` is styled with `ranges` and wrapped to `width`.
+ * Wraps a copy where that character is swapped for a marker of the same
+ * width, so the breaks are unchanged, then finds the marker.
+ */
+function wrappedRowOf(line: string, index: number, ranges: readonly TextRange[], width: number, highlight: (part: string) => string): number {
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  let character = "";
+  let at = index;
+  for (const { segment, index: segmentIndex } of segmenter.segment(line.slice(index))) {
+    if (!/\s/u.test(segment)) {
+      character = segment;
+      at = index + segmentIndex;
+      break;
+    }
+  }
+  if (character === "") {
+    return 0;
+  }
+  const marker = visibleWidth(character) >= 2 ? WIDE_MARKER : NARROW_MARKER;
+  const markersBefore = line.slice(0, at).split(marker).length - 1;
+  const marked = `${line.slice(0, at)}${marker}${line.slice(at + character.length)}`;
+  // The swap changes lengths only when the grapheme and marker differ in UTF-16 length; shift later ranges to match.
+  const shift = marker.length - character.length;
+  const shifted = ranges.map((range) => ({
+    start: range.start > at ? range.start + shift : range.start,
+    end: range.end > at ? range.end + shift : range.end,
+  }));
+  const wrapped = wrapTextWithAnsi(applyRanges(marked, shifted, highlight), Math.max(1, width));
+  let seen = 0;
+  for (let row = 0; row < wrapped.length; row += 1) {
+    const count = (wrapped[row] as string).split(marker).length - 1;
+    if (seen + count > markersBefore) {
+      return row;
+    }
+    seen += count;
+  }
+  return 0;
+}
 
 /**
  * Wraps the hit text to `width` with matches highlighted, and reports where the
@@ -188,11 +267,12 @@ export function previewLines(
       }
       lineRanges.push({ start: Math.max(0, range.start - lineStart), end: Math.min(logicalLine.length, range.end - lineStart) });
     }
-    if (lineRanges.length > 0 && firstMatchRow < 0) {
-      firstMatchRow = lines.length;
-    }
     const styled = applyRanges(logicalLine, lineRanges, highlight);
     const wrapped = styled === "" ? [""] : wrapTextWithAnsi(styled, Math.max(1, width));
+    const firstRange = lineRanges[0];
+    if (firstRange !== undefined && firstMatchRow < 0) {
+      firstMatchRow = lines.length + wrappedRowOf(logicalLine, firstRange.start, lineRanges, width, highlight);
+    }
     lines.push(...wrapped);
     if (lines.length >= MAX_PREVIEW_ROWS) {
       lines.length = MAX_PREVIEW_ROWS;
@@ -204,5 +284,5 @@ export function previewLines(
   if (hit.clippedEnd && lines[lines.length - 1] !== "…") {
     lines.push("…");
   }
-  return { lines, firstMatchRow: Math.max(0, firstMatchRow) };
+  return { lines, firstMatchRow: Math.max(0, Math.min(firstMatchRow, lines.length - 1)) };
 }
