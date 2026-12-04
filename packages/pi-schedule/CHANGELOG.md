@@ -1,0 +1,7 @@
+# @luxass/pi-schedule
+
+## 0.1.0
+
+### Minor Changes
+
+- [#59](https://github.com/luxass/agent-extensions/pull/59) [`a8209ee`](https://github.com/luxass/agent-extensions/commit/a8209ee51981a16e3061544c9ed4f1604a3fd685) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Add `@luxass/pi-schedule`. Ask Pi to run a prompt later or on a repeat. Due jobs start a turn when Pi is idle, wait while it works, and survive `/reload` and `/resume`. `skip_if_late` skips runs that would start too late, such as a merge after Pi was closed. `/schedule` lists and cancels jobs, and the footer counts down to the next one.

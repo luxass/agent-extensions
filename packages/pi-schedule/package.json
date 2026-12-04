@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-schedule",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Schedule prompts to run later or on a repeat in a Pi conversation.",
   "keywords": [
     "pi",
