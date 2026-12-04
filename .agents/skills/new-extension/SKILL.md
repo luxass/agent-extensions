@@ -19,7 +19,7 @@ Resolve repository paths from this skill directory: `../../../` is the repositor
 
 When a decision needs user input, use an available question UI tool instead of plain chat. Prefer `ask_questions` or `ask_user_question`, or the host's equivalent question tool. If tools are deferred, look for a question tool before falling back to chat. Batch related decisions and ask only for information the user has not supplied. If no question UI tool is available, ask in plain chat. Treat cancellation or unanswered questions as undecided, not approval. Apply this rule to dependency approval too.
 
-Follow the repository-wide rules in [AGENTS.md](../../../AGENTS.md), including dependency approval, manual testing, and permission to publish changes.
+Follow the repository-wide rules in [AGENTS.md](../../../AGENTS.md), including dependency approval, tests, manual testing, and permission to publish changes.
 Do not add Turbo, a generator, a build step, or another task runner.
 
 ## Create the package
@@ -57,6 +57,8 @@ Use the shared compiler configuration:
 ```
 
 Add package-specific compiler settings only when the implementation requires them. Do not weaken the shared rules.
+
+When the package has logic that can run without a host, add tests with the setup in [Tests](../../../CONTRIBUTING.md#tests): a `test/` folder, `test/**/*.ts` in the `include` list, `erasableSyntaxOnly`, and a `test` script. Tests are optional for a small package that only wires host APIs together.
 
 ## Choose the host integration
 
@@ -107,7 +109,7 @@ Use the package name as the heading, then a short introduction, `Install`, and `
 
 ## Validate and report
 
-Run `pnpm --filter <package> typecheck`, replacing `<package>` with the full npm package name.
+Run `pnpm --filter <package> typecheck`, replacing `<package>` with the full npm package name. If the package has tests, also run `pnpm --filter <package> test`.
 Then run the root checks documented in [Checks and fixes](../../../CONTRIBUTING.md#checks-and-fixes), following the [validation policy](../../../AGENTS.md#validation).
 
 Inspect the final diff. Make sure every entry point, README link, cover registration, and Changeset names the new package correctly.

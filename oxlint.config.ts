@@ -20,7 +20,15 @@ export default defineConfig({
     "eslint/eqeqeq": ["error", "always", { null: "ignore" }],
     "typescript/consistent-type-imports": "error",
     "typescript/no-explicit-any": "error",
-    "typescript/no-floating-promises": "error",
+    // node:test runs describe and test calls without awaiting them, so their promises can float.
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        allowForKnownSafeCalls: [
+          { from: "package", package: "node:test", name: ["describe", "it", "suite", "test"] },
+        ],
+      },
+    ],
     "typescript/no-misused-promises": "error",
     "typescript/no-unnecessary-type-assertion": "error",
     "typescript/no-unsafe-assignment": "error",

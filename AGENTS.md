@@ -18,13 +18,13 @@ Run package installation commands through Socket Firewall, for example `sfw pnpm
 
 ## Validation
 
-Automated tests are not viable for this repository right now. There are no automated test cases. The maintainer will test the extensions manually in Pi and OpenCode.
+Write automated tests with Node's built-in test runner, using `node:test` and `node:assert/strict`. Follow [Tests](CONTRIBUTING.md#tests) for file locations and package setup. Do not add another test runner, assertion library, or test dependency without approval under the [dependency policy](#dependencies).
 
-Do not add test files, test suites, test runners, test scripts, or test dependencies. Do not add test paths to compiler configuration or package templates.
+Test logic that runs without a host: parsing, formatting, state, and code driven through a small fake of the host API. Use `mock.timers` for code that waits. Rendering, commands, and model behavior still need manual testing in Pi and OpenCode. The maintainer does that testing.
 
-Run the root lint, formatting, and typecheck commands documented in [Checks and fixes](CONTRIBUTING.md#checks-and-fixes). Keep lint and formatting as single root runs. Keep recursive package typechecking in the existing root command.
+Run the root lint, formatting, typecheck, and test commands documented in [Checks and fixes](CONTRIBUTING.md#checks-and-fixes). Keep lint, formatting, and tests as single root runs. Keep recursive package typechecking in the existing root command.
 
-Report which checks passed and any remaining manual verification. Do not claim that static checks prove runtime behavior.
+Report which checks passed and any remaining manual verification. Do not claim that automated checks prove behavior in the host.
 
 ## New extensions
 

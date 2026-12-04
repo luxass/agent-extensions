@@ -20,24 +20,34 @@ Run these commands from the repository root:
 | `pnpm lint:fix`  | Apply safe lint fixes, then report remaining issues.                    |
 | `pnpm fmt`       | Format files and sort imports with Oxfmt.                               |
 | `pnpm fmt:check` | Check formatting without writing files.                                 |
-| `pnpm check`     | Run lint, formatting checks, and typechecking.                          |
+| `pnpm test`      | Run every package's tests with Node's test runner.                      |
+| `pnpm check`     | Run lint, formatting checks, typechecking, and tests.                   |
 
-CI runs the same root lint, formatting, and typecheck commands. Checks do not fix files automatically. Root lint and formatting cover the whole repository. Root typechecking checks tooling and runs `tsc` in every workspace package.
+CI runs the same root lint, formatting, typecheck, and test commands. Checks do not fix files automatically. Root lint and formatting cover the whole repository. Root typechecking checks tooling and runs `tsc` in every workspace package.
 
-Each package exposes `typecheck`, `lint`, `lint:fix`, `fmt`, and `fmt:check`. To work on one package, use a filter:
+Each package exposes `typecheck`, `lint`, `lint:fix`, `fmt`, and `fmt:check`. Packages with tests also expose `test`. To work on one package, use a filter:
 
 ```sh
 pnpm --filter @luxass/pi-btw typecheck
 pnpm --filter @luxass/pi-voice lint
 ```
 
-There is no automated test suite. The maintainer tests extensions manually in Pi and OpenCode.
+## Tests
+
+Tests use Node's built-in test runner, with `node:test` and `node:assert/strict`. There is no other test framework. A package with tests has this setup:
+
+- Tests live in `packages/<package>/test/` and are named `*.test.ts`. The manifest's `files` field keeps them out of the published package.
+- `tsconfig.json` includes `test/**/*.ts`, so typechecking and type-aware lint cover the tests.
+- `tsconfig.json` sets `"erasableSyntaxOnly": true`. Node runs tests with type stripping, which cannot run enums, namespaces, or constructor parameter properties. With this setting, `tsc` reports them before the tests fail.
+- The package scripts include `"test": "node --test \"test/**/*.test.ts\""`.
+
+Test logic that runs without a host: parsing, formatting, state, and code driven through a small fake of the host API. Use `mock.timers` from `node:test` for code that waits, so tests do not sleep. Rendering, commands, and model behavior still need manual testing. The maintainer tests extensions manually in Pi and OpenCode.
 
 ## Configuration ownership
 
 - `tsconfig.base.json` owns shared compiler settings.
 - Root `tsconfig.json` checks `*.config.ts` tooling files.
-- Each package's `tsconfig.json` extends the base and includes `src/**/*.ts`.
+- Each package's `tsconfig.json` extends the base and includes `src/**/*.ts`, plus `test/**/*.ts` when the package has tests.
 - `oxlint.config.ts` owns lint rules for the whole repository, including package-local commands.
 - `oxfmt.config.ts` owns formatting and import sorting.
 - `pnpm-workspace.yaml` catalogs pin shared dependency versions.
@@ -46,7 +56,7 @@ Oxlint uses type information but leaves compiler diagnostics to `tsc`. Rule seve
 
 Packages ship TypeScript source without a build step. Shared compiler settings use `Preserve` modules, `Bundler` resolution, explicit Node types, and the ES2023 standard library.
 
-Keep the shared compiler checks enabled. Add package-specific settings only when the host requires them. Keep lint suppressions local and explain why they are necessary. Unused suppressions fail checks.
+Keep the shared compiler checks enabled. Add package-specific settings only when the host or the test runner requires them, such as `erasableSyntaxOnly` for a package with tests. Keep lint suppressions local and explain why they are necessary. Unused suppressions fail checks.
 
 ## Adding a plugin
 
