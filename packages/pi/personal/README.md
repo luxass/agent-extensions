@@ -19,3 +19,13 @@ The dependency policy tells the model to reuse existing code, installed dependen
 The Git interceptor preserves your commit signing settings for commits and rebases. It blocks common signing bypasses, including `--no-gpg-sign`, false values for `commit.gpgsign`, removal of that setting, and indexed Git configuration environment overrides. It also tells the model to stop and ask for help if signing fails. It does not enable signing where you disabled it. These shell checks are safeguards for common commands, not a complete security boundary.
 
 The package also includes Crow provider support, compaction continuation, Git and package-manager interceptors, and a worker configuration guard. These defaults suit one workflow and are meant to be edited in place rather than configured through settings.
+
+## Inline skill mentions
+
+Pi loads a skill only when `/skill:name` starts the prompt. With this package, you can mention a skill anywhere:
+
+```text
+Open a PR with /skill:github, then commit with /skill:commit.
+```
+
+When you type `/` after a space, the editor suggests skills. When you send the prompt, each mentioned skill is loaded once and added before your text. Mentions inside inline code or code blocks are ignored. If a skill file cannot be read, the prompt is not sent and an error is shown.
