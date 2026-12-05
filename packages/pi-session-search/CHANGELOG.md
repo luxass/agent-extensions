@@ -1,0 +1,11 @@
+# @luxass/pi-session-search
+
+## 0.1.0
+
+### Minor Changes
+
+- [#62](https://github.com/luxass/agent-extensions/pull/62) [`a7aaa20`](https://github.com/luxass/agent-extensions/commit/a7aaa204c6de72496989242d998278800b55a017) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Copy a match with Ctrl-X, or insert it into the prompt with Alt-Enter, without leaving the current session.
+
+- [#62](https://github.com/luxass/agent-extensions/pull/62) [`6da6380`](https://github.com/luxass/agent-extensions/commit/6da6380201f0d6f487fb0cb13500fc98ddeaf835) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - `/find-all` shows the open session's newest messages right away, without waiting for the index.
+
+- [#62](https://github.com/luxass/agent-extensions/pull/62) [`f5438e2`](https://github.com/luxass/agent-extensions/commit/f5438e2b8e8643e9a19a52cc506328b82774d039) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Add `@luxass/pi-session-search`. `/find` searches every branch of the current session, and `/find-all` searches every Pi session on this machine through a local index. Filter by role, tool, working directory, session name, or time, preview each match, and press Enter to jump to it, switching branch or session after asking.
