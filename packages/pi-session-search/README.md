@@ -23,6 +23,8 @@ Each row shows what kind of message matched, a snippet with the match highlighte
 
 In `/find-all`, results are grouped by session. Each group starts with the session name or folder, its match count, and the age of its newest match, and your open session is marked `this session`. One session shows at most 20 matches, and `20+` means it has more: narrow the query or run `/find` in that session to see them.
 
+`/find-all` searches your open session in memory, not through the index, so its newest messages show at once, even before Pi has saved the session to a file.
+
 | Key                                         | Action                                              |
 | ------------------------------------------- | --------------------------------------------------- |
 | Up / Down, Ctrl-P / Ctrl-N, Ctrl-K / Ctrl-J | Select a result                                     |

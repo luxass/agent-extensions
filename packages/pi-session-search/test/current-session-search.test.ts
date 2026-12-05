@@ -199,3 +199,70 @@ describe("CurrentSessionSearcher filters", () => {
     assert.equal(searcher.search("dply name:billing", "all", 500, NOW).total, 0);
   });
 });
+
+describe("CurrentSessionSearcher.searchForAllSessions", () => {
+  it("applies since:, until:, and name: like the index", () => {
+    const named = datedSession("Deploy notes");
+    assert.deepEqual(entryIds(named.searchForAllSessions("deploy since:2d", "all", 20, NOW)), [
+      "hour",
+      "day",
+    ]);
+    assert.deepEqual(entryIds(named.searchForAllSessions("deploy until:2d", "all", 20, NOW)), [
+      "days",
+      "weeks",
+    ]);
+    assert.equal(named.searchForAllSessions("deploy name:billing", "all", 20, NOW).hits.length, 0);
+    assert.equal(named.searchForAllSessions("deploy name:deploy", "all", 20, NOW).hits.length, 4);
+  });
+
+  it("caps the hits per session and says when there are more", () => {
+    const searcher = branchedSession();
+    const total = searcher.search("deploy", "all").total;
+    const capped = searcher.searchForAllSessions("deploy", "all", 2);
+    assert.equal(capped.hits.length, 2);
+    assert.equal(capped.hasMore, true);
+    assert.deepEqual(
+      capped.hits.map((hit) => hit.entryId),
+      searcher
+        .search("deploy", "all")
+        .hits.slice(0, 2)
+        .map((hit) => hit.entryId),
+    );
+    const exact = searcher.searchForAllSessions("deploy", "all", total);
+    assert.equal(exact.hits.length, total);
+    assert.equal(exact.hasMore, false);
+  });
+
+  it("checks cwd: against the session folder", () => {
+    const searcher = branchedSession();
+    assert.equal(searcher.searchForAllSessions("deploy cwd:elsewhere", "all", 20).hits.length, 0);
+    assert.ok(searcher.searchForAllSessions("deploy cwd:project", "all", 20).hits.length > 0);
+  });
+
+  it("applies the role filter and never falls back to fuzzy matches", () => {
+    const searcher = branchedSession();
+    const users = searcher.searchForAllSessions("deploy", "user", 20).hits;
+    assert.ok(users.length > 0);
+    assert.ok(users.every((hit) => hit.kind === "user" || hit.kind === "shell"));
+    assert.equal(searcher.searchForAllSessions("stp dply", "all", 20).hits.length, 0);
+  });
+
+  it("identifies its hits by file, or by id when the session has no file", () => {
+    const saved = branchedSession();
+    assert.equal(saved.sessionKey, "/tmp/session.jsonl");
+    assert.ok(saved.isSameSession({ sessionFile: "/tmp/session.jsonl", sessionId: "other" }));
+    assert.ok(!saved.isSameSession({ sessionFile: "/tmp/other.jsonl", sessionId: "session-1" }));
+
+    const unsaved = new CurrentSessionSearcher({
+      sessionFile: undefined,
+      sessionId: "session-2",
+      cwd: "/work",
+      entries: [userEntry("u1", null, "hello")],
+      activeEntryIds: new Set(["u1"]),
+    });
+    assert.equal(unsaved.sessionKey, "session-2");
+    assert.ok(unsaved.isSameSession({ sessionFile: undefined, sessionId: "session-2" }));
+    assert.ok(unsaved.isSameSession({ sessionFile: "/tmp/x.jsonl", sessionId: "session-2" }));
+    assert.ok(!unsaved.isSameSession({ sessionFile: undefined, sessionId: "session-3" }));
+  });
+});

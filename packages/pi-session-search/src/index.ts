@@ -130,7 +130,6 @@ async function runFinder(
           initialQuery: args.trim(),
           current,
           index,
-          currentSessionFile: sessionManager.getSessionFile(),
           homeDirectory: homedir(),
         });
         return overlay;

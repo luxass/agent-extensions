@@ -70,6 +70,9 @@ function makeOverlayWith(setup: {
   index: unknown;
   entries?: unknown[];
   copyToClipboard?: (text: string) => Promise<void>;
+  /** The open session's file; pass `null` for a session without a file. Default /tmp/s.jsonl. */
+  sessionFile?: string | null;
+  cwd?: string;
 }): {
   overlay: FinderOverlay;
   /** The hit the picker closed on, undefined when cancelled, or "open" while it is open. */
@@ -86,9 +89,9 @@ function makeOverlayWith(setup: {
     userEntry("u2", "a1", "And the picker?"),
   ];
   const current = new CurrentSessionSearcher({
-    sessionFile: "/tmp/s.jsonl",
+    sessionFile: setup.sessionFile === null ? undefined : (setup.sessionFile ?? "/tmp/s.jsonl"),
     sessionId: "s",
-    cwd: "/work",
+    cwd: setup.cwd ?? "/work",
     entries,
     activeEntryIds: new Set(entries.map((entry) => (entry as { id: string }).id)),
   });
@@ -105,7 +108,6 @@ function makeOverlayWith(setup: {
     initialQuery: setup.initialQuery,
     current,
     index: setup.index as never,
-    currentSessionFile: "/tmp/s.jsonl",
     homeDirectory: "/home/me",
   });
   return {
@@ -527,6 +529,11 @@ function sessionHit(session: string, entryId: string, minutesAgo: number): Searc
   };
 }
 
+/** Gives a fixture entry a timestamp `minutesAgo` before now. */
+function entryAt(entry: Record<string, unknown>, minutesAgo: number): Record<string, unknown> {
+  return { ...entry, timestamp: new Date(Date.now() - minutesAgo * 60_000).toISOString() };
+}
+
 /** The visible list row with the selection marker. */
 function selectedLine(overlay: FinderOverlay): string {
   const line = overlay.render(100).find((each) => each.includes("▸"));
@@ -538,13 +545,19 @@ function selectedLine(overlay: FinderOverlay): string {
 async function groupedOverlay(
   hits: SearchHit[],
   sessionsWithMore: string[] = [],
+  entries?: unknown[],
 ): Promise<{
   overlay: FinderOverlay;
   result: () => SearchHit | undefined | "open";
   control: ReturnType<typeof controlledIndex>;
 }> {
   const control = controlledIndex();
-  const opened = makeOverlayWith({ initialQuery: "text", scope: "all", index: control.index });
+  const opened = makeOverlayWith({
+    initialQuery: "text",
+    scope: "all",
+    index: control.index,
+    ...(entries === undefined ? {} : { entries }),
+  });
   control.searches[0]?.resolve({ hits, truncated: false, sessionsWithMore });
   await settle();
   // The first render sizes the list, as it does in pi before any key arrives.
@@ -588,12 +601,12 @@ describe("groupHitsBySession", () => {
 
 describe("FinderOverlay groups all-sessions results by session", () => {
   it("shows one header per session within the width, without repeating the label on hits", async () => {
-    const hits = [
-      sessionHit("a", "a0", 3),
-      sessionHit("a", "a1", 4),
-      { ...sessionHit("s", "s0", 60), sessionFile: "/tmp/s.jsonl" },
-    ];
-    const { overlay } = await groupedOverlay(hits, ["/tmp/a.jsonl"]);
+    const hits = [sessionHit("a", "a0", 3), sessionHit("a", "a1", 4)];
+    const { overlay } = await groupedOverlay(
+      hits,
+      ["/tmp/a.jsonl"],
+      [entryAt(userEntry("s0", null, "text of s0"), 60)],
+    );
     for (const width of [40, 60, 100, 160]) {
       for (const line of overlay.render(width)) {
         assert.ok(visibleWidth(line) <= width, `line wider than ${width}: ${JSON.stringify(line)}`);
@@ -603,7 +616,7 @@ describe("FinderOverlay groups all-sessions results by session", () => {
     const text = lines.join("\n");
     assert.match(text, /3 matches in 2 sessions/u);
     assert.match(text, /~\/work\/a · 2\+ matches · 3m/u);
-    assert.match(text, /~\/work\/s · this session · 1 match · 1h/u);
+    assert.match(text, /│ \/work · this session · 1 match · 1h/u);
     const hitLines = lines.filter((line) => /user\s+text of/u.test(line));
     assert.equal(hitLines.length, 3);
     for (const line of hitLines) {
@@ -811,5 +824,179 @@ describe("FinderOverlay copies and inserts matches", () => {
     const closed = closedWith();
     assert.ok(closed !== "open" && closed !== undefined);
     assert.equal(closed.action, "open");
+  });
+});
+
+/** Opens all sessions on `query` and answers the first index search with `hits`. */
+async function mergedOverlay(setup: {
+  query: string;
+  entries: unknown[];
+  indexHits: SearchHit[];
+  sessionsWithMore?: string[];
+  truncated?: boolean;
+  sessionFile?: string | null;
+  cwd?: string;
+}) {
+  const control = controlledIndex();
+  const opened = makeOverlayWith({
+    initialQuery: setup.query,
+    scope: "all",
+    index: control.index,
+    entries: setup.entries,
+    ...(setup.sessionFile === undefined ? {} : { sessionFile: setup.sessionFile }),
+    ...(setup.cwd === undefined ? {} : { cwd: setup.cwd }),
+  });
+  control.searches[0]?.resolve({
+    hits: setup.indexHits,
+    truncated: setup.truncated ?? false,
+    sessionsWithMore: setup.sessionsWithMore ?? [],
+  });
+  await settle();
+  return { ...opened, control, text: () => opened.overlay.render(120).join("\n") };
+}
+
+describe("FinderOverlay lists the open session from memory in all sessions", () => {
+  it("shows a current-session message that the index does not have yet", async () => {
+    const { overlay, text, result } = await mergedOverlay({
+      query: "deploy",
+      entries: [entryAt(userEntry("fresh", null, "deploy the fresh build"), 0)],
+      indexHits: [{ ...sessionHit("a", "a0", 5), text: "deploy old" }],
+    });
+    const shown = text();
+    assert.match(shown, /2 matches in 2 sessions/u);
+    assert.match(shown, /\/work · this session · 1 match/u);
+    assert.match(shown, /deploy the fresh build/u);
+    overlay.handleInput(KEYS.enter);
+    const hit = result();
+    assert.ok(hit !== "open" && hit !== undefined);
+    assert.equal(hit.entryId, "fresh", "the newest hit, from the open session, comes first");
+  });
+
+  it("replaces the index's hits of the open session instead of listing them twice", async () => {
+    const { overlay, text } = await mergedOverlay({
+      query: "deploy",
+      entries: [
+        entryAt(userEntry("u1", null, "deploy now"), 30),
+        entryAt(userEntry("u2", "u1", "deploy again"), 1),
+      ],
+      indexHits: [
+        { ...sessionHit("a", "a0", 10), text: "deploy elsewhere" },
+        { ...sessionHit("s", "u1", 30), sessionFile: "/tmp/s.jsonl", text: "deploy stale copy" },
+      ],
+      sessionsWithMore: ["/tmp/s.jsonl"],
+    });
+    const shown = text();
+    assert.match(shown, /3 matches in 2 sessions/u);
+    assert.match(shown, /this session · 2 matches/u, "not capped by the index's stale cap");
+    assert.doesNotMatch(shown, /stale copy/u);
+    const lines = overlay.render(120);
+    const order = lines.flatMap((line) => /user\s+deploy (\w+)/u.exec(line)?.[1] ?? []);
+    assert.deepEqual(order, ["again", "now", "elsewhere"], "groups stay newest first");
+    overlay.dispose();
+  });
+
+  it("caps the open session at the per-session limit and marks that it has more", async () => {
+    const entries = Array.from({ length: 25 }, (_, index) =>
+      entryAt(userEntry(`n${index}`, null, `note ${index}`), 25 - index),
+    );
+    const { overlay, text } = await mergedOverlay({
+      query: "note",
+      entries,
+      indexHits: [{ ...sessionHit("a", "a0", 60), text: "note elsewhere" }],
+      truncated: true,
+    });
+    const shown = text();
+    assert.match(shown, /21\+ matches in 2 sessions/u);
+    assert.match(shown, /this session · 20\+ matches/u);
+    overlay.dispose();
+  });
+
+  it("leaves out the open session when cwd: does not match its folder", async () => {
+    const entries = [entryAt(userEntry("u1", null, "deploy here"), 0)];
+    const indexHits = [{ ...sessionHit("other", "o0", 5), text: "deploy there" }];
+    const excluded = await mergedOverlay({ query: "deploy cwd:other", entries, indexHits });
+    assert.doesNotMatch(excluded.text(), /deploy here/u);
+    assert.match(excluded.text(), /1 match in 1 session/u);
+    excluded.overlay.dispose();
+
+    const included = await mergedOverlay({
+      query: "deploy cwd:project",
+      entries,
+      indexHits: [],
+      cwd: "/work/project",
+    });
+    assert.match(included.text(), /deploy here/u);
+    included.overlay.dispose();
+  });
+
+  it("applies the role filter to the open session", async () => {
+    const { overlay, text, control } = await mergedOverlay({
+      query: "deploy",
+      entries: [
+        entryAt(userEntry("u1", null, "please deploy"), 2),
+        entryAt(assistantEntry("a1", "u1", "deploy done"), 1),
+      ],
+      indexHits: [],
+    });
+    assert.match(text(), /2 matches in 1 session/u);
+    overlay.handleInput(KEYS.tab);
+    assert.equal(control.searches.at(-1)?.roleFilter, "user");
+    control.searches.at(-1)?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
+    await settle();
+    const shown = text();
+    assert.match(shown, /1 match in 1 session/u);
+    assert.match(shown, /please deploy/u);
+    assert.doesNotMatch(shown, /deploy done/u);
+    overlay.dispose();
+  });
+
+  it("lists an open session that has no file yet", async () => {
+    const { overlay, text, result } = await mergedOverlay({
+      query: "deploy",
+      sessionFile: null,
+      entries: [entryAt(userEntry("u1", null, "deploy unsaved"), 0)],
+      indexHits: [
+        { ...sessionHit("a", "a0", 5), text: "deploy saved" },
+        // An indexed copy with the open session's id is the same session.
+        { ...sessionHit("s", "u0", 6), text: "deploy same id elsewhere" },
+      ],
+    });
+    const shown = text();
+    assert.match(shown, /2 matches in 2 sessions/u);
+    assert.match(shown, /\/work · this session · 1 match/u);
+    assert.doesNotMatch(shown, /same id elsewhere/u);
+    overlay.handleInput(KEYS.enter);
+    const hit = result();
+    assert.ok(hit !== "open" && hit !== undefined);
+    assert.equal(hit.entryId, "u1");
+    assert.equal(hit.sessionFile, undefined);
+  });
+
+  it("drops a late index reply even though the open session could answer it", async () => {
+    const control = controlledIndex();
+    const { overlay, result } = makeOverlayWith({
+      initialQuery: "deploy",
+      scope: "all",
+      index: control.index,
+      entries: [
+        entryAt(userEntry("u1", null, "deploy first"), 2),
+        entryAt(userEntry("u2", "u1", "deploy second"), 1),
+      ],
+    });
+    typeText(overlay, " first");
+    overlay.handleInput(KEYS.enter);
+    assert.equal(result(), "open", "Enter waits for the search of the new input");
+    control.searches[0]?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
+    await settle();
+    assert.doesNotMatch(overlay.render(120).join("\n"), /deploy second/u);
+    overlay.handleInput(KEYS.enter);
+    assert.equal(result(), "open", "the stale reply did not make the results current");
+
+    control.searches.at(-1)?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
+    await settle();
+    overlay.handleInput(KEYS.enter);
+    const hit = result();
+    assert.ok(hit !== "open" && hit !== undefined);
+    assert.equal(hit.entryId, "u1");
   });
 });

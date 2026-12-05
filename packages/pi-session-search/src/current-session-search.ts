@@ -6,6 +6,7 @@ import { fuzzyMatch } from "@earendil-works/pi-tui";
 
 import { type SearchHit, windowAroundMatch } from "./hits.ts";
 import {
+  cwdMatches,
   inTimeRange,
   kindAllowed,
   matchesItem,
@@ -40,6 +41,14 @@ export interface SearchOutcome {
   fuzzy: boolean;
 }
 
+/** Current-session matches for merging into the all-sessions results. */
+export interface AllSessionsOutcome {
+  /** Newest first, at most the per-session limit. */
+  hits: SearchHit[];
+  /** True when more matches existed than the per-session limit allowed. */
+  hasMore: boolean;
+}
+
 /** How much of each message the fuzzy fallback looks at. */
 const FUZZY_PREFIX_CHARS = 160;
 
@@ -60,9 +69,23 @@ export class CurrentSessionSearcher {
     this.items = items;
   }
 
-  /** True when the entry is on the branch that is open now. */
-  isOnActiveBranch(entryId: string): boolean {
-    return this.snapshot.activeEntryIds.has(entryId);
+  /**
+   * Key of this session in grouped results, the same as the picker's group
+   * key: the session file, or the session id when there is no file.
+   */
+  get sessionKey(): string {
+    return this.snapshot.sessionFile ?? this.snapshot.sessionId;
+  }
+
+  /**
+   * True when `hit` belongs to this session: the same session file, or the
+   * same session id when this session has no file.
+   */
+  isSameSession(hit: Pick<SearchHit, "sessionFile" | "sessionId">): boolean {
+    const file = this.snapshot.sessionFile;
+    return file === undefined
+      ? hit.sessionId === this.snapshot.sessionId
+      : hit.sessionFile === file;
   }
 
   /** True when `hit` belongs to this session, so fullText() can answer for it. */
@@ -119,6 +142,43 @@ export class CurrentSessionSearcher {
       return this.fuzzySearch(query, timeRange, roleFilter, limit);
     }
     return { hits, total, fuzzy: false };
+  }
+
+  /**
+   * Matches of this session for /find-all, which uses them instead of the
+   * index's possibly outdated copy. Follows the index search: literal matches
+   * only, no fuzzy fallback, cwd: and name: checked against this session,
+   * since: and until: counted back from `now`, and at most `perSessionLimit` hits.
+   */
+  searchForAllSessions(
+    queryText: string,
+    roleFilter: RoleFilter,
+    perSessionLimit: number,
+    now: number = Date.now(),
+  ): AllSessionsOutcome {
+    const query = parseQuery(queryText);
+    if (query.cwd !== undefined && !cwdMatches(this.snapshot.cwd, query.cwd)) {
+      return { hits: [], hasMore: false };
+    }
+    if (query.name !== undefined && !sessionNameMatches(this.snapshot.sessionName, query.name)) {
+      return { hits: [], hasMore: false };
+    }
+    const timeRange = resolveTimeRange(query, now);
+    const patterns = termPatterns(query);
+    const hits: SearchHit[] = [];
+    for (const item of this.items) {
+      if (
+        !inTimeRange(item.timestamp, timeRange) ||
+        !matchesItem(item, query, roleFilter, patterns)
+      ) {
+        continue;
+      }
+      if (hits.length >= perSessionLimit) {
+        return { hits, hasMore: true };
+      }
+      hits.push(this.toHit(item, patterns, false));
+    }
+    return { hits, hasMore: false };
   }
 
   /** Fallback when nothing matches literally: fuzzy-match the start of each message. */

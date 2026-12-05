@@ -2,6 +2,7 @@
  * The /find and /find-all picker: a query prompt, a result list, and a
  * preview of the selected match. It searches the current session in memory
  * and all sessions through the index worker, and never blocks on the index.
+ * In all sessions, the open session's hits come from memory, not the index.
  */
 
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
@@ -15,7 +16,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
-import type { CurrentSessionSearcher } from "./current-session-search.ts";
+import type { AllSessionsOutcome, CurrentSessionSearcher } from "./current-session-search.ts";
 import {
   kindLabel,
   previewLines,
@@ -56,7 +57,6 @@ export interface FinderOptions {
   current: CurrentSessionSearcher;
   /** Index access for the all-sessions scope. Undefined when the index cannot run. */
   index: { searcher: IndexSearcher; updater: IndexUpdater } | undefined;
-  currentSessionFile: string | undefined;
   homeDirectory: string;
 }
 
@@ -95,7 +95,7 @@ export interface SessionGroup {
   /** A hit of the group, for its session name, cwd, and file. */
   firstHit: SearchHit;
   hitCount: number;
-  /** True when the index skipped further matches of this session. */
+  /** True when the search skipped further matches of this session. */
   capped: boolean;
   newestTimestamp: number;
 }
@@ -116,8 +116,8 @@ function groupKey(hit: SearchHit): string {
 
 /**
  * Groups hits by session. Groups are ordered by their newest hit, ties kept in
- * order of first appearance. `sessionsWithMore` holds the session files the
- * index capped.
+ * order of first appearance. `sessionsWithMore` holds the group keys of the
+ * capped sessions: the session file, or the session id when there is no file.
  */
 export function groupHitsBySession(
   hits: readonly SearchHit[],
@@ -141,7 +141,7 @@ export function groupHitsBySession(
       key,
       firstHit: first,
       hitCount: list.length,
-      capped: first.sessionFile !== undefined && capped.has(first.sessionFile),
+      capped: capped.has(key),
       newestTimestamp: Math.max(...list.map((hit) => hit.timestamp)),
       members: list,
     });
@@ -152,6 +152,46 @@ export function groupHitsBySession(
     hits: groups.flatMap((group) => group.members),
     groups: groups.map(({ members: _members, ...group }) => group),
   };
+}
+
+/** The all-sessions results after the current session's hits replace the index's. */
+export interface MergedHits {
+  /** Newest first. */
+  hits: SearchHit[];
+  /** Group keys of the sessions with more matches than listed. */
+  sessionsWithMore: string[];
+}
+
+/**
+ * Replaces the index's hits of the open session with `current`, searched in
+ * memory, so its newest messages show before the index has them and nothing
+ * is listed twice. Both lists are newest first, and so is the merged list.
+ */
+export function mergeCurrentSessionHits(
+  indexHits: readonly SearchHit[],
+  indexSessionsWithMore: readonly string[],
+  current: Pick<CurrentSessionSearcher, "sessionKey" | "isSameSession">,
+  currentOutcome: AllSessionsOutcome,
+): MergedHits {
+  const otherHits = indexHits.filter((hit) => !current.isSameSession(hit));
+  const hits: SearchHit[] = [];
+  let otherIndex = 0;
+  for (const currentHit of currentOutcome.hits) {
+    let other = otherHits[otherIndex];
+    while (other !== undefined && other.timestamp >= currentHit.timestamp) {
+      hits.push(other);
+      otherIndex += 1;
+      other = otherHits[otherIndex];
+    }
+    hits.push(currentHit);
+  }
+  hits.push(...otherHits.slice(otherIndex));
+
+  const sessionsWithMore = indexSessionsWithMore.filter((key) => key !== current.sessionKey);
+  if (currentOutcome.hasMore) {
+    sessionsWithMore.push(current.sessionKey);
+  }
+  return { hits, sessionsWithMore };
 }
 
 function sameRequest(left: SearchRequest | undefined, right: SearchRequest): boolean {
@@ -321,13 +361,15 @@ export class FinderOverlay implements Component, Focusable {
     this.requestRender();
     // Only the newest search may change the list, whether it succeeds or fails.
     const isLatest = (): boolean => !this.closed && generation === this.searchGeneration;
+    // One clock reading for both sources, so since: and until: agree between them.
+    const now = Date.now();
     index.searcher
       .search(
         request.queryText,
         request.roleFilter,
         INDEX_RESULT_LIMIT,
         INDEX_PER_SESSION_LIMIT,
-        Date.now(),
+        now,
       )
       .then(
         (reply) => {
@@ -336,14 +378,26 @@ export class FinderOverlay implements Component, Focusable {
             return;
           }
           this.searching = false;
-          const hits = reply.hits.map((hit) => this.withLiveBranch(hit));
+          // Searched now, not when the index replied, so the open session is as fresh as possible.
+          const currentOutcome = this.options.current.searchForAllSessions(
+            request.queryText,
+            request.roleFilter,
+            INDEX_PER_SESSION_LIMIT,
+            now,
+          );
+          const merged = mergeCurrentSessionHits(
+            reply.hits,
+            reply.sessionsWithMore,
+            this.options.current,
+            currentOutcome,
+          );
           this.showResults(
             request,
-            hits,
-            hits.length,
+            merged.hits,
+            merged.hits.length,
             reply.truncated,
             false,
-            reply.sessionsWithMore,
+            merged.sessionsWithMore,
           );
         },
         (error: unknown) => {
@@ -355,17 +409,6 @@ export class FinderOverlay implements Component, Focusable {
           this.showResults(request, [], 0, false, false);
         },
       );
-  }
-
-  /**
-   * The index guesses the active branch from the end of the file. For the open
-   * session the live branch is known, so use it.
-   */
-  private withLiveBranch(hit: SearchHit): SearchHit {
-    if (hit.sessionFile === undefined || hit.sessionFile !== this.options.currentSessionFile) {
-      return hit;
-    }
-    return { ...hit, onActiveBranch: this.options.current.isOnActiveBranch(hit.entryId) };
   }
 
   private showResults(
@@ -900,8 +943,7 @@ export class FinderOverlay implements Component, Focusable {
   private renderGroupHeader(group: SessionGroup, width: number, now: number): string {
     const { theme } = this.options;
     const hit = group.firstHit;
-    const isCurrentSession =
-      hit.sessionFile !== undefined && hit.sessionFile === this.options.currentSessionFile;
+    const isCurrentSession = this.options.current.isSameSession(hit);
     const text = sessionGroupHeaderText(
       {
         label: sessionLabel(hit, this.options.homeDirectory),
