@@ -107,6 +107,18 @@ export function table<Row>(
   rows: readonly Row[],
   width: number,
 ): { header: string; lines: string[] } {
+  const { header, line } = tableLayout(columns, width);
+  return { header, lines: rows.map(line) };
+}
+
+/**
+ * Chooses the columns that fit `width` and returns a formatter for one row. Long lists use it
+ * to format only the rows they show, with the same output as `table()`.
+ */
+export function tableLayout<Row>(
+  columns: readonly Column<Row>[],
+  width: number,
+): { header: string; line: (row: Row) => string } {
   const shown = [...columns];
   const fixedWidth = (flexWidth: number) =>
     shown.reduce((sum, column) => sum + (column.width ?? flexWidth) + GAP.length, -GAP.length);
@@ -126,6 +138,6 @@ export function table<Row>(
 
   return {
     header: line((column) => column.header),
-    lines: rows.map((row) => line((column) => column.cell(row))),
+    line: (row) => line((column) => column.cell(row)),
   };
 }

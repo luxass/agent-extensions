@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-import { analyze } from "./analysis";
-import { CostDialog } from "./dialog";
+import { analyze } from "./analysis.ts";
+import { CostDialog } from "./dialog.ts";
 
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("cost", {
