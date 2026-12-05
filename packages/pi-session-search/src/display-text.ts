@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 import type { SearchHit } from "./hits.ts";
-import { findTermRanges, firstMatchIndex, type TextRange } from "./query.ts";
+import { findTermRanges, bestMatchIndex, type TextRange } from "./query.ts";
 
 /** Short label for the kind of a hit, such as "user" or "call bash". */
 export function kindLabel(hit: Pick<SearchHit, "kind" | "toolName">): string {
@@ -178,7 +178,7 @@ export function snippetLine(
     return "";
   }
   const cleaned = cleanForDisplay(text);
-  const matchAt = firstMatchIndex(cleaned, patterns);
+  const matchAt = bestMatchIndex(cleaned, patterns);
   // Collapse each side on its own so the match position stays known.
   const before = collapseWhitespace(cleaned.slice(0, matchAt)).trimStart();
   const after = collapseWhitespace(cleaned.slice(matchAt, matchAt + width * 4 + 64));

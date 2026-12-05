@@ -7,7 +7,8 @@
  * containers keep (`childLines`). pi's message components store the session
  * entry id (`messageId`) and tool components store the tool call id
  * (`toolCallId`), so a message can be found by identity before falling back
- * to text search.
+ * to text search. Tool components also have `setExpanded`, which is used to
+ * expand one tool's collapsed output when the match is inside it.
  *
  * Every step is feature-detected and nothing here throws. When anything is
  * missing, callers get "unsupported" and fall back to closing the picker with
@@ -16,7 +17,12 @@
 
 import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 
-export type RevealOutcome = "revealed" | "not-found" | "unsupported";
+/**
+ * What a reveal did. "collapsed" means the tool component was found but the
+ * matched text is not rendered in it, as when its output is collapsed; the
+ * transcript then shows the top of that tool call.
+ */
+export type RevealOutcome = "revealed" | "collapsed" | "not-found" | "unsupported";
 
 /** Identity of the transcript component that renders a message. */
 export interface TranscriptIdentity {
@@ -33,6 +39,12 @@ export interface TranscriptNeedle {
   occurrence: number;
   /** Occurrences of `text` inside the message before the matched one (0-based). Used within an identified component. */
   occurrenceInMessage: number;
+  /**
+   * True when finding this needle shows the match itself: the words at the
+   * match, or a tool call's argument, which renders in the call's header.
+   * Not set for the start of the message, which only shows where it begins.
+   */
+  pinpoints?: boolean;
 }
 
 export interface RevealTarget {
@@ -196,6 +208,8 @@ export function locateRow(
 export interface ComponentRows {
   start: number;
   count: number;
+  /** The component itself, for feature-detected actions such as expanding it. */
+  component: Record<string, unknown>;
 }
 
 function componentHasIdentity(
@@ -259,7 +273,7 @@ export function findComponentRows(
       return undefined;
     }
     if (componentHasIdentity(component, identity)) {
-      return count > 0 ? { start, count } : undefined;
+      return count > 0 ? { start, count, component } : undefined;
     }
     const children = cachedChildRows(component, count);
     if (children === undefined) {
@@ -282,6 +296,17 @@ export function findComponentRows(
   }
 }
 
+/** Where a target is in the transcript. */
+export interface TargetLocation {
+  row: number;
+  /**
+   * Set when the target's tool component is rendered but the match is not
+   * found inside it, usually because its output is collapsed. `row` is then
+   * the start of the message when that is found, else the top of the component.
+   */
+  hiddenInTool?: Record<string, unknown>;
+}
+
 /**
  * The transcript row to show for a target: the identified component first,
  * refined to the matched text inside it when that text is found there; then
@@ -291,24 +316,39 @@ export function locateTarget(
   rows: readonly string[],
   content: unknown,
   target: RevealTarget,
-): number | undefined {
+): TargetLocation | undefined {
   if (target.identity !== undefined) {
-    const component = findComponentRows(content, rows.length, target.identity);
-    if (component !== undefined) {
-      const componentRows = rows.slice(component.start, component.start + component.count);
+    const found = findComponentRows(content, rows.length, target.identity);
+    if (found !== undefined) {
+      // Message text can render differently from its source, so only a tool
+      // component, whose output pi collapses, counts as hiding the match.
+      const isTool =
+        target.identity.toolCallId !== undefined &&
+        found.component.toolCallId === target.identity.toolCallId;
+      // In a tool, finding only the start of the message is not finding the
+      // match: collapsed output can show its first lines and hide the rest.
+      const needsPinpoint = isTool && target.needles.some((needle) => needle.pinpoints === true);
+      const componentRows = rows.slice(found.start, found.start + found.count);
+      let startRow: number | undefined;
       for (const needle of target.needles) {
         const row = locateRow(componentRows, needle.text, needle.occurrenceInMessage);
-        if (row !== undefined) {
-          return component.start + row;
+        if (row === undefined) {
+          continue;
         }
+        if (!needsPinpoint || needle.pinpoints === true) {
+          return { row: found.start + row };
+        }
+        startRow ??= found.start + row;
       }
-      return component.start;
+      return isTool && target.needles.length > 0
+        ? { row: startRow ?? found.start, hiddenInTool: found.component }
+        : { row: found.start };
     }
   }
   for (const needle of target.needles) {
     const row = locateRow(rows, needle.text, needle.occurrence);
     if (row !== undefined) {
-      return row;
+      return { row };
     }
   }
   return undefined;
@@ -320,40 +360,97 @@ function delay(milliseconds: number): Promise<void> {
   });
 }
 
+export interface RevealOptions {
+  /**
+   * Keep waiting while the match is hidden in its tool component, because
+   * tool output was just expanded and pi has not re-rendered yet.
+   */
+  afterExpand?: boolean;
+}
+
 /**
  * Scrolls the transcript so the target message is near the top. Waits a few
- * frames for pi to re-render after a session or branch switch. Never throws.
+ * frames for pi to re-render after a session or branch switch. When the
+ * match is hidden in collapsed tool output, scrolls to the top of the tool
+ * call and returns "collapsed". Never throws.
  */
 export async function revealInTranscript(
   tui: TUI | undefined,
   target: RevealTarget,
   afterSwitch: boolean,
+  options: RevealOptions = {},
 ): Promise<RevealOutcome> {
   if (tui === undefined) {
     return "unsupported";
   }
   try {
-    if (afterSwitch) {
+    if (afterSwitch || options.afterExpand === true) {
       // Let pi lay out the new transcript before reading rows.
       tui.requestRender();
       await delay(ATTEMPT_DELAY_MS * 2);
     }
+    let hiddenRow: number | undefined;
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       const transcript = readTranscript(tui);
       if (transcript === undefined) {
         return "unsupported";
       }
-      const row = locateTarget(transcript.rows, transcript.content, target);
-      if (row !== undefined) {
-        transcript.scrollView.scrollTo(Math.max(0, row - ROWS_ABOVE), { disableFollow: true });
+      const location = locateTarget(transcript.rows, transcript.content, target);
+      const hidden = location?.hiddenInTool !== undefined;
+      if (location !== undefined && (!hidden || options.afterExpand !== true)) {
+        transcript.scrollView.scrollTo(Math.max(0, location.row - ROWS_ABOVE), {
+          disableFollow: true,
+        });
         tui.requestRender();
-        return "revealed";
+        return hidden ? "collapsed" : "revealed";
+      }
+      if (location !== undefined) {
+        hiddenRow = location.row;
       }
       tui.requestRender();
       await delay(ATTEMPT_DELAY_MS);
     }
+    if (hiddenRow !== undefined) {
+      // Expanding did not bring the match into view; show the tool call at least.
+      const transcript = readTranscript(tui);
+      transcript?.scrollView.scrollTo(Math.max(0, hiddenRow - ROWS_ABOVE), { disableFollow: true });
+      tui.requestRender();
+      return "collapsed";
+    }
     return "not-found";
   } catch {
     return "unsupported";
+  }
+}
+
+/**
+ * Expands the output of the tool component that hides the target, through
+ * the `setExpanded` method pi's tool components have. Returns false when the
+ * component is not found, is already expanded, or has no such method. Pi
+ * applies this to one component only; its global tool expansion setting
+ * stays as it was. Never throws.
+ */
+export function expandHiddenToolOutput(tui: TUI | undefined, target: RevealTarget): boolean {
+  if (tui === undefined) {
+    return false;
+  }
+  try {
+    const transcript = readTranscript(tui);
+    if (transcript === undefined) {
+      return false;
+    }
+    const component = locateTarget(transcript.rows, transcript.content, target)?.hiddenInTool;
+    if (
+      component === undefined ||
+      component.expanded === true ||
+      typeof component.setExpanded !== "function"
+    ) {
+      return false;
+    }
+    (component.setExpanded as (expanded: boolean) => void).call(component, true);
+    tui.requestRender();
+    return true;
+  } catch {
+    return false;
   }
 }

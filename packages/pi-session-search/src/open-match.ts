@@ -4,15 +4,20 @@
  * view when pi allows it.
  */
 
-import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionCommandContext,
+  ExtensionContext,
+  ExtensionUIContext,
+} from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 
 import { cleanForDisplay, kindLabel } from "./display-text.ts";
 import type { SearchHit } from "./hits.ts";
-import { firstMatchIndex, parseQuery, termPatterns } from "./query.ts";
+import { bestMatchIndex, parseQuery, termPatterns } from "./query.ts";
 import { extractSearchableItems } from "./searchable-text.ts";
 import {
   countOccurrences,
+  expandHiddenToolOutput,
   normalizeForComparison,
   type RevealTarget,
   revealInTranscript,
@@ -114,6 +119,8 @@ interface AnchoredNeedle {
   text: string;
   /** Index in the cleaned message text where this needle's own occurrence starts. */
   anchor: number;
+  /** See TranscriptNeedle.pinpoints. */
+  pinpoints: boolean;
 }
 
 /**
@@ -130,10 +137,10 @@ function anchoredNeedles(
   const needles: AnchoredNeedle[] = [];
   const patterns = termPatterns(parseQuery(queryText));
   if (patterns.length > 0 && !hit.fuzzy) {
-    const at = firstMatchIndex(cleaned, patterns);
+    const at = bestMatchIndex(cleaned, patterns);
     const lineEnd = cleaned.indexOf("\n", at);
     const rest = cleaned.slice(at, lineEnd < 0 ? undefined : lineEnd);
-    needles.push({ text: cutAtWord(rest.trim(), NEEDLE_CHARS), anchor: at });
+    needles.push({ text: cutAtWord(rest.trim(), NEEDLE_CHARS), anchor: at, pinpoints: true });
   }
   if (hit.kind === "toolCall") {
     // Tool calls render their primary argument, not the tool name we prefix.
@@ -143,11 +150,12 @@ function anchoredNeedles(
       needles.push({
         text: cutAtWord(firstLine.slice(space + 1).trim(), NEEDLE_CHARS),
         anchor: space + 1,
+        pinpoints: true,
       });
     }
   }
   if (includeStart) {
-    needles.push({ text: leadingText(cleaned), anchor: 0 });
+    needles.push({ text: leadingText(cleaned), anchor: 0, pinpoints: false });
   }
   const seen = new Set<string>();
   return needles.filter((needle) => {
@@ -262,7 +270,12 @@ export function buildRevealTarget(
     for (const text of earlierTexts) {
       before += countOccurrences(text, normalized);
     }
-    return { text: needle.text, occurrence: before + occurrenceInMessage, occurrenceInMessage };
+    return {
+      text: needle.text,
+      occurrence: before + occurrenceInMessage,
+      occurrenceInMessage,
+      pinpoints: needle.pinpoints,
+    };
   });
   const identity = transcriptIdentity(entry, hit);
   return identity === undefined ? { needles } : { identity, needles };
@@ -282,6 +295,129 @@ type OpeningContext = Pick<
   "ui" | "sessionManager" | "navigateTree" | "isIdle"
 >;
 
+/**
+ * The UI methods a reveal uses. Tool expansion is optional because older pi
+ * versions may not have it.
+ */
+export type RevealUi = Pick<ExtensionUIContext, "notify"> &
+  Partial<Pick<ExtensionUIContext, "getToolsExpanded" | "setToolsExpanded" | "setStatus">>;
+
+/** Footer status key for notices about a reveal. */
+const REVEAL_STATUS_KEY = "session-search";
+/** How long a reveal notice stays in the footer. */
+export const REVEAL_STATUS_MS = 10_000;
+/** Identifies the latest footer notice, so an older timer does not clear a newer one. */
+let revealStatusToken = 0;
+
+/**
+ * Reports a notice after the transcript was scrolled away from its end. Pi
+ * appends notices to the end of the transcript, out of view after a scroll,
+ * so the notice also shows in the footer for a while. Never throws.
+ */
+function notifyAfterScroll(ui: RevealUi, message: string): void {
+  try {
+    ui.notify(message, "info");
+  } catch {
+    // Nowhere else to report.
+  }
+  if (ui.setStatus === undefined) {
+    return;
+  }
+  revealStatusToken += 1;
+  const token = revealStatusToken;
+  try {
+    ui.setStatus(REVEAL_STATUS_KEY, message);
+  } catch {
+    return;
+  }
+  setTimeout(() => {
+    if (token !== revealStatusToken) {
+      return;
+    }
+    try {
+      ui.setStatus?.(REVEAL_STATUS_KEY, undefined);
+    } catch {
+      // The context is gone after a session switch, and its footer with it.
+    }
+  }, REVEAL_STATUS_MS).unref?.();
+}
+
+/**
+ * Pi's default key for `app.tools.expand`, from its keybindings docs. Users
+ * can rebind it, so notices name the action too.
+ */
+const TOOLS_EXPAND_HINT = "app.tools.expand (ctrl+o by default)";
+
+/** Expands all tool output through pi's public API. Returns false when that cannot help. */
+function expandAllToolOutput(ui: RevealUi): boolean {
+  if (ui.setToolsExpanded === undefined) {
+    return false;
+  }
+  try {
+    if (ui.getToolsExpanded?.() === true) {
+      return false;
+    }
+    ui.setToolsExpanded(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Scrolls to a target and reports what happened. When the match is hidden in
+ * collapsed tool output, expands that tool's output, or else all tool output,
+ * and scrolls to the matched line.
+ */
+export async function revealTargetAndReport(
+  ui: RevealUi,
+  tui: TUI | undefined,
+  target: RevealTarget,
+  afterSwitch: boolean,
+): Promise<void> {
+  let outcome = await revealInTranscript(tui, target, afterSwitch);
+  let expandedNotice: string | undefined;
+  if (outcome === "collapsed") {
+    if (expandHiddenToolOutput(tui, target)) {
+      expandedNotice = `Expanded that tool output to show the match. ${TOOLS_EXPAND_HINT} toggles all tool output.`;
+    } else if (expandAllToolOutput(ui)) {
+      expandedNotice = `Expanded tool output to show the match. Use ${TOOLS_EXPAND_HINT} to collapse it.`;
+    }
+    if (expandedNotice !== undefined) {
+      outcome = await revealInTranscript(tui, target, false, { afterExpand: true });
+    }
+  }
+  switch (outcome) {
+    case "revealed":
+      if (expandedNotice !== undefined) {
+        notifyAfterScroll(ui, expandedNotice);
+      }
+      return;
+    case "unsupported":
+      ui.notify(
+        "Scroll up to find the message. Jumping to it needs fullscreen mode (tuiMode).",
+        "info",
+      );
+      return;
+    case "collapsed":
+      notifyAfterScroll(
+        ui,
+        expandedNotice === undefined
+          ? "Could not expand the tool output that holds the match. The transcript shows that tool call."
+          : "Expanded tool output, but could not find the match in it. The transcript shows that tool call.",
+      );
+      return;
+    case "not-found":
+      ui.notify(
+        "Could not find the message on screen. It may be inside collapsed tool output.",
+        "info",
+      );
+      return;
+    default:
+      outcome satisfies never;
+  }
+}
+
 async function revealAndReport(
   ctx: OpeningContext,
   tui: TUI | undefined,
@@ -297,18 +433,7 @@ async function revealAndReport(
     );
     return;
   }
-  const outcome = await revealInTranscript(tui, target, afterSwitch);
-  if (outcome === "unsupported") {
-    ctx.ui.notify(
-      "Scroll up to find the message. Jumping to it needs fullscreen mode (tuiMode).",
-      "info",
-    );
-  } else if (outcome === "not-found") {
-    ctx.ui.notify(
-      "Could not find the message on screen. It may be inside collapsed tool output.",
-      "info",
-    );
-  }
+  await revealTargetAndReport(ctx.ui, tui, target, afterSwitch);
 }
 
 /** Moves to the branch that holds the hit, after asking. Returns false when the user declines or pi is busy. */

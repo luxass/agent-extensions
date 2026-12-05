@@ -301,3 +301,43 @@ export function firstMatchIndex(text: string, patterns: RegExp[]): number {
   }
   return first < 0 ? 0 : first;
 }
+
+/**
+ * Where the match is in a multi-term query's text: the line where the terms
+ * match best, scored by the total length of the distinct terms found on it,
+ * so a short term such as "a", which matches almost anywhere, does not pull
+ * the needle to the top. Ties go to the earlier line. Within the line, the
+ * earliest match. Falls back to the first match of any term when no line has
+ * one, which happens only when the patterns do not match the text.
+ */
+export function bestMatchIndex(text: string, patterns: RegExp[]): number {
+  let bestIndex = -1;
+  let bestScore = 0;
+  let lineStart = 0;
+  while (lineStart <= text.length) {
+    const newline = text.indexOf("\n", lineStart);
+    const lineEnd = newline < 0 ? text.length : newline;
+    const line = text.slice(lineStart, lineEnd);
+    let score = 0;
+    let firstInLine = -1;
+    for (const pattern of patterns) {
+      pattern.lastIndex = 0;
+      const match = pattern.exec(line);
+      if (match !== null) {
+        score += Math.max(1, match[0].length);
+        if (firstInLine < 0 || match.index < firstInLine) {
+          firstInLine = match.index;
+        }
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIndex = lineStart + firstInLine;
+    }
+    if (newline < 0) {
+      break;
+    }
+    lineStart = newline + 1;
+  }
+  return bestIndex < 0 ? firstMatchIndex(text, patterns) : bestIndex;
+}

@@ -5,7 +5,7 @@
  * Loaded by the index worker, which strips types itself: type annotations only, and no Pi packages.
  */
 
-import { firstMatchIndex } from "./query.ts";
+import { bestMatchIndex } from "./query.ts";
 import type { ItemKind } from "./searchable-text.ts";
 
 /** One verified match, ready for the picker. */
@@ -55,7 +55,7 @@ export function windowAroundMatch(
   if (text.length <= size) {
     return { text, clippedStart: false, clippedEnd: false };
   }
-  const matchAt = firstMatchIndex(text, patterns);
+  const matchAt = bestMatchIndex(text, patterns);
   let start = Math.max(0, matchAt - Math.floor(size / 4));
   start = Math.min(start, text.length - size);
   // Start on a line boundary when one is close, so the preview does not open mid-line.

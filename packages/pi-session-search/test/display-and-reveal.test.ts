@@ -292,7 +292,7 @@ describe("reveal finds the right message", () => {
       "Intro text",
       "The retry loop, backs off",
     ];
-    assert.equal(locateTarget(rows, undefined, { needles: target.needles }), 4);
+    assert.deepEqual(locateTarget(rows, undefined, { needles: target.needles }), { row: 4 });
   });
 
   it("counts occurrences inside the message before the match", () => {
@@ -359,22 +359,27 @@ describe("reveal finds the right message", () => {
     assert.deepEqual(findComponentRows(content, rows.length, { messageId: "a1" }), {
       start: 3,
       count: 2,
+      component: second.component,
     });
     const target: RevealTarget = {
       identity: { messageId: "a1" },
       // A text-only count that would pick the first message.
       needles: [{ text: "same words here", occurrence: 0, occurrenceInMessage: 0 }],
     };
-    assert.equal(
+    assert.deepEqual(
       locateTarget(rows, content, target),
-      4,
+      { row: 4 },
       "the match row inside the identified message",
     );
     const notInside: RevealTarget = {
       identity: { messageId: "a1" },
       needles: [{ text: "absent", occurrence: 0, occurrenceInMessage: 0 }],
     };
-    assert.equal(locateTarget(rows, content, notInside), 3, "the start of the identified message");
+    assert.deepEqual(
+      locateTarget(rows, content, notInside),
+      { row: 3 },
+      "the start of the identified message, not hidden tool output",
+    );
   });
 
   it("finds tool components by tool call id", () => {
@@ -383,6 +388,21 @@ describe("reveal finds the right message", () => {
     assert.deepEqual(findComponentRows(content, 4, { toolCallId: "call-7" }), {
       start: 1,
       count: 3,
+      component: tool.component,
+    });
+  });
+
+  it("reports a tool component whose rows do not show the match as hiding it", () => {
+    const tool = { component: { toolCallId: "call-7" }, rows: ["", "$ ls", "file.txt"] };
+    const content = container([{ component: { messageId: "a1" }, rows: ["text"] }, tool]);
+    const rows = ["text", ...tool.rows];
+    const target: RevealTarget = {
+      identity: { toolCallId: "call-7" },
+      needles: [{ text: "secret.txt", occurrence: 0, occurrenceInMessage: 0 }],
+    };
+    assert.deepEqual(locateTarget(rows, content, target), {
+      row: 1,
+      hiddenInTool: tool.component,
     });
   });
 

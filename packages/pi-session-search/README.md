@@ -59,7 +59,7 @@ A filter can carry a word, so `u:deploy` finds your messages about deploys. Tool
 
 Enter never opens a result from an older query. If `/find-all` is still updating the list, the status line asks you to press Enter again. Moving to another branch or session waits until Pi is idle.
 
-Scrolling needs Pi's fullscreen mode, which is the default. Pi has no public API to scroll the transcript, so the extension looks up the rendered message by its id, or by its text when there is no id. If the match is inside collapsed tool output, the transcript stops at the top of that tool call. If the message is not shown at all, for example after a compaction, Pi tells you instead.
+Scrolling needs Pi's fullscreen mode, which is the default. Pi has no public API to scroll the transcript, so the extension looks up the rendered message by its id, or by its text when there is no id. If the match is inside collapsed tool output, Pi expands that output and scrolls to the matched line. Ctrl-O, Pi's default key for expanding tool output, toggles it again. If the line still can't be shown, the transcript stops at the top of that tool call and Pi tells you. If the message is not shown at all, for example after a compaction, Pi tells you instead.
 
 ## The index
 
