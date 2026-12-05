@@ -34,6 +34,14 @@ export type WorkerRequest =
       /** Most hits per session file. Undefined for no cap. */
       perSessionLimit: number | undefined;
     }
+  | {
+      /** Reads one item's full text, for copying or inserting a match. */
+      type: "readItem";
+      requestId: number;
+      sessionFile: string;
+      entryId: string;
+      part: number;
+    }
   | { type: "close" };
 
 export type WorkerReply =
@@ -46,5 +54,11 @@ export type WorkerReply =
       truncated: boolean;
       /** Session files that had more matches than perSessionLimit allowed. */
       sessionsWithMore: string[];
+    }
+  | {
+      type: "item";
+      requestId: number;
+      /** Undefined when the file no longer holds the indexed item. */
+      text: string | undefined;
     }
   | { type: "failed"; requestId?: number; message: string };

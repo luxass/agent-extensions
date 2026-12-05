@@ -247,9 +247,22 @@ export interface IndexSearchReply {
   sessionsWithMore: string[];
 }
 
+/** Which indexed item to read back in full; a hit of the all-sessions index. */
+export interface IndexedItem {
+  sessionFile: string;
+  entryId: string;
+  part: number;
+}
+
+interface PendingRead {
+  resolve: (text: string | undefined) => void;
+  reject: (error: Error) => void;
+}
+
 /**
- * Searches the index in a worker. Only the newest request matters: starting a
+ * Searches the index in a worker. Only the newest search matters: starting a
  * search makes older ones resolve to undefined and stop inside the worker.
+ * Item reads are independent of searches and are all answered.
  */
 export class IndexSearcher {
   private readonly location: IndexLocation;
@@ -262,10 +275,34 @@ export class IndexSearcher {
         reject: (error: Error) => void;
       }
     | undefined;
+  private readonly pendingReads = new Map<number, PendingRead>();
   private crashMessage: string | undefined;
 
   constructor(location: IndexLocation) {
     this.location = location;
+  }
+
+  /**
+   * Reads the full text of an indexed item. Resolves to undefined when the
+   * session file no longer holds the item as indexed, or the searcher closes.
+   */
+  readItem(item: IndexedItem): Promise<string | undefined> {
+    if (this.crashMessage !== undefined) {
+      return Promise.reject(new Error(this.crashMessage));
+    }
+    const worker = this.ensureWorker();
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 1;
+    return new Promise((resolve, reject) => {
+      this.pendingReads.set(requestId, { resolve, reject });
+      worker.send({
+        type: "readItem",
+        requestId,
+        sessionFile: item.sessionFile,
+        entryId: item.entryId,
+        part: item.part,
+      });
+    });
   }
 
   /** `perSessionLimit` caps the hits of each session file; undefined for no cap. */
@@ -301,6 +338,10 @@ export class IndexSearcher {
   close(): void {
     this.pending?.resolve(undefined);
     this.pending = undefined;
+    for (const read of this.pendingReads.values()) {
+      read.resolve(undefined);
+    }
+    this.pendingReads.clear();
     this.worker?.close();
     this.worker = undefined;
   }
@@ -315,6 +356,10 @@ export class IndexSearcher {
           this.worker = undefined;
           this.pending?.reject(new Error(message));
           this.pending = undefined;
+          for (const read of this.pendingReads.values()) {
+            read.reject(new Error(message));
+          }
+          this.pendingReads.clear();
         },
       );
     }
@@ -322,6 +367,19 @@ export class IndexSearcher {
   }
 
   private onReply(reply: WorkerReply): void {
+    if (reply.type === "item" || reply.type === "failed") {
+      const read =
+        reply.requestId === undefined ? undefined : this.pendingReads.get(reply.requestId);
+      if (read !== undefined && reply.requestId !== undefined) {
+        this.pendingReads.delete(reply.requestId);
+        if (reply.type === "item") {
+          read.resolve(reply.text);
+        } else {
+          read.reject(new Error(reply.message));
+        }
+        return;
+      }
+    }
     const pending = this.pending;
     if (pending === undefined) {
       return;

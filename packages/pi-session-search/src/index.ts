@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
 import {
+  copyToClipboard,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionContext,
@@ -15,9 +16,10 @@ import {
 import type { TUI } from "@earendil-works/pi-tui";
 
 import { CurrentSessionSearcher } from "./current-session-search.ts";
-import { type FinderScope, FinderOverlay } from "./finder-overlay.ts";
+import { type FinderResult, type FinderScope, FinderOverlay } from "./finder-overlay.ts";
 import type { SearchHit } from "./hits.ts";
 import { type IndexLocation, IndexSearcher, IndexUpdater } from "./index-client.ts";
+import { type MatchTextSources, readMatchText } from "./match-text.ts";
 import { openHit } from "./open-match.ts";
 
 /** Wait after startup before the background index update, so startup stays quick. */
@@ -63,6 +65,28 @@ function updaterFor(location: IndexLocation): IndexUpdater {
   return sharedUpdater.updater;
 }
 
+/**
+ * Puts the full text of `hit` into the prompt editor at the cursor, as a paste,
+ * so a long match collapses like any pasted text and the draft around it stays.
+ */
+async function insertMatch(
+  ctx: ExtensionCommandContext,
+  hit: SearchHit,
+  sources: MatchTextSources,
+): Promise<void> {
+  let text: string;
+  try {
+    text = await readMatchText(hit, sources);
+  } catch (error) {
+    ctx.ui.notify(
+      `Could not insert the match: ${error instanceof Error ? error.message : String(error)}`,
+      "error",
+    );
+    return;
+  }
+  ctx.ui.pasteToEditor(text);
+}
+
 async function runFinder(
   ctx: ExtensionCommandContext,
   scope: FinderScope,
@@ -86,12 +110,13 @@ async function runFinder(
   const location = indexLocation(ctx);
   const searcher = new IndexSearcher(location);
   const index = { searcher, updater: updaterFor(location) };
+  const sources: MatchTextSources = { current, index: searcher };
 
   let tuiForReveal: TUI | undefined;
   let overlay: FinderOverlay | undefined;
-  let hit: SearchHit | undefined;
+  let result: FinderResult | undefined;
   try {
-    hit = await ctx.ui.custom<SearchHit | undefined>(
+    result = await ctx.ui.custom<FinderResult | undefined>(
       (tui, theme, keybindings, done) => {
         tuiForReveal = tui;
         overlay = new FinderOverlay({
@@ -99,6 +124,8 @@ async function runFinder(
           theme,
           keybindings,
           done,
+          readMatchText: (hit) => readMatchText(hit, sources),
+          copyToClipboard,
           scope,
           initialQuery: args.trim(),
           current,
@@ -114,12 +141,16 @@ async function runFinder(
         blocked: { kind: "question", message: "Find a message" },
       },
     );
+    // Inserting may read the match through the searcher, so it runs before the searcher closes.
+    if (result?.action === "insert") {
+      await insertMatch(ctx, result.hit, sources);
+    }
   } finally {
     overlay?.dispose();
     searcher.close();
   }
-  if (hit !== undefined) {
-    await openHit(ctx, tuiForReveal, hit, overlay?.queryText ?? "");
+  if (result?.action === "open") {
+    await openHit(ctx, tuiForReveal, result.hit, overlay?.queryText ?? "");
   }
 }
 

@@ -135,6 +135,48 @@ describe("index worker", () => {
   });
 });
 
+describe("index worker reads one item in full", () => {
+  it("returns the whole text of a long match and refuses a rewritten file", async () => {
+    const temp = makeTempDir();
+    const searcher = new IndexSearcher({
+      databasePath: join(temp.path, "index.sqlite"),
+      sessionRoots: [join(temp.path, "sessions")],
+    });
+    try {
+      const sessionsRoot = join(temp.path, "sessions");
+      mkdirSync(sessionsRoot, { recursive: true });
+      const file = join(sessionsRoot, "long.jsonl");
+      const longText = `${"a".repeat(8000)} needle ${"b".repeat(8000)}`;
+      writeFileSync(file, toJsonl([header("long", "/work"), userEntry("u1", null, longText)]));
+      await new IndexUpdater({
+        databasePath: join(temp.path, "index.sqlite"),
+        sessionRoots: [sessionsRoot],
+      }).update();
+
+      const reply = await searcher.search("needle", "all", 10);
+      const hit = reply?.hits[0];
+      assert.ok(hit !== undefined);
+      assert.ok(hit.text.length < longText.length, "the hit only carries a window");
+      const item = { sessionFile: file, entryId: hit.entryId, part: hit.part };
+      assert.equal(await searcher.readItem(item), longText);
+      assert.equal(
+        await searcher.readItem({ ...item, entryId: "missing" }),
+        undefined,
+        "an item the index does not know",
+      );
+
+      writeFileSync(
+        file,
+        toJsonl([header("long", "/work"), userEntry("u1", null, "rewritten needle")]),
+      );
+      assert.equal(await searcher.readItem(item), undefined);
+    } finally {
+      searcher.close();
+      temp.remove();
+    }
+  });
+});
+
 describe("index worker loader", () => {
   it("starts the worker from a copy installed under node_modules", async () => {
     const temp = makeTempDir();

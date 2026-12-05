@@ -4,9 +4,15 @@ import { describe, it } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
-import { FinderOverlay, groupHitsBySession, matchCountText } from "../src/finder-overlay.ts";
+import {
+  FinderOverlay,
+  type FinderResult,
+  groupHitsBySession,
+  matchCountText,
+} from "../src/finder-overlay.ts";
 import type { SearchHit } from "../src/hits.ts";
 import type { IndexSearchReply } from "../src/index-client.ts";
+import { readMatchText } from "../src/match-text.ts";
 import type { RoleFilter } from "../src/query.ts";
 import type { SyncProgress, SyncSummary } from "../src/session-index.ts";
 import { assistantEntry, userEntry } from "./fixtures.ts";
@@ -50,7 +56,7 @@ function finishedIndex(summary: SyncSummary): unknown {
 function makeOverlay(
   initialQuery: string,
   indexSummary?: SyncSummary,
-): { overlay: FinderOverlay; result: () => SearchHit | undefined | "open" } {
+): ReturnType<typeof makeOverlayWith> {
   return makeOverlayWith({
     initialQuery,
     scope: indexSummary === undefined ? "current" : "all",
@@ -63,8 +69,15 @@ function makeOverlayWith(setup: {
   scope: "current" | "all";
   index: unknown;
   entries?: unknown[];
-}): { overlay: FinderOverlay; result: () => SearchHit | undefined | "open" } {
-  let outcome: SearchHit | undefined | "open" = "open";
+  copyToClipboard?: (text: string) => Promise<void>;
+}): {
+  overlay: FinderOverlay;
+  /** The hit the picker closed on, undefined when cancelled, or "open" while it is open. */
+  result: () => SearchHit | undefined | "open";
+  /** What the picker closed with, or "open" while it is open. */
+  closedWith: () => FinderResult | undefined | "open";
+} {
+  let outcome: FinderResult | undefined | "open" = "open";
   const entries = setup.entries ?? [
     userEntry("u1", null, "Explain the index worker"),
     assistantEntry("a1", "u1", "The index worker runs SQLite off the main thread.", [
@@ -72,27 +85,34 @@ function makeOverlayWith(setup: {
     ]),
     userEntry("u2", "a1", "And the picker?"),
   ];
+  const current = new CurrentSessionSearcher({
+    sessionFile: "/tmp/s.jsonl",
+    sessionId: "s",
+    cwd: "/work",
+    entries,
+    activeEntryIds: new Set(entries.map((entry) => (entry as { id: string }).id)),
+  });
   const overlay = new FinderOverlay({
     tui: { terminal: { rows: 30 }, requestRender() {} } as never,
     theme: plainTheme as never,
     keybindings: { matches: () => false } as never,
-    done: (hit) => {
-      outcome = hit;
+    done: (closed) => {
+      outcome = closed;
     },
+    readMatchText: (hit) => readMatchText(hit, { current, index: undefined }),
+    copyToClipboard: setup.copyToClipboard ?? (() => Promise.resolve()),
     scope: setup.scope,
     initialQuery: setup.initialQuery,
-    current: new CurrentSessionSearcher({
-      sessionFile: "/tmp/s.jsonl",
-      sessionId: "s",
-      cwd: "/work",
-      entries,
-      activeEntryIds: new Set(entries.map((entry) => (entry as { id: string }).id)),
-    }),
+    current,
     index: setup.index as never,
     currentSessionFile: "/tmp/s.jsonl",
     homeDirectory: "/home/me",
   });
-  return { overlay, result: () => outcome };
+  return {
+    overlay,
+    result: () => (outcome === "open" || outcome === undefined ? outcome : outcome.hit),
+    closedWith: () => outcome,
+  };
 }
 
 describe("FinderOverlay", () => {
@@ -684,5 +704,90 @@ describe("FinderOverlay groups all-sessions results by session", () => {
       "Down moves to the second hit, not past a header",
     );
     overlay.dispose();
+  });
+});
+
+describe("FinderOverlay copies and inserts matches", () => {
+  const CTRL_X = "\u0018";
+  /** Alt-Enter as a terminal without the Kitty keyboard protocol sends it. */
+  const ALT_ENTER = "\u001b\r";
+  const longText = `${"a".repeat(5000)} needle ${"b".repeat(5000)}`;
+
+  it("copies the full text of the selected match and stays open", async () => {
+    const copied: string[] = [];
+    const { overlay, closedWith } = makeOverlayWith({
+      initialQuery: "needle",
+      scope: "current",
+      index: undefined,
+      entries: [userEntry("long", null, longText)],
+      copyToClipboard: (text) => {
+        copied.push(text);
+        return Promise.resolve();
+      },
+    });
+    overlay.handleInput(CTRL_X);
+    await settle();
+    assert.deepEqual(copied, [longText], "the whole message, not the preview window");
+    assert.equal(closedWith(), "open");
+    assert.match(overlay.render(120).join("\n"), /Copied 10,008 characters/u);
+    overlay.handleInput(KEYS.down);
+    assert.doesNotMatch(overlay.render(120).join("\n"), /Copied/u, "the note goes on the next key");
+    overlay.dispose();
+  });
+
+  it("strips terminal escapes and control characters before copying", async () => {
+    const copied: string[] = [];
+    const { overlay } = makeOverlayWith({
+      initialQuery: "red",
+      scope: "current",
+      index: undefined,
+      entries: [
+        userEntry(
+          "c1",
+          null,
+          "\u001b[31mred\u001b[0m\tcell\r\nnext\u0007 line\u001b]0;title\u0007",
+        ),
+      ],
+      copyToClipboard: (text) => {
+        copied.push(text);
+        return Promise.resolve();
+      },
+    });
+    overlay.handleInput(CTRL_X);
+    await settle();
+    assert.deepEqual(copied, ["red\tcell\nnext line"]);
+    overlay.dispose();
+  });
+
+  it("shows an error when copying fails", async () => {
+    const { overlay, closedWith } = makeOverlayWith({
+      initialQuery: "worker",
+      scope: "current",
+      index: undefined,
+      copyToClipboard: () => Promise.reject(new Error("no clipboard tool found")),
+    });
+    overlay.handleInput(CTRL_X);
+    await settle();
+    assert.equal(closedWith(), "open");
+    assert.match(overlay.render(120).join("\n"), /Copy failed: no clipboard tool found/u);
+    overlay.dispose();
+  });
+
+  it("closes with the insert action on Alt-Enter", () => {
+    const { overlay, closedWith } = makeOverlay("worker");
+    overlay.handleInput(KEYS.down);
+    overlay.handleInput(ALT_ENTER);
+    const closed = closedWith();
+    assert.ok(closed !== "open" && closed !== undefined);
+    assert.equal(closed.action, "insert");
+    assert.equal(closed.hit.entryId, "a1");
+  });
+
+  it("closes with the open action on Enter", () => {
+    const { overlay, closedWith } = makeOverlay("worker");
+    overlay.handleInput(KEYS.enter);
+    const closed = closedWith();
+    assert.ok(closed !== "open" && closed !== undefined);
+    assert.equal(closed.action, "open");
   });
 });

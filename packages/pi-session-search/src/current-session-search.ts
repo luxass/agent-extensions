@@ -61,6 +61,18 @@ export class CurrentSessionSearcher {
     return this.snapshot.activeEntryIds.has(entryId);
   }
 
+  /** True when `hit` belongs to this session, so fullText() can answer for it. */
+  owns(hit: Pick<SearchHit, "sessionFile" | "sessionId">): boolean {
+    return this.snapshot.sessionFile === undefined
+      ? hit.sessionFile === undefined && hit.sessionId === this.snapshot.sessionId
+      : hit.sessionFile === this.snapshot.sessionFile;
+  }
+
+  /** The whole text of an item, which a hit may only show part of. Undefined if unknown. */
+  fullText(entryId: string, part: number): string | undefined {
+    return this.items.find((item) => item.entryId === entryId && item.part === part)?.text;
+  }
+
   /** Number of searchable items, for the picker's status line. */
   get size(): number {
     return this.items.length;

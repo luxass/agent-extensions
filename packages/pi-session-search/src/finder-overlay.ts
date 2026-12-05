@@ -26,16 +26,31 @@ import {
 } from "./display-text.ts";
 import { hitKey, type SearchHit } from "./hits.ts";
 import type { IndexSearcher, IndexUpdater } from "./index-client.ts";
+import { copiedNoteText } from "./match-text.ts";
 import { parseQuery, ROLE_FILTERS, type RoleFilter, termPatterns } from "./query.ts";
 import type { SyncProgress } from "./session-index.ts";
 
 export type FinderScope = "current" | "all";
 
+/**
+ * How the picker closed on a hit: `open` jumps to it (Enter), `insert` puts
+ * its text into the prompt editor (Alt-Enter).
+ */
+export interface FinderResult {
+  action: "open" | "insert";
+  hit: SearchHit;
+}
+
 export interface FinderOptions {
   tui: TUI;
   theme: Theme;
   keybindings: KeybindingsManager;
-  done: (hit: SearchHit | undefined) => void;
+  /** Called once when the picker closes: with the chosen action, or undefined when cancelled. */
+  done: (result: FinderResult | undefined) => void;
+  /** The full, cleaned text of a hit; see readMatchText(). Rejects when it cannot be read. */
+  readMatchText: (hit: SearchHit) => Promise<string>;
+  /** Puts text on the system clipboard. Pi's copyToClipboard() in the extension. */
+  copyToClipboard: (text: string) => Promise<void>;
   scope: FinderScope;
   initialQuery: string;
   current: CurrentSessionSearcher;
@@ -172,6 +187,10 @@ export class FinderOverlay implements Component, Focusable {
   private followingIndexUpdate = false;
   /** Shown once when Enter is pressed before the all-sessions results are current. */
   private enterNote: string | undefined;
+  /** Outcome of the last copy, shown until the next key. */
+  private copyNote: { text: string; failed: boolean } | undefined;
+  /** Increases with every copy, so only the newest copy shows its outcome. */
+  private copyGeneration = 0;
   private total = 0;
   private truncated = false;
   private fuzzy = false;
@@ -459,6 +478,7 @@ export class FinderOverlay implements Component, Focusable {
 
   handleInput(data: string): void {
     const { keybindings } = this.options;
+    this.copyNote = undefined;
     if (
       matchesKey(data, "escape") ||
       matchesKey(data, "ctrl+c") ||
@@ -467,8 +487,20 @@ export class FinderOverlay implements Component, Focusable {
       this.close(undefined);
       return;
     }
+    // Before Enter, so Alt-Enter never counts as a plain Enter.
+    if (matchesKey(data, "alt+enter")) {
+      this.accept("insert");
+      this.requestRender();
+      return;
+    }
     if (matchesKey(data, "enter") || keybindings.matches(data, "tui.select.confirm")) {
-      this.accept();
+      this.accept("open");
+      this.requestRender();
+      return;
+    }
+    // Pi's copy key, the one /tree uses to copy the selected message (Ctrl-X by default).
+    if (matchesKey(data, "ctrl+x") || keybindings.matches(data, "app.message.copy")) {
+      this.copySelected();
       this.requestRender();
       return;
     }
@@ -511,24 +543,60 @@ export class FinderOverlay implements Component, Focusable {
   }
 
   /**
-   * Opens the selected row, but never one from outdated results. A search the
-   * debounce still holds runs first. The current session searches at once, so
-   * its fresh selection opens; an all-sessions search answers later, so Enter
-   * waits for it and must be pressed again.
+   * Closes on the selected row with `action`, but never on one from outdated
+   * results. A search the debounce still holds runs first. The current session
+   * searches at once, so its fresh selection is used; an all-sessions search
+   * answers later, so the key waits for it and must be pressed again.
    */
-  private accept(): void {
+  private accept(action: FinderResult["action"]): void {
     if (!this.resultsAreCurrent()) {
       this.flushScheduledSearch();
       if (!this.resultsAreCurrent()) {
-        this.enterNote = "results are updating; press Enter again";
+        this.enterNote =
+          action === "open"
+            ? "results are updating; press Enter again"
+            : "results are updating; press Alt-Enter again";
         return;
       }
     }
     const hit = this.hits[this.selected];
     if (hit !== undefined) {
       this.acceptedQueryText = this.resultsRequest?.queryText;
-      this.close(hit);
+      this.close({ action, hit });
     }
+  }
+
+  /**
+   * Copies the full text of the selected match and keeps the picker open. The
+   * status line then says how much was copied, or why copying failed.
+   */
+  private copySelected(): void {
+    const hit = this.hits[this.selected];
+    if (hit === undefined) {
+      return;
+    }
+    this.copyGeneration += 1;
+    const generation = this.copyGeneration;
+    const show = (note: { text: string; failed: boolean }): void => {
+      if (!this.closed && generation === this.copyGeneration) {
+        this.copyNote = note;
+        this.requestRender();
+      }
+    };
+    this.options
+      .readMatchText(hit)
+      .then(async (text) => {
+        await this.options.copyToClipboard(text);
+        return text;
+      })
+      .then(
+        (text) => show({ text: copiedNoteText(text), failed: false }),
+        (error: unknown) =>
+          show({
+            text: `Copy failed: ${error instanceof Error ? error.message : String(error)}`,
+            failed: true,
+          }),
+      );
   }
 
   /**
@@ -633,13 +701,13 @@ export class FinderOverlay implements Component, Focusable {
     this.runSearch();
   }
 
-  private close(hit: SearchHit | undefined): void {
+  private close(result: FinderResult | undefined): void {
     if (this.closed) {
       return;
     }
     this.closed = true;
     this.dispose();
-    this.options.done(hit);
+    this.options.done(result);
   }
 
   dispose(): void {
@@ -742,6 +810,9 @@ export class FinderOverlay implements Component, Focusable {
     if (this.enterNote !== undefined) {
       parts.push(theme.fg("warning", this.enterNote));
     }
+    if (this.copyNote !== undefined) {
+      parts.push(theme.fg(this.copyNote.failed ? "error" : "success", this.copyNote.text));
+    }
     if (this.scope === "current" && parseQuery(this.input.getValue()).cwd !== undefined) {
       parts.push(theme.fg("warning", "cwd: applies only to all sessions (^s)"));
     }
@@ -756,7 +827,7 @@ export class FinderOverlay implements Component, Focusable {
   }
 
   private hintText(): string {
-    return "↑↓ move · tab role · ^s scope · ^u/^d preview · enter open · esc close";
+    return "↑↓ move · tab role · ^s scope · ^u/^d preview · enter open · alt+enter insert · ^x copy · esc close";
   }
 
   private highlight = (part: string): string => {

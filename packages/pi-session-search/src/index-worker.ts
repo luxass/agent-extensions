@@ -1,6 +1,7 @@
 /**
- * Worker thread for /find-all. Opens the index, indexes session files, and
- * answers searches, so SQLite and file reads never run on pi's main thread.
+ * Worker thread for /find-all. Opens the index, indexes session files,
+ * answers searches, and reads matches back in full, so SQLite and file reads
+ * never run on pi's main thread.
  *
  * The loader in index-client.ts strips the types of this file and its
  * imports, so they hold type annotations only and import no Pi packages.
@@ -68,6 +69,19 @@ function handle(request: WorkerRequest): void {
             sessionsWithMore: result.sessionsWithMore,
           });
         }
+      } catch (error) {
+        reply({ type: "failed", requestId: request.requestId, message: describe(error) });
+      }
+      return;
+    }
+    case "readItem": {
+      try {
+        const itemText = openIndex().readItem({
+          sessionFile: request.sessionFile,
+          entryId: request.entryId,
+          part: request.part,
+        });
+        reply({ type: "item", requestId: request.requestId, text: itemText });
       } catch (error) {
         reply({ type: "failed", requestId: request.requestId, message: describe(error) });
       }

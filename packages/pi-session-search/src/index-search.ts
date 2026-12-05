@@ -349,31 +349,79 @@ function openIntactFile(file: FileInfo): number | undefined {
   return fd;
 }
 
+const FILE_COLUMNS = `file_id, path, identity, file_size, modified_ns, epoch, indexed_bytes,
+  checkpoint, session_id, cwd, session_name, last_entry_id`;
+
+function toFileInfo(row: Record<string, SQLOutputValue>): FileInfo {
+  return {
+    path: text(row.path),
+    identity: text(row.identity),
+    fileSize: integer(row.file_size),
+    modifiedNs: text(row.modified_ns),
+    epoch: text(row.epoch),
+    indexedBytes: integer(row.indexed_bytes),
+    checkpoint: text(row.checkpoint),
+    sessionId: text(row.session_id),
+    cwd: text(row.cwd),
+    sessionName: optionalText(row.session_name),
+    lastEntryId: optionalText(row.last_entry_id),
+  };
+}
+
 function loadFiles(database: SearchDatabase): Map<number, FileInfo> {
   const files = new Map<number, FileInfo>();
-  const rows = database
-    .statement(
-      `SELECT file_id, path, identity, file_size, modified_ns, epoch, indexed_bytes, checkpoint,
-         session_id, cwd, session_name, last_entry_id
-       FROM session_files`,
-    )
-    .all();
+  const rows = database.statement(`SELECT ${FILE_COLUMNS} FROM session_files`).all();
   for (const row of rows) {
-    files.set(integer(row.file_id), {
-      path: text(row.path),
-      identity: text(row.identity),
-      fileSize: integer(row.file_size),
-      modifiedNs: text(row.modified_ns),
-      epoch: text(row.epoch),
-      indexedBytes: integer(row.indexed_bytes),
-      checkpoint: text(row.checkpoint),
-      sessionId: text(row.session_id),
-      cwd: text(row.cwd),
-      sessionName: optionalText(row.session_name),
-      lastEntryId: optionalText(row.last_entry_id),
-    });
+    files.set(integer(row.file_id), toFileInfo(row));
   }
   return files;
+}
+
+/** Which indexed item to read back in full. */
+export interface IndexedItemRequest {
+  sessionFile: string;
+  entryId: string;
+  part: number;
+}
+
+/**
+ * The full text of one indexed item, read back from its session file at the
+ * stored offset. Undefined when the index does not know the item, or the file
+ * no longer holds the indexed bytes or the item, so the text is never stale.
+ * Call it inside a read transaction.
+ */
+export function readIndexedItemText(
+  database: SearchDatabase,
+  request: IndexedItemRequest,
+): string | undefined {
+  const fileRow = database
+    .statement(`SELECT ${FILE_COLUMNS} FROM session_files WHERE path = ?`)
+    .get(request.sessionFile);
+  if (fileRow === undefined) {
+    return undefined;
+  }
+  const fileId = integer(fileRow.file_id);
+  const itemRow = database
+    .statement(
+      `SELECT file_id, entry_id, part, line_offset, line_length FROM items
+       WHERE file_id = ? AND entry_id = ? AND part = ?`,
+    )
+    .get(fileId, request.entryId, request.part);
+  if (itemRow === undefined) {
+    return undefined;
+  }
+  const fd = openIntactFile(toFileInfo(fileRow));
+  if (fd === undefined) {
+    return undefined;
+  }
+  try {
+    const candidate = toCandidate(itemRow);
+    return readItemsAt(fd, candidate)?.find(
+      (each) => each.part === candidate.part && each.entryId === candidate.entryId,
+    )?.text;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**

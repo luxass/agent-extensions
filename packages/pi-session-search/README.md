@@ -31,7 +31,11 @@ In `/find-all`, results are grouped by session. Each group starts with the sessi
 | Tab / Shift-Tab                             | Show all messages, or only user, assistant, or tool |
 | Ctrl-S                                      | Switch between this session and all sessions        |
 | Enter                                       | Open the selected match                             |
+| Alt-Enter                                   | Close and insert the match into the prompt          |
+| Ctrl-X                                      | Copy the match and keep the picker open             |
 | Esc / Ctrl-C                                | Close                                               |
+
+Copy and insert use the whole message, not only the part in the preview. Terminal escape codes and control characters are removed first, but newlines and tabs are kept. Insert adds the text at the cursor, so your draft stays. Ctrl-X is Pi's copy key, the same one `/tree` uses. If you change `app.message.copy`, your key works here too. If the session file has changed since the search, copy and insert fail. Search again to fix this.
 
 ### Writing a query
 

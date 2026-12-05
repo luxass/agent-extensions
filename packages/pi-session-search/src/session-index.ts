@@ -34,12 +34,14 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   fileIdentity,
   type IndexedFileRecord,
+  type IndexedItemRequest,
   indexedBytesIntact,
   type IndexSearchRequest,
   type IndexSearchResult,
   integer,
   modificationTime,
   optionalText,
+  readIndexedItemText,
   type SearchDatabase,
   searchIndex,
   text,
@@ -50,6 +52,7 @@ import { extractSearchableItems } from "./searchable-text.ts";
 
 export {
   buildMatchExpression,
+  type IndexedItemRequest,
   type IndexSearchRequest,
   type IndexSearchResult,
 } from "./index-search.ts";
@@ -558,6 +561,11 @@ export class SessionIndex {
   /** Searches one consistent snapshot of the index. See searchIndex(). */
   search(request: IndexSearchRequest): IndexSearchResult {
     return this.inReadTransaction(() => searchIndex(this.searchDatabase, request));
+  }
+
+  /** The full text of one indexed item, if its file still holds it. See readIndexedItemText(). */
+  readItem(request: IndexedItemRequest): string | undefined {
+    return this.inReadTransaction(() => readIndexedItemText(this.searchDatabase, request));
   }
 
   /** Counts for diagnostics and tests. */
