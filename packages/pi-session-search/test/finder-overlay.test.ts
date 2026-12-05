@@ -469,6 +469,28 @@ describe("FinderOverlay makes filters and caps visible", () => {
     overlay.dispose();
   });
 
+  it("explains an invalid since: or until: value and ignores the filter in /find", () => {
+    const { overlay } = makeOverlay("worker since:yesterday until:2026-13-01");
+    const screen = overlay.render(160).join("\n");
+    assert.match(screen, /since: needs a duration like 2d or a date like 2026-11-01/u);
+    assert.match(screen, /until: needs a duration like 2d or a date like 2026-11-01/u);
+    assert.match(screen, /\b3 matches\b/u, "the invalid filters do not hide matches");
+    overlay.dispose();
+  });
+
+  it("explains an invalid since: value in all sessions too", async () => {
+    const { overlay } = makeOverlay("worker since:2x", EMPTY_SUMMARY);
+    await settle();
+    assert.match(overlay.render(160).join("\n"), /since: needs a duration like 2d/u);
+    overlay.dispose();
+  });
+
+  it("shows no note for valid time filters", () => {
+    const { overlay } = makeOverlay("worker since:2d until:2026-11-01");
+    assert.doesNotMatch(overlay.render(160).join("\n"), /needs a duration/u);
+    overlay.dispose();
+  });
+
   it("shows how many current-session results are listed when the list is capped", () => {
     const entries = Array.from({ length: 520 }, (_, index) =>
       userEntry(`u${index}`, index === 0 ? null : `u${index - 1}`, `note ${index}`),

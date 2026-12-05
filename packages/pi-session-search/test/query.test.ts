@@ -6,7 +6,10 @@ import {
   foldForIndex,
   isEmptyQuery,
   matchesItem,
+  inTimeRange,
   parseQuery,
+  resolveTimeRange,
+  sessionNameMatches,
   termPatterns,
   toolNameMatches,
 } from "../src/query.ts";
@@ -70,6 +73,102 @@ describe("parseQuery", () => {
   it("knows when a query is empty", () => {
     assert.equal(isEmptyQuery(parseQuery("")), true);
     assert.equal(isEmptyQuery(parseQuery("u:")), false);
+    assert.equal(isEmptyQuery(parseQuery("name:auth")), false);
+    assert.equal(isEmptyQuery(parseQuery("since:2d")), false);
+    assert.equal(isEmptyQuery(parseQuery("until:2026-11-01")), false);
+    assert.equal(isEmptyQuery(parseQuery("since:soon")), true, "an invalid filter is ignored");
+  });
+});
+
+describe("parseQuery filters: name:, since:, until:", () => {
+  const hour = 60 * 60 * 1000;
+
+  it("reads durations in hours, days, and weeks", () => {
+    assert.deepEqual(parseQuery("since:3h").since, { type: "ago", milliseconds: 3 * hour });
+    assert.deepEqual(parseQuery("since:2d").since, { type: "ago", milliseconds: 48 * hour });
+    assert.deepEqual(parseQuery("until:1w").until, { type: "ago", milliseconds: 168 * hour });
+    assert.deepEqual(parseQuery("SINCE:2D").since, { type: "ago", milliseconds: 48 * hour });
+  });
+
+  it("reads a date as the start of that day in local time", () => {
+    const startOfDay = new Date(2026, 10, 1).getTime();
+    assert.deepEqual(parseQuery("since:2026-11-01").since, { type: "date", time: startOfDay });
+    assert.deepEqual(parseQuery("until:2026-11-01").until, { type: "date", time: startOfDay });
+  });
+
+  it("keeps terms and other filters next to time filters", () => {
+    const query = parseQuery("deploy since:2d u: until:3h failed");
+    assert.deepEqual(query.terms, ["deploy", "failed"]);
+    assert.deepEqual(query.kinds, ["user", "shell"]);
+    assert.equal(query.since?.type, "ago");
+    assert.equal(query.until?.type, "ago");
+    assert.equal(query.invalidFilterNotes, undefined);
+  });
+
+  it("ignores an invalid time value and explains what it needs", () => {
+    for (const value of ["yesterday", "", "2", "2m", "-2d", "1.5d", "2026-02-30", "2026-1-1"]) {
+      const query = parseQuery(`retry since:${value}`);
+      assert.equal(query.since, undefined, value);
+      assert.deepEqual(query.terms, ["retry"], value);
+      assert.deepEqual(
+        query.invalidFilterNotes,
+        ["since: needs a duration like 2d or a date like 2026-11-01"],
+        value,
+      );
+    }
+    assert.deepEqual(parseQuery("until:later since:nope").invalidFilterNotes, [
+      "until: needs a duration like 2d or a date like 2026-11-01",
+      "since: needs a duration like 2d or a date like 2026-11-01",
+    ]);
+  });
+
+  it("reads name: and its alias title:, with quoted values", () => {
+    assert.equal(parseQuery("name:auth retry").name, "auth");
+    assert.equal(parseQuery("title:auth").name, "auth");
+    const quoted = parseQuery('name:"auth refactor" retry');
+    assert.equal(quoted.name, "auth refactor");
+    assert.deepEqual(quoted.terms, ["retry"]);
+    assert.equal(parseQuery('title:"auth refactor"').name, "auth refactor");
+    assert.equal(parseQuery("name:").name, undefined);
+    assert.equal(parseQuery("Name:Auth").caseSensitive, false, "the name does not set term case");
+  });
+
+  it("treats a quoted filter as a literal term", () => {
+    const query = parseQuery('"since:2d" "name:auth"');
+    assert.deepEqual(query.terms, ["since:2d", "name:auth"]);
+    assert.equal(query.since, undefined);
+    assert.equal(query.name, undefined);
+  });
+
+  it("resolves relative bounds from the given time", () => {
+    const now = Date.parse("2026-11-10T12:00:00.000Z");
+    assert.deepEqual(resolveTimeRange(parseQuery("since:2d until:3h"), now), {
+      since: now - 48 * hour,
+      until: now - 3 * hour,
+    });
+    assert.deepEqual(resolveTimeRange(parseQuery("since:2026-11-01"), now), {
+      since: new Date(2026, 10, 1).getTime(),
+    });
+    assert.deepEqual(resolveTimeRange(parseQuery("retry"), now), {});
+  });
+
+  it("keeps times from since up to, but not including, until", () => {
+    const range = { since: 100, until: 200 };
+    assert.equal(inTimeRange(99, range), false);
+    assert.equal(inTimeRange(100, range), true);
+    assert.equal(inTimeRange(199, range), true);
+    assert.equal(inTimeRange(200, range), false);
+    assert.equal(inTimeRange(0, {}), true);
+  });
+
+  it("matches session names with smart case and never matches no name", () => {
+    assert.equal(sessionNameMatches("Auth refactor", "auth"), true);
+    assert.equal(sessionNameMatches("Auth refactor", "Auth"), true);
+    assert.equal(sessionNameMatches("auth refactor", "Auth"), false);
+    assert.equal(sessionNameMatches("auth refactor", "h re"), true);
+    assert.equal(sessionNameMatches("a.b", "a.b"), true);
+    assert.equal(sessionNameMatches("axb", "a.b"), false);
+    assert.equal(sessionNameMatches(undefined, "auth"), false);
   });
 });
 

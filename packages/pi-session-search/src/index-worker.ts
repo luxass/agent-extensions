@@ -57,6 +57,7 @@ function handle(request: WorkerRequest): void {
           queryText: request.queryText,
           roleFilter: request.roleFilter,
           limit: request.limit,
+          now: request.now,
           perSessionLimit: request.perSessionLimit,
           shouldStop: () => Atomics.load(signals, SEARCH_SLOT) !== request.requestId,
         });

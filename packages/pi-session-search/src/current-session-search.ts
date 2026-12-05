@@ -6,12 +6,16 @@ import { fuzzyMatch } from "@earendil-works/pi-tui";
 
 import { type SearchHit, windowAroundMatch } from "./hits.ts";
 import {
+  inTimeRange,
   kindAllowed,
   matchesItem,
   parseQuery,
   type ParsedQuery,
+  resolveTimeRange,
   type RoleFilter,
+  sessionNameMatches,
   termPatterns,
+  type TimeRange,
   toolNameMatches,
 } from "./query.ts";
 import { extractSearchableItems, type SearchableItem } from "./searchable-text.ts";
@@ -78,14 +82,31 @@ export class CurrentSessionSearcher {
     return this.items.length;
   }
 
-  search(queryText: string, roleFilter: RoleFilter, limit = 500): SearchOutcome {
+  /**
+   * Finds matches newest first. `now` is the time relative since: and until:
+   * values count back from; the picker passes the time of the keystroke.
+   */
+  search(
+    queryText: string,
+    roleFilter: RoleFilter,
+    limit = 500,
+    now: number = Date.now(),
+  ): SearchOutcome {
     const query = parseQuery(queryText);
+    // name: applies to the whole session, so it keeps every message or none.
+    if (query.name !== undefined && !sessionNameMatches(this.snapshot.sessionName, query.name)) {
+      return { hits: [], total: 0, fuzzy: false };
+    }
+    const timeRange = resolveTimeRange(query, now);
     const patterns = termPatterns(query);
     const hits: SearchHit[] = [];
     let total = 0;
 
     for (const item of this.items) {
-      if (!matchesItem(item, query, roleFilter, patterns)) {
+      if (
+        !inTimeRange(item.timestamp, timeRange) ||
+        !matchesItem(item, query, roleFilter, patterns)
+      ) {
         continue;
       }
       total += 1;
@@ -95,16 +116,21 @@ export class CurrentSessionSearcher {
     }
 
     if (total === 0 && query.terms.length > 0) {
-      return this.fuzzySearch(query, roleFilter, limit);
+      return this.fuzzySearch(query, timeRange, roleFilter, limit);
     }
     return { hits, total, fuzzy: false };
   }
 
   /** Fallback when nothing matches literally: fuzzy-match the start of each message. */
-  private fuzzySearch(query: ParsedQuery, roleFilter: RoleFilter, limit: number): SearchOutcome {
+  private fuzzySearch(
+    query: ParsedQuery,
+    timeRange: TimeRange,
+    roleFilter: RoleFilter,
+    limit: number,
+  ): SearchOutcome {
     const scored: Array<{ item: SearchableItem; score: number; order: number }> = [];
     this.items.forEach((item, order) => {
-      if (!kindAllowed(item.kind, query, roleFilter)) {
+      if (!inTimeRange(item.timestamp, timeRange) || !kindAllowed(item.kind, query, roleFilter)) {
         return;
       }
       if (query.toolName !== undefined && !toolNameMatches(item.toolName, query.toolName)) {

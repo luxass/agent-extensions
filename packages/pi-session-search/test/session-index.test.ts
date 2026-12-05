@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { buildMatchExpression, listSessionFiles, SessionIndex } from "../src/session-index.ts";
 import {
   assistantEntry,
+  atTime,
   header,
   makeTempDir,
   nameEntry,
@@ -25,6 +26,9 @@ import {
   toolResultEntry,
   userEntry,
 } from "./fixtures.ts";
+
+/** The time searches count relative since: and until: back from, unless a test passes its own. */
+const SEARCH_NOW = Date.parse("2026-01-01T00:10:00.000Z");
 
 let temp: { path: string; remove: () => void };
 let sessionsRoot: string;
@@ -49,7 +53,7 @@ function searchIds(
   roleFilter: "all" | "user" | "assistant" | "tools" = "all",
 ): string[] {
   return index
-    .search({ queryText, roleFilter, limit: 100 })
+    .search({ queryText, roleFilter, limit: 100, now: SEARCH_NOW })
     .hits.map((hit) => `${hit.entryId}:${hit.part}`);
 }
 
@@ -184,7 +188,12 @@ describe("SessionIndex", () => {
     assert.deepEqual(searchIds(index, "tc:read client"), ["a1:1"]);
     assert.deepEqual(searchIds(index, "logic", "user"), ["u1:0"]);
 
-    const hit = index.search({ queryText: "client.ts", roleFilter: "all", limit: 10 }).hits[0];
+    const hit = index.search({
+      queryText: "client.ts",
+      roleFilter: "all",
+      limit: 10,
+      now: SEARCH_NOW,
+    }).hits[0];
     assert.equal(hit?.sessionFile, file);
     assert.equal(hit?.sessionId, "session-alpha");
     assert.equal(hit?.cwd, "/work/alpha");
@@ -312,12 +321,17 @@ describe("SessionIndex", () => {
     const index = openIndex();
     index.sync([sessionsRoot]);
 
-    const short = index.search({ queryText: "qz", roleFilter: "all", limit: 100 });
+    const short = index.search({ queryText: "qz", roleFilter: "all", limit: 100, now: SEARCH_NOW });
     assert.deepEqual(short.hits, []);
     assert.equal(short.truncated, true, "the bound is reported, not hidden");
 
     // The same text with a trigram skips the filler and finds the old message.
-    const long = index.search({ queryText: "dle qz", roleFilter: "all", limit: 100 });
+    const long = index.search({
+      queryText: "dle qz",
+      roleFilter: "all",
+      limit: 100,
+      now: SEARCH_NOW,
+    });
     assert.deepEqual(
       long.hits.map((hit) => hit.entryId),
       ["old"],
@@ -333,8 +347,16 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.equal(index.search({ queryText: "word", roleFilter: "all", limit: 2 }).truncated, false);
-    const limited = index.search({ queryText: "word", roleFilter: "all", limit: 1 });
+    assert.equal(
+      index.search({ queryText: "word", roleFilter: "all", limit: 2, now: SEARCH_NOW }).truncated,
+      false,
+    );
+    const limited = index.search({
+      queryText: "word",
+      roleFilter: "all",
+      limit: 1,
+      now: SEARCH_NOW,
+    });
     assert.deepEqual(
       limited.hits.map((hit) => hit.entryId),
       ["u2"],
@@ -359,7 +381,13 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
 
     const { result, reads } = recordFileReads(() =>
-      index.search({ queryText: "needle", roleFilter: "all", limit: 3, perSessionLimit: 2 }),
+      index.search({
+        queryText: "needle",
+        roleFilter: "all",
+        limit: 3,
+        now: SEARCH_NOW,
+        perSessionLimit: 2,
+      }),
     );
     assert.deepEqual(
       result.hits.map((hit) => hit.entryId),
@@ -393,6 +421,7 @@ describe("SessionIndex", () => {
       queryText: "word",
       roleFilter: "all",
       limit: 10,
+      now: SEARCH_NOW,
       perSessionLimit: 3,
     });
     assert.equal(exact.hits.length, 3);
@@ -403,6 +432,7 @@ describe("SessionIndex", () => {
       queryText: "word",
       roleFilter: "all",
       limit: 10,
+      now: SEARCH_NOW,
       perSessionLimit: 1,
     });
     assert.deepEqual(
@@ -416,11 +446,17 @@ describe("SessionIndex", () => {
       queryText: "word",
       roleFilter: "all",
       limit: 1,
+      now: SEARCH_NOW,
       perSessionLimit: 1,
     });
     assert.equal(limited.truncated, true, "the limit still stops the search early");
 
-    const uncapped = index.search({ queryText: "word", roleFilter: "all", limit: 10 });
+    const uncapped = index.search({
+      queryText: "word",
+      roleFilter: "all",
+      limit: 10,
+      now: SEARCH_NOW,
+    });
     assert.equal(uncapped.hits.length, 3);
     assert.deepEqual(uncapped.sessionsWithMore, []);
   });
@@ -438,6 +474,7 @@ describe("SessionIndex", () => {
       queryText: "word",
       roleFilter: "all",
       limit: 10,
+      now: SEARCH_NOW,
       shouldStop: () => {
         checks += 1;
         return checks > 1;
@@ -462,6 +499,7 @@ describe("SessionIndex", () => {
       queryText: "alpha",
       roleFilter: "all",
       limit: 10,
+      now: SEARCH_NOW,
       shouldStop: () => {
         if (!committed) {
           committed = true;
@@ -621,7 +659,12 @@ describe("SessionIndex", () => {
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     const onActiveBranch = (): Record<string, boolean> => {
-      const hits = index.search({ queryText: "topic", roleFilter: "all", limit: 10 }).hits;
+      const hits = index.search({
+        queryText: "topic",
+        roleFilter: "all",
+        limit: 10,
+        now: SEARCH_NOW,
+      }).hits;
       return Object.fromEntries(hits.map((hit) => [hit.entryId, hit.onActiveBranch]));
     };
     index.sync([sessionsRoot]);
@@ -693,7 +736,12 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
     writeFileSync(file, original.replace("alpha", "bravo"));
     index.sync([sessionsRoot]);
-    const recycled = index.search({ queryText: "message", roleFilter: "all", limit: 10 }).hits;
+    const recycled = index.search({
+      queryText: "message",
+      roleFilter: "all",
+      limit: 10,
+      now: SEARCH_NOW,
+    }).hits;
     assert.deepEqual(
       recycled.map((hit) => hit.entryId),
       ["u1"],
@@ -786,6 +834,7 @@ describe("SessionIndex", () => {
       queryText: "cwd:alpha topic",
       roleFilter: "all",
       limit: 10,
+      now: SEARCH_NOW,
     }).hits;
     assert.deepEqual(alphaHits.map((hit) => hit.entryId).toSorted(), ["u1", "u2", "u3"]);
     assert.ok(alphaHits.every((hit) => hit.sessionName === "Alpha work"));
@@ -794,6 +843,105 @@ describe("SessionIndex", () => {
 
     assert.deepEqual(searchIds(index, "cwd:BETA topic"), [], "uppercase cwd: is case-sensitive");
     assert.deepEqual(searchIds(index, "cwd:nowhere topic"), []);
+  });
+
+  it("filters by time in SQL, counting relative values back from the request's now", () => {
+    const hour = 60 * 60 * 1000;
+    const now = Date.parse("2026-11-10T12:00:00.000Z");
+    const file = sessionPath("alpha", "dated.jsonl");
+    writeFileSync(
+      file,
+      toJsonl([
+        header("dated", "/work/alpha"),
+        atTime(userEntry("weeks", null, "release notes from weeks ago"), now - 14 * 24 * hour),
+        atTime(userEntry("days", "weeks", "release notes from days ago"), now - 3 * 24 * hour),
+        atTime(userEntry("hour", "days", "release notes from an hour ago"), now - hour),
+      ]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    const search = (queryText: string, at: number = now): string[] =>
+      index
+        .search({ queryText, roleFilter: "all", limit: 10, now: at })
+        .hits.map((hit) => hit.entryId);
+
+    assert.deepEqual(search("release since:2d"), ["hour"]);
+    assert.deepEqual(search("release since:1w"), ["hour", "days"]);
+    assert.deepEqual(search("release until:2d"), ["days", "weeks"]);
+    assert.deepEqual(search("release since:1w until:1d"), ["days"]);
+    assert.deepEqual(
+      search("release since:2d", now + 30 * 24 * hour),
+      [],
+      "now comes from the request",
+    );
+    // NOW is 12:00 UTC, so these dates fall between the same messages in every time zone.
+    assert.deepEqual(search("since:2026-11-05"), ["hour", "days"]);
+    assert.deepEqual(search("until:2026-11-05"), ["weeks"]);
+    assert.deepEqual(search("release since:soon"), ["hour", "days", "weeks"], "invalid is ignored");
+
+    // Lines outside the range are never read back from the file.
+    const { result, reads } = recordFileReads(() => search("release since:2d"));
+    assert.deepEqual(result, ["hour"]);
+    assert.ok(reads.every((read) => !read.includes("weeks ago") && !read.includes("days ago")));
+  });
+
+  it("filters by session name before reading any line", () => {
+    const named = sessionPath("alpha", "named.jsonl");
+    const unnamed = sessionPath("beta", "unnamed.jsonl");
+    writeFileSync(
+      named,
+      toJsonl([
+        header("named", "/work/alpha"),
+        userEntry("n1", null, "topic in the named session"),
+        nameEntry("name", "n1", "Auth refactor"),
+      ]),
+    );
+    writeFileSync(
+      unnamed,
+      toJsonl([header("unnamed", "/work/beta"), userEntry("u1", null, "topic auth refactor")]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+
+    assert.deepEqual(searchIds(index, "topic name:auth"), ["n1:0"]);
+    assert.deepEqual(searchIds(index, 'topic name:"auth refactor"'), ["n1:0"]);
+    assert.deepEqual(searchIds(index, "title:Auth"), ["n1:0"], "only filters lists every message");
+    assert.deepEqual(searchIds(index, "topic name:AUTH"), [], "uppercase is case-sensitive");
+    assert.deepEqual(searchIds(index, "topic name:auth cwd:beta"), [], "cwd: and name: combine");
+
+    const { result, reads } = recordFileReads(() => searchIds(index, "topic name:billing"));
+    assert.deepEqual(result, []);
+    assert.deepEqual(reads, [], "no session matches, so no file is read");
+  });
+
+  it("lists every message newest first when the query has only filters", () => {
+    const hour = 60 * 60 * 1000;
+    const now = Date.parse("2026-11-10T12:00:00.000Z");
+    const first = sessionPath("alpha", "first.jsonl");
+    const second = sessionPath("beta", "second.jsonl");
+    writeFileSync(
+      first,
+      toJsonl([
+        header("first", "/work/alpha"),
+        atTime(userEntry("a1", null, "one"), now - 5 * hour),
+        atTime(userEntry("a2", "a1", "two"), now - 2 * hour),
+      ]),
+    );
+    writeFileSync(
+      second,
+      toJsonl([
+        header("second", "/work/beta"),
+        atTime(userEntry("b1", null, "three"), now - 3 * hour),
+        atTime(userEntry("b2", "b1", "four"), now - 30 * 24 * hour),
+      ]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+    const hits = index.search({ queryText: "since:1d", roleFilter: "all", limit: 10, now }).hits;
+    assert.deepEqual(
+      hits.map((hit) => hit.entryId),
+      ["a2", "b1", "a1"],
+    );
   });
 
   it("lets two processes share the index without indexing a file twice", () => {

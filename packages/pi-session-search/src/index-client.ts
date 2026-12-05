@@ -305,12 +305,16 @@ export class IndexSearcher {
     });
   }
 
-  /** `perSessionLimit` caps the hits of each session file; undefined for no cap. */
+  /**
+   * `perSessionLimit` caps the hits of each session file; undefined for no cap.
+   * `now` is the time relative since: and until: values count back from.
+   */
   search(
     queryText: string,
     roleFilter: RoleFilter,
     limit: number,
     perSessionLimit?: number,
+    now: number = Date.now(),
   ): Promise<IndexSearchReply | undefined> {
     if (this.crashMessage !== undefined) {
       return Promise.reject(new Error(this.crashMessage));
@@ -330,6 +334,7 @@ export class IndexSearcher {
         queryText,
         roleFilter,
         limit,
+        now,
         perSessionLimit,
       });
     });

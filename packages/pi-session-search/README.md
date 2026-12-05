@@ -50,6 +50,11 @@ Every word must appear somewhere in the message, in any order. Words match insid
 | `tc:` or `call:`     | Tool calls only, such as `tc:edit`                        |
 | `tr:` or `result:`   | Tool output only, such as `tr:bash`                       |
 | `cwd:dots`           | Sessions whose folder contains `dots` (all sessions only) |
+| `name:auth`          | Sessions whose name contains `auth`; `title:` also works  |
+| `since:2d`           | Messages from the last 2 days; also `3h`, `1w`, a date    |
+| `until:2026-11-01`   | Messages before Nov 1, 2026; also `2d`, `3h`, `1w`        |
+
+A date means the start of that day in your time zone. A query with only filters, such as `since:1d`, lists every matching message, newest first.
 
 A filter can carry a word, so `u:deploy` finds your messages about deploys. Tool names also match without their namespace: `t:bash` finds `mcp__server__bash`. In `/find`, if no message matches exactly, the picker shows fuzzy matches and says `fuzzy`.
 

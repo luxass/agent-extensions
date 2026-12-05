@@ -31,6 +31,8 @@ export type WorkerRequest =
       queryText: string;
       roleFilter: RoleFilter;
       limit: number;
+      /** Time of the search in milliseconds since the epoch, for relative since: and until:. */
+      now: number;
       /** Most hits per session file. Undefined for no cap. */
       perSessionLimit: number | undefined;
     }

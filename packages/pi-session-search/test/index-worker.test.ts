@@ -119,6 +119,21 @@ describe("index worker", () => {
     }
   });
 
+  it("sends the time of the search to the worker for relative time filters", async () => {
+    const searcher = new IndexSearcher(location);
+    // The fixture messages are from the first minutes of 2026.
+    const soonAfter = Date.parse("2026-01-01T06:00:00.000Z");
+    const muchLater = Date.parse("2026-03-01T00:00:00.000Z");
+    try {
+      const recent = await searcher.search("types since:1d", "all", 10, undefined, soonAfter);
+      assert.deepEqual(recent?.hits.map((hit) => hit.entryId).toSorted(), ["a1", "u1"]);
+      const stale = await searcher.search("types since:1d", "all", 10, undefined, muchLater);
+      assert.deepEqual(stale?.hits, []);
+    } finally {
+      searcher.close();
+    }
+  });
+
   it("resolves a superseded search to undefined", async () => {
     const searcher = new IndexSearcher(location);
     try {

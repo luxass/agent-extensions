@@ -22,8 +22,11 @@ import {
   kindAllowed,
   matchesItem,
   parseQuery,
+  resolveTimeRange,
   type RoleFilter,
+  sessionNameMatches,
   termPatterns,
+  type TimeRange,
 } from "./query.ts";
 import { extractSearchableItems, type ItemKind, type SearchableItem } from "./searchable-text.ts";
 
@@ -164,6 +167,11 @@ export interface IndexSearchRequest {
   roleFilter: RoleFilter;
   limit: number;
   /**
+   * Milliseconds since the epoch that relative since: and until: values count
+   * back from. The main thread sends it, so the worker never reads the clock.
+   */
+  now: number;
+  /**
    * Most hits kept per session file. Once a file has this many, its later
    * candidates are skipped without reading their lines. Undefined for no cap.
    */
@@ -238,23 +246,29 @@ export function searchIndex(
   const patterns = termPatterns(query);
   const files = loadFiles(database);
   let fileIds: number[] | undefined;
-  if (query.cwd !== undefined) {
-    const wanted = query.cwd;
+  // cwd: and name: are checked against session metadata, before any line is read.
+  if (query.cwd !== undefined || query.name !== undefined) {
+    const wantedCwd = query.cwd;
+    const wantedName = query.name;
     fileIds = [...files.entries()]
-      .filter(([, file]) => cwdMatches(file.cwd, wanted))
+      .filter(
+        ([, file]) =>
+          (wantedCwd === undefined || cwdMatches(file.cwd, wantedCwd)) &&
+          (wantedName === undefined || sessionNameMatches(file.sessionName, wantedName)),
+      )
       .map(([fileId]) => fileId);
     if (fileIds.length === 0) {
       return { hits: [], truncated: false, sessionsWithMore: [], stopped: false };
     }
   }
 
-  const candidates = candidateRows(
-    database,
-    buildMatchExpression(query.terms),
+  const candidates = candidateRows(database, {
+    matchExpression: buildMatchExpression(query.terms),
     kinds,
-    query.toolName,
+    toolName: query.toolName,
     fileIds,
-  );
+    timeRange: resolveTimeRange(query, request.now),
+  });
   // Each file is opened once per search. Undefined marks a file that cannot be
   // opened or no longer holds the indexed bytes; its candidates are skipped.
   const openFiles = new Map<number, number | undefined>();
@@ -424,17 +438,26 @@ export function readIndexedItemText(
   }
 }
 
+/** The conditions candidateRows() turns into SQL. */
+interface CandidateFilter {
+  /** FTS5 expression from buildMatchExpression(). Undefined matches every item. */
+  matchExpression: string | undefined;
+  kinds: readonly ItemKind[];
+  toolName: string | undefined;
+  /** Files allowed by cwd: and name:. Undefined allows every file. */
+  fileIds: number[] | undefined;
+  timeRange: TimeRange;
+}
+
 /**
  * Streams candidate rows, newest first, so a search that fills its limit
- * early never reads the rest. Kind and tool filters run in SQL.
+ * early never reads the rest. Kind, tool, file, and time filters run in SQL.
  */
 function candidateRows(
   database: SearchDatabase,
-  matchExpression: string | undefined,
-  kinds: readonly ItemKind[],
-  toolName: string | undefined,
-  fileIds: number[] | undefined,
+  filter: CandidateFilter,
 ): Iterator<Record<string, SQLOutputValue>> {
+  const { matchExpression, kinds, toolName, fileIds, timeRange } = filter;
   const conditions = [`kind IN (${kinds.map(() => "?").join(", ")})`];
   const parameters: Array<string | number> = [...kinds];
   if (toolName !== undefined) {
@@ -451,6 +474,15 @@ function candidateRows(
     // json_each() keeps the statement within SQLite's limit on bound parameters.
     conditions.push("file_id IN (SELECT value FROM json_each(?))");
     parameters.push(JSON.stringify(fileIds));
+  }
+  // created_at holds the same timestamp as SearchableItem, so this matches inTimeRange().
+  if (timeRange.since !== undefined) {
+    conditions.push("created_at >= ?");
+    parameters.push(timeRange.since);
+  }
+  if (timeRange.until !== undefined) {
+    conditions.push("created_at < ?");
+    parameters.push(timeRange.until);
   }
   const sql = `SELECT file_id, entry_id, part, line_offset, line_length FROM items
     WHERE ${conditions.join(" AND ")}

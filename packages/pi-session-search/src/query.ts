@@ -24,8 +24,104 @@ export interface ParsedQuery {
   toolName?: string;
   /** Working-directory filter from cwd:TEXT. Only the all-sessions scope uses it. */
   cwd?: string;
+  /** Session-name filter from name:TEXT or title:TEXT. Smart case, like terms. */
+  name?: string;
+  /** Earliest message time from since:VALUE. See resolveTimeRange(). */
+  since?: TimeBound;
+  /** Message time from until:VALUE; messages must be older. See resolveTimeRange(). */
+  until?: TimeBound;
+  /**
+   * One note per filter whose value could not be read, such as `since:yesterday`.
+   * The filter is ignored, and the picker shows the note in its status line.
+   */
+  invalidFilterNotes?: string[];
   /** The terms joined by spaces, for the fuzzy fallback. */
   fuzzyText: string;
+}
+
+/**
+ * A point in time written in a query. `ago` counts back from the time of the
+ * search, which the caller passes in; `date` is already absolute.
+ */
+export type TimeBound =
+  | { type: "ago"; milliseconds: number }
+  | {
+      type: "date";
+      /** Milliseconds since the epoch. */
+      time: number;
+    };
+
+/** Absolute bounds of a query's time filters, in milliseconds since the epoch. */
+export interface TimeRange {
+  /** Messages at or after this time. */
+  since?: number;
+  /** Messages before this time. */
+  until?: number;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+const DURATION_UNIT_MS: Record<string, number> = {
+  h: HOUR_MS,
+  d: 24 * HOUR_MS,
+  w: 7 * 24 * HOUR_MS,
+};
+
+/**
+ * Reads `2d`, `3h`, `1w`, or a date such as `2026-11-01`, which means the
+ * start of that day in local time. Undefined when the value is neither.
+ */
+export function parseTimeBound(value: string): TimeBound | undefined {
+  const duration = /^(\d+)([hdw])$/iu.exec(value);
+  if (duration !== null) {
+    const unit = DURATION_UNIT_MS[(duration[2] as string).toLowerCase()] as number;
+    return { type: "ago", milliseconds: Number(duration[1]) * unit };
+  }
+  const date = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+  if (date !== null) {
+    const year = Number(date[1]);
+    const monthIndex = Number(date[2]) - 1;
+    const day = Number(date[3]);
+    const start = new Date(year, monthIndex, day);
+    // Date rolls over out-of-range parts, so 2026-02-30 would become March 2.
+    if (
+      start.getFullYear() !== year ||
+      start.getMonth() !== monthIndex ||
+      start.getDate() !== day
+    ) {
+      return undefined;
+    }
+    return { type: "date", time: start.getTime() };
+  }
+  return undefined;
+}
+
+function timeBoundAt(bound: TimeBound, now: number): number {
+  return bound.type === "ago" ? now - bound.milliseconds : bound.time;
+}
+
+/** Turns the query's since: and until: into absolute times, counting back from `now`. */
+export function resolveTimeRange(query: ParsedQuery, now: number): TimeRange {
+  const range: TimeRange = {};
+  if (query.since !== undefined) {
+    range.since = timeBoundAt(query.since, now);
+  }
+  if (query.until !== undefined) {
+    range.until = timeBoundAt(query.until, now);
+  }
+  return range;
+}
+
+/** True when the timestamp is at or after `since` and before `until`. */
+export function inTimeRange(timestamp: number, range: TimeRange): boolean {
+  if (range.since !== undefined && timestamp < range.since) {
+    return false;
+  }
+  return range.until === undefined || timestamp < range.until;
+}
+
+function invalidTimeNote(prefix: string): string {
+  return `${prefix}: needs a duration like 2d or a date like 2026-11-01`;
 }
 
 const KINDS_BY_ROLE_FILTER: Record<RoleFilter, ItemKind[] | undefined> = {
@@ -107,6 +203,10 @@ export function parseQuery(input: string): ParsedQuery {
   let kinds: ItemKind[] | undefined;
   let toolName: string | undefined;
   let cwd: string | undefined;
+  let name: string | undefined;
+  let since: TimeBound | undefined;
+  let until: TimeBound | undefined;
+  const invalidFilterNotes: string[] = [];
 
   for (const token of tokenize(input)) {
     const colon = token.text.indexOf(":");
@@ -131,6 +231,23 @@ export function parseQuery(input: string): ParsedQuery {
         }
         continue;
       }
+      if (prefix === "name" || prefix === "title") {
+        if (value !== "") {
+          name = value;
+        }
+        continue;
+      }
+      if (prefix === "since" || prefix === "until") {
+        const bound = parseTimeBound(value);
+        if (bound === undefined) {
+          invalidFilterNotes.push(invalidTimeNote(prefix));
+        } else if (prefix === "since") {
+          since = bound;
+        } else {
+          until = bound;
+        }
+        continue;
+      }
     }
     if (token.text !== "") {
       terms.push(token.text);
@@ -151,6 +268,18 @@ export function parseQuery(input: string): ParsedQuery {
   if (cwd !== undefined) {
     parsed.cwd = cwd;
   }
+  if (name !== undefined) {
+    parsed.name = name;
+  }
+  if (since !== undefined) {
+    parsed.since = since;
+  }
+  if (until !== undefined) {
+    parsed.until = until;
+  }
+  if (invalidFilterNotes.length > 0) {
+    parsed.invalidFilterNotes = invalidFilterNotes;
+  }
   return parsed;
 }
 
@@ -160,7 +289,10 @@ export function isEmptyQuery(query: ParsedQuery): boolean {
     query.terms.length === 0 &&
     query.kinds === undefined &&
     query.toolName === undefined &&
-    query.cwd === undefined
+    query.cwd === undefined &&
+    query.name === undefined &&
+    query.since === undefined &&
+    query.until === undefined
   );
 }
 
@@ -222,6 +354,18 @@ export function cwdMatches(cwd: string, wanted: string): boolean {
   return cwd.toLowerCase().includes(wanted.toLowerCase());
 }
 
+/**
+ * Smart-case substring test for the name: filter, with the same case rules as
+ * terms. A session without a name never matches.
+ */
+export function sessionNameMatches(sessionName: string | undefined, wanted: string): boolean {
+  if (sessionName === undefined) {
+    return false;
+  }
+  const flags = hasUppercase(wanted) ? "u" : "iu";
+  return new RegExp(escapeRegExp(wanted), flags).test(sessionName);
+}
+
 /** The fields of an item that the matching rules look at. */
 export interface MatchableItem {
   kind: ItemKind;
@@ -229,7 +373,10 @@ export interface MatchableItem {
   text: string;
 }
 
-/** Applies every query rule except cwd:, which belongs to the session, not the item. */
+/**
+ * Applies every query rule except cwd:, name:, since:, and until:. The first
+ * two belong to the session, and the time filters need the time of the search.
+ */
 export function matchesItem(
   item: MatchableItem,
   query: ParsedQuery,

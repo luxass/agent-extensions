@@ -305,6 +305,7 @@ export class FinderOverlay implements Component, Focusable {
         request.queryText,
         request.roleFilter,
         CURRENT_RESULT_LIMIT,
+        Date.now(),
       );
       this.searching = false;
       this.showResults(request, outcome.hits, outcome.total, false, outcome.fuzzy);
@@ -321,7 +322,13 @@ export class FinderOverlay implements Component, Focusable {
     // Only the newest search may change the list, whether it succeeds or fails.
     const isLatest = (): boolean => !this.closed && generation === this.searchGeneration;
     index.searcher
-      .search(request.queryText, request.roleFilter, INDEX_RESULT_LIMIT, INDEX_PER_SESSION_LIMIT)
+      .search(
+        request.queryText,
+        request.roleFilter,
+        INDEX_RESULT_LIMIT,
+        INDEX_PER_SESSION_LIMIT,
+        Date.now(),
+      )
       .then(
         (reply) => {
           // undefined means a newer search replaced this one inside the searcher.
@@ -813,7 +820,12 @@ export class FinderOverlay implements Component, Focusable {
     if (this.copyNote !== undefined) {
       parts.push(theme.fg(this.copyNote.failed ? "error" : "success", this.copyNote.text));
     }
-    if (this.scope === "current" && parseQuery(this.input.getValue()).cwd !== undefined) {
+    const typedQuery = parseQuery(this.input.getValue());
+    // An unreadable since: or until: is ignored; say so instead of matching nothing.
+    for (const note of typedQuery.invalidFilterNotes ?? []) {
+      parts.push(theme.fg("warning", note));
+    }
+    if (this.scope === "current" && typedQuery.cwd !== undefined) {
       parts.push(theme.fg("warning", "cwd: applies only to all sessions (^s)"));
     }
     if (this.scope === "all") {

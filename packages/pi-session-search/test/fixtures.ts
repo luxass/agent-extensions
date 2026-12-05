@@ -139,6 +139,16 @@ export function nameEntry(
   return { type: "session_info", id, parentId, timestamp: nextTimestamp(), name };
 }
 
+/** Moves a message entry to `time`, in both places a timestamp is read from. */
+export function atTime(entry: Record<string, unknown>, time: number): Record<string, unknown> {
+  const message = entry.message as Record<string, unknown>;
+  return {
+    ...entry,
+    timestamp: new Date(time).toISOString(),
+    message: { ...message, timestamp: time },
+  };
+}
+
 export function toJsonl(entries: readonly unknown[]): string {
   return entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
 }

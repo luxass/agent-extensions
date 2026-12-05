@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
-import { assistantEntry, shellEntry, toolResultEntry, userEntry } from "./fixtures.ts";
+import { assistantEntry, atTime, shellEntry, toolResultEntry, userEntry } from "./fixtures.ts";
 
 /**
  * A session with two branches below u1:
@@ -107,5 +107,95 @@ describe("CurrentSessionSearcher", () => {
     const outcome = branchedSession().search("deploy", "all", 2);
     assert.equal(outcome.hits.length, 2);
     assert.ok(outcome.total > 2);
+  });
+});
+
+const HOUR = 60 * 60 * 1000;
+const NOW = Date.parse("2026-11-10T12:00:00.000Z");
+
+/** Messages one hour, one day, three days, and two weeks before NOW. */
+function datedSession(sessionName?: string): CurrentSessionSearcher {
+  const entries = [
+    atTime(userEntry("weeks", null, "deploy two weeks ago"), NOW - 14 * 24 * HOUR),
+    atTime(userEntry("days", "weeks", "deploy three days ago"), NOW - 3 * 24 * HOUR),
+    atTime(userEntry("day", "days", "deploy one day ago"), NOW - 24 * HOUR),
+    atTime(userEntry("hour", "day", "deploy one hour ago"), NOW - HOUR),
+  ];
+  const snapshot = {
+    sessionFile: "/tmp/dated.jsonl",
+    sessionId: "dated",
+    cwd: "/work/dated",
+    entries,
+    activeEntryIds: new Set(["weeks", "days", "day", "hour"]),
+  };
+  return new CurrentSessionSearcher(
+    sessionName === undefined ? snapshot : { ...snapshot, sessionName },
+  );
+}
+
+function entryIds(outcome: { hits: Array<{ entryId: string }> }): string[] {
+  return outcome.hits.map((hit) => hit.entryId);
+}
+
+describe("CurrentSessionSearcher filters", () => {
+  it("keeps messages since a relative time, counted back from the given now", () => {
+    const searcher = datedSession();
+    assert.deepEqual(entryIds(searcher.search("deploy since:2d", "all", 500, NOW)), [
+      "hour",
+      "day",
+    ]);
+    assert.deepEqual(entryIds(searcher.search("deploy since:3h", "all", 500, NOW)), ["hour"]);
+    assert.deepEqual(entryIds(searcher.search("deploy since:1w", "all", 500, NOW)), [
+      "hour",
+      "day",
+      "days",
+    ]);
+  });
+
+  it("keeps messages until a relative time or a date", () => {
+    const searcher = datedSession();
+    assert.deepEqual(entryIds(searcher.search("deploy until:2d", "all", 500, NOW)), [
+      "days",
+      "weeks",
+    ]);
+    // NOW is 12:00 UTC, so these dates fall between the same messages in every time zone.
+    assert.deepEqual(entryIds(searcher.search("until:2026-11-05", "all", 500, NOW)), ["weeks"]);
+    assert.deepEqual(entryIds(searcher.search("since:2026-11-09", "all", 500, NOW)), [
+      "hour",
+      "day",
+    ]);
+    assert.deepEqual(
+      entryIds(searcher.search("since:1w until:2d", "all", 500, NOW)),
+      ["days"],
+      "since and until combine",
+    );
+  });
+
+  it("lists matching messages newest first when the query has only filters", () => {
+    const outcome = datedSession("Deploy notes").search("since:2d name:deploy", "all", 500, NOW);
+    assert.deepEqual(entryIds(outcome), ["hour", "day"]);
+    assert.equal(outcome.fuzzy, false);
+  });
+
+  it("ignores an invalid time filter instead of matching nothing", () => {
+    assert.equal(datedSession().search("deploy since:soon", "all", 500, NOW).total, 4);
+  });
+
+  it("keeps every message or none by the session name", () => {
+    const named = datedSession("Auth refactor");
+    assert.equal(named.search("name:auth", "all", 500, NOW).total, 4);
+    assert.equal(named.search('name:"auth refactor" deploy', "all", 500, NOW).total, 4);
+    assert.equal(named.search("title:Auth", "all", 500, NOW).total, 4);
+    assert.equal(named.search("name:AUTH", "all", 500, NOW).total, 0, "uppercase is exact");
+    assert.equal(named.search("name:billing", "all", 500, NOW).total, 0);
+    assert.equal(datedSession().search("name:auth", "all", 500, NOW).total, 0, "no name");
+  });
+
+  it("applies filters to the fuzzy fallback too", () => {
+    const searcher = datedSession("Auth refactor");
+    const fuzzy = searcher.search("dply since:2d", "all", 500, NOW);
+    assert.equal(fuzzy.fuzzy, true);
+    assert.deepEqual(entryIds(fuzzy), ["hour", "day"]);
+    assert.equal(searcher.search("dply name:billing", "all", 500, NOW).total, 0);
   });
 });
