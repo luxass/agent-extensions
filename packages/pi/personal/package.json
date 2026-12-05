@@ -49,7 +49,7 @@
       "./src/worker-configuration-guard.ts",
       "./src/custom-header.ts",
       "./src/crow/index.ts",
-      "./src/inline-skills.ts"
+      "./src/inline-skills/index.ts"
     ]
   }
 }
