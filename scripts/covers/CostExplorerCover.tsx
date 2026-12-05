@@ -4,7 +4,7 @@ import { Text } from "./components/Text.tsx";
 import { accent, border, muted } from "./theme.ts";
 
 export const metadata = {
-  directory: "pi-cost-explorer",
+  directory: "pi/cost-explorer",
   packageName: "@luxass/pi-cost-explorer",
   title: "pi-cost-explorer",
   description: "See where a session spent its money, prompt by prompt.",
