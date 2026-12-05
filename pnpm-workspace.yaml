@@ -1,5 +1,7 @@
 packages:
-  - packages/*
+  - packages/pi/*
+  - packages/opencode/*
+  - packages/shared/*
 
 ignoreScripts: true
 minimumReleaseAge: 7200

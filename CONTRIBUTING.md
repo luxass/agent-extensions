@@ -36,7 +36,7 @@ pnpm --filter @luxass/pi-voice lint
 
 Tests use Node's built-in test runner, with `node:test` and `node:assert/strict`. There is no other test framework. A package with tests has this setup:
 
-- Tests live in `packages/<package>/test/` and are named `*.test.ts`. The manifest's `files` field keeps them out of the published package.
+- Tests live in `packages/<group>/<package>/test/` and are named `*.test.ts`. The manifest's `files` field keeps them out of the published package.
 - `tsconfig.json` includes `test/**/*.ts`, so typechecking and type-aware lint cover the tests.
 - `tsconfig.json` sets `"erasableSyntaxOnly": true`. Node runs tests with type stripping, which cannot run enums, namespaces, or constructor parameter properties. With this setting, `tsc` reports them before the tests fail.
 - The package scripts include `"test": "node --test \"test/**/*.test.ts\""`.
@@ -60,13 +60,17 @@ Keep the shared compiler checks enabled. Add package-specific settings only when
 
 ## Adding a plugin
 
-Keep packages directly under `packages/`, with names such as `pi-btw` or `opencode-voice`. Each package has its own manifest, source entry point, compiler configuration, README, and MIT license.
+Put Pi extensions in `packages/pi/<feature>` and OpenCode plugins in `packages/opencode/<feature>`. Put host-independent libraries in `packages/shared/<library>`. Keep the host prefix in published names, such as `@luxass/pi-btw` and `@luxass/opencode-voice`.
+
+Each package has its own manifest, source entry point, compiler configuration, README, and MIT license.
 
 Keep host APIs and entry points in separate packages. Pi packages declare entry points under `pi.extensions`. OpenCode packages declare their entry points through `exports`. Follow the matching sibling package and the current host API.
 
 Use the shared compiler and tooling configuration. Limit published files to source and package documentation. Keep README structure consistent: a short introduction, `Install`, and `Use`.
 
-Add the package to the root README, register its banner in the cover generator, and add a Changeset. Shared runtime packages must be declared as dependencies and published before or with their consumers.
+Add the package to the root README, register its banner in the cover generator, and add a Changeset. Declare shared runtime packages as dependencies. Publish them before or with the packages that use them.
+
+The PNGs under `packages/pi-*/docs/` are snapshots for URLs in older npm releases. Keep them in place. The cover generator writes to the current package directories.
 
 The [new-extension skill](.agents/skills/new-extension/SKILL.md) contains the detailed bootstrap procedure for either host. [AGENTS.md](AGENTS.md#new-extensions) explains how to invoke it.
 

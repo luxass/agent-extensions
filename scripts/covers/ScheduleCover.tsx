@@ -5,7 +5,7 @@ import { Text } from "./components/Text.tsx";
 import { accent, border, muted } from "./theme.ts";
 
 export const metadata = {
-  directory: "pi-schedule",
+  directory: "pi/schedule",
   packageName: "@luxass/pi-schedule",
   title: "pi-schedule",
   description: "Ask Pi to do something later, once or on a repeat.",

@@ -4,7 +4,7 @@ import { Text } from "./components/Text.tsx";
 import { accent, border, muted } from "./theme.ts";
 
 export const metadata = {
-  directory: "pi-questions",
+  directory: "pi/questions",
   packageName: "@luxass/pi-questions",
   title: "pi-questions",
   description: "Concrete choices, custom answers, and notes before Pi moves on.",

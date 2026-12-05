@@ -5,7 +5,7 @@ import { Text } from "./components/Text.tsx";
 import { accent, border, muted } from "./theme.ts";
 
 export const metadata = {
-  directory: "pi-resources",
+  directory: "pi/resources",
   packageName: "@luxass/pi-resources",
   title: "pi-resources",
   description: "Browse the resources Pi actually loaded.",

@@ -5,7 +5,7 @@ import { Text } from "./components/Text.tsx";
 import { accent, border, muted } from "./theme.ts";
 
 export const metadata = {
-  directory: "pi-session-search",
+  directory: "pi/session-search",
   packageName: "@luxass/pi-session-search",
   title: "pi-session-search",
   description: "Find any message in your Pi sessions, then jump to it.",

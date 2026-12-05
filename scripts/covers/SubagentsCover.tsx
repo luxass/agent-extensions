@@ -4,7 +4,7 @@ import { Text } from "./components/Text.tsx";
 import { accent, border, muted } from "./theme.ts";
 
 export const metadata = {
-  directory: "pi-subagents",
+  directory: "pi/subagents",
   packageName: "@luxass/pi-subagents",
   title: "pi-subagents",
   description: "Hand tasks to named agents and read their work while you keep going.",

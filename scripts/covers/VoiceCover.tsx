@@ -7,14 +7,14 @@ import { Waveform } from "./components/Waveform.tsx";
 import { accent, muted } from "./theme.ts";
 
 export const metadata = {
-  directory: "pi-voice",
+  directory: "pi/voice",
   packageName: "@luxass/pi-voice",
   title: "pi-voice",
   description: "Dictate a draft. Tidy it up in Pi. Send it when you're ready.",
 };
 
 export const opencodeMetadata = {
-  directory: "opencode-voice",
+  directory: "opencode/voice",
   packageName: "@luxass/opencode-voice",
   title: "opencode-voice",
   description: "Dictate a draft. Paste it into OpenCode. Send it when you are ready.",
