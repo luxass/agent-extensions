@@ -2,7 +2,7 @@
  * The search result shape shared by both scopes, and the helper that cuts a
  * long text down to the part around the match.
  *
- * Runs in the index worker too: erasable TypeScript only, no pi imports.
+ * Loaded by the index worker, which strips types itself: type annotations only, and no Pi packages.
  */
 
 import { firstMatchIndex } from "./query.ts";

@@ -152,7 +152,7 @@ describe("FinderOverlay", () => {
     const { overlay } = makeOverlay("zeb");
     overlay.handleInput("r");
     overlay.handleInput("a");
-    assert.ok(overlay.render(80).some((line) => line.includes("› zebra")));
+    assert.ok(overlay.render(80).some((line) => line.includes("> zebra")));
   });
 
   it("closes with Escape and returns nothing", () => {

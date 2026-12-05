@@ -1,6 +1,6 @@
 /**
  * Messages between pi's main thread and the index worker.
- * Type-only apart from two constants: erasable TypeScript, no pi imports.
+ * Only types and two constants, so the worker can load it without Pi packages.
  */
 
 import type { SearchHit } from "./hits.ts";

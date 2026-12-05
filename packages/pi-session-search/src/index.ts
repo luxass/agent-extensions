@@ -110,7 +110,7 @@ async function runFinder(
       },
       {
         overlay: true,
-        overlayOptions: { width: "94%", minWidth: 60, maxHeight: "90%", anchor: "center" },
+        overlayOptions: { width: "90%", minWidth: 60, maxHeight: "85%", anchor: "center" },
         blocked: { kind: "question", message: "Find a message" },
       },
     );

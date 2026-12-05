@@ -314,8 +314,8 @@ async function revealAndReport(
 /** Moves to the branch that holds the hit, after asking. Returns false when the user declines or pi is busy. */
 async function switchBranch(ctx: OpeningContext, hit: SearchHit): Promise<boolean> {
   const confirmed = await ctx.ui.confirm(
-    "Switch branch?",
-    `This ${kindLabel(hit)} message is on another branch of the session. Switch to that branch? No branch summary is created.`,
+    "Open this branch?",
+    `This ${kindLabel(hit)} message is not on the branch you are on. Move to its branch? Pi does not summarize the branch you leave.`,
   );
   if (!confirmed) {
     return false;
@@ -381,8 +381,8 @@ export async function openHit(
   }
   const where = hit.sessionName ?? hit.cwd;
   const confirmed = await ctx.ui.confirm(
-    "Open another session?",
-    `The match is in another session (${where}). Switch to it?`,
+    "Open this session?",
+    `This match is in ${where}. Leave the current session and open that one?`,
   );
   if (!confirmed) {
     return;

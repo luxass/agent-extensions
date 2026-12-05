@@ -1,9 +1,9 @@
 /**
  * Turns raw session entries into the text that /find and /find-all search.
  *
- * This module runs on pi's main thread and inside the index worker, so it must
- * use erasable TypeScript only and must not import pi packages. It reads entries
- * as plain JSON because the worker parses session files itself.
+ * Both pi's main thread and the index worker use this module, so it holds type
+ * annotations only and imports no Pi packages. Entries are plain JSON here,
+ * because the worker parses session files itself.
  */
 
 /** What kind of conversation content a searchable item holds. */

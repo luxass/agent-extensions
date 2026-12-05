@@ -2,8 +2,8 @@
  * Query syntax for /find and /find-all, and the exact matching rules.
  *
  * Both scopes verify every hit with matchesItem(), so the index can return
- * loose candidates and results still follow these rules. This module runs in
- * the index worker too: erasable TypeScript only, no pi imports.
+ * loose candidates and results still follow these rules. The index worker
+ * loads this module too, so it has type annotations only and no Pi packages.
  */
 
 import type { ItemKind } from "./searchable-text.ts";

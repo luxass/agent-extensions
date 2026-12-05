@@ -3,7 +3,7 @@
  *
  * The index stores where each line starts and how long it is instead of the
  * text, then reads the line again when it needs to verify or preview a hit.
- * Runs in the index worker: erasable TypeScript only, no pi imports.
+ * Loaded by the index worker, which strips types itself: type annotations only, and no Pi packages.
  */
 
 import { createHash } from "node:crypto";

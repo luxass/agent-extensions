@@ -8,7 +8,7 @@
  * still hold the indexed item, so a search never shows text that is no longer
  * in the file.
  *
- * Runs only in the index worker: erasable TypeScript only, no pi imports.
+ * Loaded by the index worker, which strips types itself: type annotations only, and no Pi packages.
  */
 
 import { closeSync, fstatSync, openSync, type BigIntStats } from "node:fs";

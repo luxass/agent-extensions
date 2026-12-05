@@ -14,7 +14,7 @@
  * no line is indexed twice. Each search reads one consistent snapshot inside a
  * read transaction.
  *
- * Runs only in the index worker: erasable TypeScript only, no pi imports.
+ * Loaded by the index worker, which strips types itself: type annotations only, and no Pi packages.
  */
 
 import { randomUUID } from "node:crypto";

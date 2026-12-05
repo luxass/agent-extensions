@@ -51,7 +51,7 @@ const INDEX_RESULT_LIMIT = 200;
 const CURRENT_RESULT_LIMIT = 500;
 /** Wait after a keystroke before searching, so fast typing sends one search. */
 const CURRENT_DEBOUNCE_MS = 30;
-const INDEX_DEBOUNCE_MS = 90;
+const INDEX_DEBOUNCE_MS = 120;
 /** Least time between result refreshes while the index is being updated. */
 const INDEX_REFRESH_MS = 1200;
 /** Rows of context kept above the first match when a preview opens. */
@@ -123,11 +123,8 @@ export class FinderOverlay implements Component, Focusable {
   constructor(options: FinderOptions) {
     this.options = options;
     this.scope = options.index === undefined ? "current" : options.scope;
-    this.input = new Input({ prompt: "› " });
-    // A bracketed paste inserts the text and leaves the cursor after it. With
-    // setValue the cursor would stay at the start, so typing would land before
-    // the query from the command line.
-    this.input.handleInput(`\u001b[200~${options.initialQuery}\u001b[201~`);
+    this.input = new Input({ prompt: "> " });
+    typeInitialQuery(this.input, options.initialQuery);
     if (this.scope === "all") {
       this.startIndexUpdate();
     }
@@ -516,7 +513,7 @@ export class FinderOverlay implements Component, Focusable {
   render(width: number): string[] {
     const { theme } = this.options;
     const inner = Math.max(10, width - 4);
-    const totalHeight = Math.max(14, Math.floor(this.options.tui.terminal.rows * 0.85));
+    const totalHeight = Math.max(12, Math.floor(this.options.tui.terminal.rows * 0.8));
     // Rows used by borders, the prompt, separators, and the hint line.
     const fixedRows = 7;
     const flexible = Math.max(6, totalHeight - fixedRows);
@@ -706,6 +703,19 @@ export class FinderOverlay implements Component, Focusable {
 
   private initialPreviewTop(firstMatchRow: number): number {
     return Math.max(0, firstMatchRow - PREVIEW_CONTEXT_ROWS);
+  }
+}
+
+/**
+ * Types the query from the command line one character at a time, so the
+ * cursor ends up after it, as if the user had typed it. Input.setValue()
+ * would leave the cursor at the start. Control characters become spaces.
+ */
+function typeInitialQuery(input: Input, query: string): void {
+  // oxlint-disable-next-line no-control-regex -- replacing control characters is the point.
+  const printable = query.replace(/[\u0000-\u001f\u007f]/gu, " ");
+  for (const character of printable) {
+    input.handleInput(character);
   }
 }
 

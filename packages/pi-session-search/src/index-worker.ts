@@ -2,8 +2,8 @@
  * Worker thread for /find-all. Opens the index, indexes session files, and
  * answers searches, so SQLite and file reads never run on pi's main thread.
  *
- * Node loads this file directly with its built-in type stripping, so this file
- * and everything it imports use erasable TypeScript only and no pi packages.
+ * The loader in index-client.ts strips the types of this file and its
+ * imports, so they hold type annotations only and import no Pi packages.
  */
 
 import { parentPort, workerData } from "node:worker_threads";
