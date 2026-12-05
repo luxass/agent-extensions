@@ -173,12 +173,16 @@ export class ProactiveCompactionController {
   private cachedCompactionSettings: ProactiveCompactionSettings | undefined;
   private pending: { modelKey: string; contextTokens: number; threshold: number } | undefined;
   private closeWebSocketSessions: CloseCodexWebSocketSessions | undefined;
+  private readonly agentDir: string;
+  private readonly providerId: string;
 
   constructor(
-    private readonly agentDir: string,
-    private readonly providerId: string,
+    agentDir: string,
+    providerId: string,
     closeWebSocketSessions?: CloseCodexWebSocketSessions,
   ) {
+    this.agentDir = agentDir;
+    this.providerId = providerId;
     this.closeWebSocketSessions = closeWebSocketSessions;
   }
 
