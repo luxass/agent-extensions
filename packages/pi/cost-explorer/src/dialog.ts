@@ -32,17 +32,24 @@ import {
   plural,
   sparkline,
   table,
+  tableLayout,
   tokens,
   type Column,
 } from "./format.ts";
 
 type Tab = "Overview" | "Models" | "Turns" | "Tools" | "Requests";
 
+/** Lines that scroll. Long lists format each line when it is first shown. */
+interface Lines {
+  length: number;
+  /** The line at `index`, which must be below `length`. */
+  line: (index: number) => string;
+}
+
 /** What a tab or detail screen shows. */
-interface Screen {
+interface Screen extends Lines {
   /** A line that stays above the scrolling lines, such as a table header. */
   header?: string;
-  lines: string[];
   /** One id per line in a list. Lists have a selected row; other screens only scroll. */
   ids?: string[];
 }
@@ -95,6 +102,12 @@ export class CostDialog implements Component {
   private readonly done: () => void;
 
   private analysis: Analysis;
+  /**
+   * Screens built for the current analysis, theme, and `screensWidth`, keyed by tab, sort
+   * order, and open detail. Rendering and keys reuse them instead of rebuilding every row.
+   */
+  private readonly screens = new Map<string, Screen>();
+  private screensWidth = 0;
   private onlyCurrentBranch = false;
   private tab: Tab = "Overview";
   /** Id of the row whose detail screen is open. */
@@ -120,8 +133,13 @@ export class CostDialog implements Component {
   }
 
   refresh(): void {
-    this.analysis = this.load(this.onlyCurrentBranch);
+    this.reload();
     this.tui.requestRender();
+  }
+
+  private reload(): void {
+    this.analysis = this.load(this.onlyCurrentBranch);
+    this.screens.clear();
   }
 
   close(): void {
@@ -142,22 +160,39 @@ export class CostDialog implements Component {
     return position;
   }
 
+  /** The current screen, built once per analysis, theme, and width. */
   private screen(width: number): Screen {
+    if (width !== this.screensWidth) {
+      this.screens.clear();
+      this.screensWidth = width;
+    }
+    const sort = this.sortOrder() ?? "";
+    const key = `${this.tab}:${sort}:${this.detailId ?? ""}`;
+    const cached = this.screens.get(key);
+    if (cached) return cached;
+
     const config = TABS[this.tab];
     const context: ScreenContext = {
       analysis: this.analysis,
       theme: this.theme,
       width,
-      sort: this.sortOrder() ?? "",
+      sort,
       onlyCurrentBranch: this.onlyCurrentBranch,
     };
+    let screen: Screen;
     if (this.detailId) {
       const detail = config.detail?.(context, this.detailId);
-      if (detail) return detail;
-      // The row is gone, for example after switching to the current branch.
-      this.detailId = undefined;
+      if (!detail) {
+        // The row is gone, for example after switching to the current branch.
+        this.detailId = undefined;
+        return this.screen(width);
+      }
+      screen = detail;
+    } else {
+      screen = config.screen(context);
     }
-    return config.screen(context);
+    this.screens.set(key, screen);
+    return screen;
   }
 
   private showTab(tab: Tab): void {
@@ -173,9 +208,9 @@ export class CostDialog implements Component {
 
   private scroll(step: number): void {
     const position = this.position();
-    const { lines, ids } = this.screen(this.layout.width - 4);
-    if (ids) position.selected = clamp(position.selected + step, 0, lines.length - 1);
-    else position.top = clamp(position.top + step, 0, lines.length - this.layout.page);
+    const { length, ids } = this.screen(this.layout.width - 4);
+    if (ids) position.selected = clamp(position.selected + step, 0, length - 1);
+    else position.top = clamp(position.top + step, 0, length - this.layout.page);
   }
 
   // Rendering
@@ -191,26 +226,25 @@ export class CostDialog implements Component {
 
     const position = this.position();
     if (screen.ids) {
-      position.selected = clamp(position.selected, 0, screen.lines.length - 1);
+      position.selected = clamp(position.selected, 0, screen.length - 1);
       // Scroll just enough to keep the selected row visible.
       position.top = clamp(position.top, position.selected - page + 1, position.selected);
     }
-    position.top = clamp(position.top, 0, screen.lines.length - page);
+    position.top = clamp(position.top, 0, screen.length - page);
     this.layout = {
       width,
       page,
-      rows: screen.lines.length,
+      rows: screen.length,
       bodyTop: 3 + header.length,
       ids: screen.ids,
     };
 
-    const body = screen.lines
-      .slice(position.top, position.top + page)
-      .map((line, index) =>
-        screen.ids && position.top + index === position.selected
-          ? highlight(theme, line, inner)
-          : line,
-      );
+    // Only the visible rows are formatted.
+    const body: string[] = [];
+    for (let index = position.top; index < Math.min(screen.length, position.top + page); index++) {
+      const line = screen.line(index);
+      body.push(screen.ids && index === position.selected ? highlight(theme, line, inner) : line);
+    }
     if (screen.ids?.length === 0) body.push(theme.fg("muted", "Nothing recorded yet."));
     while (body.length < page) body.push("");
 
@@ -233,8 +267,8 @@ export class CostDialog implements Component {
       ),
     );
     const scrolled =
-      screen.lines.length > page
-        ? ` ${position.top + 1}–${Math.min(screen.lines.length, position.top + page)} / ${screen.lines.length} `
+      screen.length > page
+        ? ` ${position.top + 1}–${Math.min(screen.length, position.top + page)} / ${screen.length} `
         : "";
 
     return [
@@ -352,8 +386,8 @@ export class CostDialog implements Component {
     } else if (data === "b") {
       this.onlyCurrentBranch = !this.onlyCurrentBranch;
       this.positions.clear();
-      this.analysis = this.load(this.onlyCurrentBranch);
-    } else if (data === "r") this.analysis = this.load(this.onlyCurrentBranch);
+      this.reload();
+    } else if (data === "r") this.reload();
     else if (keys.matches(data, "tui.select.up")) this.scroll(-1);
     else if (keys.matches(data, "tui.select.down")) this.scroll(1);
     else if (keys.matches(data, "tui.select.pageUp")) this.scroll(-this.layout.page);
@@ -365,7 +399,10 @@ export class CostDialog implements Component {
     this.tui.requestRender();
   }
 
-  invalidate(): void {}
+  /** Pi calls this when the theme changes. Built screens hold styled text, so drop them. */
+  invalidate(): void {
+    this.screens.clear();
+  }
 }
 
 // Screens
@@ -373,11 +410,9 @@ export class CostDialog implements Component {
 function overviewScreen({ analysis, theme, width, onlyCurrentBranch }: ScreenContext): Screen {
   const { total } = analysis;
   if (total.count === 0) {
-    return {
-      lines: [
-        theme.fg("muted", "No usage recorded yet. Costs appear after the first model response."),
-      ],
-    };
+    return fixedLines([
+      theme.fg("muted", "No usage recorded yet. Costs appear after the first model response."),
+    ]);
   }
 
   const lines: string[] = [];
@@ -497,7 +532,7 @@ function overviewScreen({ analysis, theme, width, onlyCurrentBranch }: ScreenCon
     for (const note of notes) lines.push(...wrapTextWithAnsi(note, width));
   }
 
-  return { lines };
+  return fixedLines(lines);
 }
 
 function modelsScreen({ analysis, theme, width, sort }: ScreenContext): Screen {
@@ -521,7 +556,7 @@ function modelsScreen({ analysis, theme, width, sort }: ScreenContext): Screen {
     ),
     barColumn(theme, rows, (row) => row.totals.cost.total),
   ];
-  return { ...table(columns, rows, width), ids: rows.map((row) => row.key) };
+  return { ...lazyTable(columns, rows, width), ids: rows.map((row) => row.key) };
 }
 
 function turnsScreen({ analysis, theme, width, sort }: ScreenContext): Screen {
@@ -540,8 +575,10 @@ function turnsScreen({ analysis, theme, width, sort }: ScreenContext): Screen {
     costColumn(theme, (row) => row.totals.cost.total),
     barColumn(theme, rows, (row) => row.totals.cost.total),
   ];
-  const { header, lines } = table(columns, rows, width);
-  return { header, lines: dimOffBranch(theme, rows, lines), ids: rows.map((row) => row.id) };
+  return {
+    ...lazyTable(columns, rows, width, dimOffBranch(theme)),
+    ids: rows.map((row) => row.id),
+  };
 }
 
 function toolsScreen({ analysis, theme, width, sort }: ScreenContext): Screen {
@@ -573,7 +610,7 @@ function toolsScreen({ analysis, theme, width, sort }: ScreenContext): Screen {
     costColumn(theme, (row) => row.share, "≈ Calling"),
     barColumn(theme, rows, (row) => row.share + row.nested.cost.total),
   ];
-  return { ...table(columns, rows, width), ids: rows.map((row) => row.name) };
+  return { ...lazyTable(columns, rows, width), ids: rows.map((row) => row.name) };
 }
 
 function requestsScreen({ analysis, theme, width, sort }: ScreenContext): Screen {
@@ -585,37 +622,37 @@ function requestsScreen({ analysis, theme, width, sort }: ScreenContext): Screen
 }
 
 function turnDetail({ analysis, theme, width }: ScreenContext, id: string): Screen | undefined {
-  const turn = analysis.turns.find((item) => item.id === id);
+  const turn = analysis.turnsById.get(id);
   if (!turn) return undefined;
 
   const prompt = wrapTextWithAnsi(theme.fg("text", turn.prompt), width);
   const records = requestsTable(theme, turn.records, width);
+  const intro = [
+    theme.bold(`Prompt #${turn.index}`) + theme.fg("dim", ` · ${clock(turn.timestamp)}`),
+    ...prompt.slice(0, 8),
+    ...(prompt.length > 8 ? [theme.fg("dim", `… ${plural(prompt.length - 8, "more line")}`)] : []),
+    "",
+    ...breakdown(theme, turn.totals, width),
+    theme.fg(
+      "dim",
+      `${plural(turn.totals.count, "usage record")} · ${plural(turn.toolCalls, "tool call")} · cache hit ${percent(cacheHitRate(turn.totals))}`,
+    ),
+    "",
+    theme.bold("Usage records"),
+    theme.fg("dim", records.header),
+  ];
+  // A prompt can have thousands of requests, so its table stays lazy below the summary.
   return {
-    lines: [
-      theme.bold(`Prompt #${turn.index}`) + theme.fg("dim", ` · ${clock(turn.timestamp)}`),
-      ...prompt.slice(0, 8),
-      ...(prompt.length > 8
-        ? [theme.fg("dim", `… ${plural(prompt.length - 8, "more line")}`)]
-        : []),
-      "",
-      ...breakdown(theme, turn.totals, width),
-      theme.fg(
-        "dim",
-        `${plural(turn.totals.count, "usage record")} · ${plural(turn.toolCalls, "tool call")} · cache hit ${percent(cacheHitRate(turn.totals))}`,
-      ),
-      "",
-      theme.bold("Usage records"),
-      theme.fg("dim", records.header),
-      ...records.lines,
-    ],
+    length: intro.length + records.length,
+    line: (index) => (index < intro.length ? intro[index]! : records.line(index - intro.length)),
   };
 }
 
 function recordDetail({ analysis, theme, width }: ScreenContext, id: string): Screen | undefined {
-  const record = analysis.records.find((item) => item.entryId === id);
+  const record = analysis.recordsById.get(id);
   if (!record) return undefined;
 
-  const turn = analysis.turns.find((item) => item.id === record.turnId);
+  const turn = record.turnId === undefined ? undefined : analysis.turnsById.get(record.turnId);
   const totals = { ...record.usage, count: 1 };
 
   const fields: [string, string | undefined][] = [
@@ -642,7 +679,7 @@ function recordDetail({ analysis, theme, width }: ScreenContext, id: string): Sc
       theme.fg("dim", `Output includes ${tokens(record.usage.reasoning)} reasoning tokens.`),
     );
   }
-  return { lines };
+  return fixedLines(lines);
 }
 
 // Shared pieces
@@ -687,7 +724,11 @@ function breakdown(theme: Theme, totals: UsageTotals, width: number): string[] {
   return [theme.fg("dim", header), ...lines];
 }
 
-function requestsTable(theme: Theme, rows: readonly UsageRecord[], width: number) {
+function requestsTable(
+  theme: Theme,
+  rows: readonly UsageRecord[],
+  width: number,
+): Lines & { header: string } {
   const columns: Column<UsageRecord>[] = [
     { header: "Time", width: 5, cell: (row) => clock(row.timestamp) },
     {
@@ -711,8 +752,31 @@ function requestsTable(theme: Theme, rows: readonly UsageRecord[], width: number
     costColumn(theme, (row) => row.usage.cost.total),
     barColumn(theme, rows, (row) => row.usage.cost.total),
   ];
-  const { header, lines } = table(columns, rows, width);
-  return { header, lines: dimOffBranch(theme, rows, lines) };
+  return lazyTable(columns, rows, width, dimOffBranch(theme));
+}
+
+/** Lines that are already built, such as a summary screen. */
+function fixedLines(lines: readonly string[]): Lines {
+  return { length: lines.length, line: (index) => lines[index]! };
+}
+
+/**
+ * A table that formats each row the first time it is shown and keeps it. A long list costs
+ * only the rows on screen, and scrolling back reuses them. `style` adjusts a whole row.
+ */
+function lazyTable<Row>(
+  columns: readonly Column<Row>[],
+  rows: readonly Row[],
+  width: number,
+  style: (row: Row, line: string) => string = (_row, line) => line,
+): Lines & { header: string } {
+  const { header, line } = tableLayout(columns, width);
+  const formatted: string[] = [];
+  return {
+    header,
+    length: rows.length,
+    line: (index) => (formatted[index] ??= style(rows[index]!, line(rows[index]!))),
+  };
 }
 
 function numberColumn<Row>(
@@ -734,7 +798,9 @@ function barColumn<Row>(
   rows: readonly Row[],
   value: (row: Row) => number,
 ): Column<Row> {
-  const peak = Math.max(0, ...rows.map(value));
+  // A loop, not `Math.max(...values)`, which overflows the stack past about 125,000 rows.
+  let peak = 0;
+  for (const row of rows) peak = Math.max(peak, value(row));
   return {
     header: "",
     width: 10,
@@ -743,14 +809,10 @@ function barColumn<Row>(
   };
 }
 
-function dimOffBranch(
-  theme: Theme,
-  rows: readonly { onBranch: boolean }[],
-  lines: string[],
-): string[] {
-  return lines.map((line, index) =>
-    rows[index]?.onBranch === false ? theme.fg("dim", line) : line,
-  );
+/** Dims a row that is not on the current session branch. */
+function dimOffBranch(theme: Theme) {
+  return (row: { onBranch: boolean }, line: string): string =>
+    row.onBranch ? line : theme.fg("dim", line);
 }
 
 function recordLabel(record: UsageRecord): string {

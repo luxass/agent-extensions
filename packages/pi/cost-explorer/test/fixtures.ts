@@ -238,8 +238,8 @@ export function countingTheme(): { theme: Theme; calls: () => number; reset: () 
 export interface DialogSetup {
   /** Session to analyze. Defaults to `sampleSession()`. */
   session?: SampleSession;
-  /** Analysis to show instead of analyzing a session. */
-  analysis?: Analysis;
+  /** Analysis to show instead of analyzing a session. A function is called on every load. */
+  analysis?: Analysis | (() => Analysis);
   theme?: Theme;
   /** Terminal rows. */
   rows?: number;
@@ -252,6 +252,7 @@ export function openDialog(setup: DialogSetup = {}) {
   let closed = false;
   const load = (onlyCurrentBranch: boolean): Analysis => {
     loads += 1;
+    if (typeof setup.analysis === "function") return setup.analysis();
     if (setup.analysis) return setup.analysis;
     const branch = session.entries.filter((entry) => session.branchIds.has(entry.id));
     return analyze(onlyCurrentBranch ? branch : session.entries, session.branchIds);

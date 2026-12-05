@@ -89,7 +89,11 @@ export interface Analysis {
   total: UsageTotals;
   bySource: Map<UsageSource, UsageTotals>;
   records: UsageRecord[];
+  /** Records by `entryId`, for opening a request without a search. */
+  recordsById: ReadonlyMap<string, UsageRecord>;
   turns: Turn[];
+  /** Turns by `id`, for opening a prompt without a search. */
+  turnsById: ReadonlyMap<string, Turn>;
   models: ModelStat[];
   tools: ToolStat[];
   /** Requests that used tokens but report zero cost, usually because pricing is unknown. */
@@ -352,7 +356,9 @@ export function analyze(
     total,
     bySource,
     records: ordered,
+    recordsById: new Map(ordered.map((record) => [record.entryId, record])),
     turns: [...turns.values()],
+    turnsById: turns,
     models: [...models.values()].toSorted(
       (left, right) => right.totals.cost.total - left.totals.cost.total,
     ),

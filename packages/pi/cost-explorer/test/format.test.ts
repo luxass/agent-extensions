@@ -13,6 +13,7 @@ import {
   plural,
   sparkline,
   table,
+  tableLayout,
   tokens,
   type Column,
 } from "../src/format.ts";
@@ -130,5 +131,15 @@ describe("fit, plural, and table", () => {
 
   test("drops optional columns and cuts the flexible column when narrow", () => {
     assert.deepEqual(text(20), ["Model           Cost", "claude-opus…   $1.23"]);
+  });
+
+  test("formats one row at a time exactly like the whole table", () => {
+    const more: Row[] = [...rows, { model: "gpt-mini", cost: "$0.01", calls: "3" }];
+    for (const width of [20, 30, 60]) {
+      const whole = table(columns, more, width);
+      const layout = tableLayout(columns, width);
+      assert.equal(layout.header, whole.header);
+      assert.deepEqual(more.map(layout.line), whole.lines);
+    }
   });
 });
