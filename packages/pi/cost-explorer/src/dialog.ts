@@ -21,7 +21,7 @@ import {
   type Analysis,
   type UsageRecord,
   type UsageTotals,
-} from "./analysis";
+} from "./analysis.ts";
 import {
   bar,
   clock,
@@ -34,7 +34,7 @@ import {
   table,
   tokens,
   type Column,
-} from "./format";
+} from "./format.ts";
 
 type Tab = "Overview" | "Models" | "Turns" | "Tools" | "Requests";
 
