@@ -48,7 +48,8 @@
       "./src/package-manager-interceptor.ts",
       "./src/worker-configuration-guard.ts",
       "./src/custom-header.ts",
-      "./src/crow/index.ts"
+      "./src/crow/index.ts",
+      "./src/inline-skills.ts"
     ]
   }
 }
