@@ -163,6 +163,11 @@ export interface IndexSearchRequest {
   queryText: string;
   roleFilter: RoleFilter;
   limit: number;
+  /**
+   * Most hits kept per session file. Once a file has this many, its later
+   * candidates are skipped without reading their lines. Undefined for no cap.
+   */
+  perSessionLimit?: number;
   /** Checked before each candidate. Return true to abandon the search. */
   shouldStop?: () => boolean;
 }
@@ -175,6 +180,12 @@ export interface IndexSearchResult {
    * lines read, which short terms without trigrams reach most often.
    */
   truncated: boolean;
+  /**
+   * Session files that reached perSessionLimit and still had candidates left,
+   * which the search skipped. Their matches may go past the hits returned.
+   * Independent of `truncated`, which only means the search stopped early.
+   */
+  sessionsWithMore: string[];
   /** True when shouldStop ended the search early. */
   stopped: boolean;
 }
@@ -209,6 +220,11 @@ interface Candidate {
  * Finds candidates with the trigram index, newest first, then verifies each
  * against the real session text with the same rules as /find. Call it inside
  * a read transaction so the whole search sees one snapshot.
+ *
+ * With perSessionLimit, a long session cannot fill the whole limit: once a
+ * file has that many hits, its later candidates are skipped before their
+ * lines are read. Skipped candidates still count toward the bound of
+ * candidates, but not toward the bound of lines read.
  */
 export function searchIndex(
   database: SearchDatabase,
@@ -217,7 +233,7 @@ export function searchIndex(
   const query = parseQuery(request.queryText);
   const kinds = ALL_KINDS.filter((kind) => kindAllowed(kind, query, request.roleFilter));
   if (kinds.length === 0) {
-    return { hits: [], truncated: false, stopped: false };
+    return { hits: [], truncated: false, sessionsWithMore: [], stopped: false };
   }
   const patterns = termPatterns(query);
   const files = loadFiles(database);
@@ -228,7 +244,7 @@ export function searchIndex(
       .filter(([, file]) => cwdMatches(file.cwd, wanted))
       .map(([fileId]) => fileId);
     if (fileIds.length === 0) {
-      return { hits: [], truncated: false, stopped: false };
+      return { hits: [], truncated: false, sessionsWithMore: [], stopped: false };
     }
   }
 
@@ -243,6 +259,9 @@ export function searchIndex(
   // opened or no longer holds the indexed bytes; its candidates are skipped.
   const openFiles = new Map<number, number | undefined>();
   const hits: SearchHit[] = [];
+  const perSessionLimit = request.perSessionLimit ?? Number.POSITIVE_INFINITY;
+  const hitsPerFile = new Map<number, number>();
+  const filesWithMore = new Set<number>();
   let examined = 0;
   let verifiedLines = 0;
   let truncated = false;
@@ -272,6 +291,11 @@ export function searchIndex(
       if (file === undefined) {
         continue;
       }
+      // A file at its cap is not read again; its later candidates only mark that it had more.
+      if ((hitsPerFile.get(candidate.fileId) ?? 0) >= perSessionLimit) {
+        filesWithMore.add(candidate.fileId);
+        continue;
+      }
       if (!openFiles.has(candidate.fileId)) {
         openFiles.set(candidate.fileId, openIntactFile(file));
       }
@@ -287,6 +311,7 @@ export function searchIndex(
         continue;
       }
       hits.push(toHit(database, candidate.fileId, file, item, patterns));
+      hitsPerFile.set(candidate.fileId, (hitsPerFile.get(candidate.fileId) ?? 0) + 1);
     }
   } finally {
     candidates.return?.();
@@ -296,7 +321,11 @@ export function searchIndex(
       }
     }
   }
-  return { hits, truncated, stopped };
+  const sessionsWithMore = [...filesWithMore].flatMap((fileId) => {
+    const file = files.get(fileId);
+    return file === undefined ? [] : [file.path];
+  });
+  return { hits, truncated, sessionsWithMore, stopped };
 }
 
 /** Opens a session file if it still holds the bytes the snapshot indexed. */

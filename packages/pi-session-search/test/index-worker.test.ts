@@ -103,6 +103,22 @@ describe("index worker", () => {
     }
   });
 
+  it("carries the per-session cap to the worker and the capped sessions back", async () => {
+    const searcher = new IndexSearcher(location);
+    try {
+      const capped = await searcher.search("worker", "all", 10, 1);
+      assert.equal(capped?.hits.length, 1);
+      assert.deepEqual(capped?.sessionsWithMore, [sessionFile]);
+      assert.equal(capped?.truncated, false);
+
+      const uncapped = await searcher.search("worker", "all", 10);
+      assert.ok((uncapped?.hits.length ?? 0) > 1);
+      assert.deepEqual(uncapped?.sessionsWithMore, []);
+    } finally {
+      searcher.close();
+    }
+  });
+
   it("resolves a superseded search to undefined", async () => {
     const searcher = new IndexSearcher(location);
     try {

@@ -337,3 +337,55 @@ export function previewLines(
   }
   return { lines, firstMatchRow: Math.max(0, Math.min(firstMatchRow, lines.length - 1)) };
 }
+
+/** What a session header in the /find-all list shows. */
+export interface SessionGroupHeader {
+  /** Session name, or working directory; see sessionLabel(). */
+  label: string;
+  /** Hits listed in the group. */
+  hitCount: number;
+  /** True when the session had more matches than the per-session cap. */
+  capped: boolean;
+  /** Timestamp of the group's newest hit, 0 when unknown. */
+  newestTimestamp: number;
+  /** True for the session open in pi. */
+  isCurrentSession: boolean;
+}
+
+/** Hit count of a session header: "1 match", "7 matches", or "20+ matches" when capped. */
+export function groupCountText(hitCount: number, capped: boolean): string {
+  if (capped) {
+    return `${hitCount}+ matches`;
+  }
+  return `${hitCount} ${hitCount === 1 ? "match" : "matches"}`;
+}
+
+/**
+ * One header row for a session group, at most `width` columns, such as
+ * "~/work/app · this session · 20+ matches · 3h". The label is cut from the
+ * left so the end of a path stays visible; the details are kept whole when
+ * they fit.
+ */
+export function sessionGroupHeaderText(
+  header: SessionGroupHeader,
+  width: number,
+  now: number,
+): string {
+  if (width <= 0) {
+    return "";
+  }
+  const details: string[] = [];
+  if (header.isCurrentSession) {
+    details.push("this session");
+  }
+  details.push(groupCountText(header.hitCount, header.capped));
+  const age = relativeAge(header.newestTimestamp, now);
+  if (age !== "") {
+    details.push(age);
+  }
+  const separator = " · ";
+  const suffix = `${separator}${details.join(separator)}`;
+  const label = cleanForDisplay(header.label).replace(/\s+/gu, " ");
+  const labelWidth = Math.max(8, width - visibleWidth(suffix));
+  return truncateToWidth(`${truncateStart(label, labelWidth)}${suffix}`, width, "…");
+}

@@ -20,9 +20,9 @@ import {
   kindLabel,
   previewLines,
   relativeAge,
+  sessionGroupHeaderText,
   sessionLabel,
   snippetLine,
-  truncateStart,
 } from "./display-text.ts";
 import { hitKey, type SearchHit } from "./hits.ts";
 import type { IndexSearcher, IndexUpdater } from "./index-client.ts";
@@ -47,6 +47,8 @@ export interface FinderOptions {
 
 /** Results requested from the index per search. */
 const INDEX_RESULT_LIMIT = 200;
+/** Most index results per session, so one long session cannot fill the list. */
+const INDEX_PER_SESSION_LIMIT = 20;
 /** Most current-session results listed; the status line shows the full count. */
 const CURRENT_RESULT_LIMIT = 500;
 /** Wait after a keystroke before searching, so fast typing sends one search. */
@@ -71,6 +73,72 @@ interface SearchRequest {
   scope: FinderScope;
 }
 
+/** The hits of one session in the grouped all-sessions list. */
+export interface SessionGroup {
+  /** Session file, or session id for an unsaved session. */
+  key: string;
+  /** A hit of the group, for its session name, cwd, and file. */
+  firstHit: SearchHit;
+  hitCount: number;
+  /** True when the index skipped further matches of this session. */
+  capped: boolean;
+  newestTimestamp: number;
+}
+
+export interface GroupedHits {
+  /** The hits reordered group by group; hit order is kept inside a group. */
+  hits: SearchHit[];
+  /** Groups in list order: the group with the newest hit first. */
+  groups: SessionGroup[];
+}
+
+/** One row of the result list: a session header, or a hit by its index in the hit list. */
+type ListRow = { kind: "header"; group: SessionGroup } | { kind: "hit"; hitIndex: number };
+
+function groupKey(hit: SearchHit): string {
+  return hit.sessionFile ?? hit.sessionId;
+}
+
+/**
+ * Groups hits by session. Groups are ordered by their newest hit, ties kept in
+ * order of first appearance. `sessionsWithMore` holds the session files the
+ * index capped.
+ */
+export function groupHitsBySession(
+  hits: readonly SearchHit[],
+  sessionsWithMore: readonly string[],
+): GroupedHits {
+  const capped = new Set(sessionsWithMore);
+  const members = new Map<string, SearchHit[]>();
+  for (const hit of hits) {
+    const key = groupKey(hit);
+    const list = members.get(key);
+    if (list === undefined) {
+      members.set(key, [hit]);
+    } else {
+      list.push(hit);
+    }
+  }
+  const groups: Array<SessionGroup & { members: SearchHit[] }> = [];
+  for (const [key, list] of members) {
+    const first = list[0] as SearchHit;
+    groups.push({
+      key,
+      firstHit: first,
+      hitCount: list.length,
+      capped: first.sessionFile !== undefined && capped.has(first.sessionFile),
+      newestTimestamp: Math.max(...list.map((hit) => hit.timestamp)),
+      members: list,
+    });
+  }
+  // Array.prototype.sort is stable, so equal ages keep their first-appearance order.
+  groups.sort((left, right) => right.newestTimestamp - left.newestTimestamp);
+  return {
+    hits: groups.flatMap((group) => group.members),
+    groups: groups.map(({ members: _members, ...group }) => group),
+  };
+}
+
 function sameRequest(left: SearchRequest | undefined, right: SearchRequest): boolean {
   return (
     left !== undefined &&
@@ -86,6 +154,12 @@ export class FinderOverlay implements Component, Focusable {
   private scope: FinderScope;
   private roleFilter: RoleFilter = "all";
   private hits: SearchHit[] = [];
+  /** What the list shows: hits, and session headers when the results are grouped. */
+  private rows: ListRow[] = [];
+  /** Row of each hit in `rows`, by hit index. */
+  private rowOfHit: number[] = [];
+  /** Session groups of the listed all-sessions results; empty for a flat list. */
+  private groups: SessionGroup[] = [];
   /** The search that produced `hits`. Undefined until the first results arrive. */
   private resultsRequest: SearchRequest | undefined;
   /** The all-sessions search waiting for its reply. */
@@ -103,7 +177,9 @@ export class FinderOverlay implements Component, Focusable {
   private fuzzy = false;
   private searching = false;
   private errorMessage: string | undefined;
+  /** Index in `hits` of the selected hit. Headers are never selected. */
   private selected = 0;
+  /** First visible row, as an index in `rows`. */
   private listTop = 0;
   private previewTop: number | undefined;
   private previewCache:
@@ -225,25 +301,34 @@ export class FinderOverlay implements Component, Focusable {
     this.requestRender();
     // Only the newest search may change the list, whether it succeeds or fails.
     const isLatest = (): boolean => !this.closed && generation === this.searchGeneration;
-    index.searcher.search(request.queryText, request.roleFilter, INDEX_RESULT_LIMIT).then(
-      (reply) => {
-        // undefined means a newer search replaced this one inside the searcher.
-        if (reply === undefined || !isLatest()) {
-          return;
-        }
-        this.searching = false;
-        const hits = reply.hits.map((hit) => this.withLiveBranch(hit));
-        this.showResults(request, hits, hits.length, reply.truncated, false);
-      },
-      (error: unknown) => {
-        if (!isLatest()) {
-          return;
-        }
-        this.searching = false;
-        this.errorMessage = `Index search failed: ${error instanceof Error ? error.message : String(error)}`;
-        this.showResults(request, [], 0, false, false);
-      },
-    );
+    index.searcher
+      .search(request.queryText, request.roleFilter, INDEX_RESULT_LIMIT, INDEX_PER_SESSION_LIMIT)
+      .then(
+        (reply) => {
+          // undefined means a newer search replaced this one inside the searcher.
+          if (reply === undefined || !isLatest()) {
+            return;
+          }
+          this.searching = false;
+          const hits = reply.hits.map((hit) => this.withLiveBranch(hit));
+          this.showResults(
+            request,
+            hits,
+            hits.length,
+            reply.truncated,
+            false,
+            reply.sessionsWithMore,
+          );
+        },
+        (error: unknown) => {
+          if (!isLatest()) {
+            return;
+          }
+          this.searching = false;
+          this.errorMessage = `Index search failed: ${error instanceof Error ? error.message : String(error)}`;
+          this.showResults(request, [], 0, false, false);
+        },
+      );
   }
 
   /**
@@ -263,22 +348,53 @@ export class FinderOverlay implements Component, Focusable {
     total: number,
     truncated: boolean,
     fuzzy: boolean,
+    sessionsWithMore: readonly string[] = [],
   ): void {
     const previous = this.hits[this.selected];
     this.resultsRequest = request;
     this.enterNote = undefined;
-    this.hits = hits;
+    this.setHits(hits, request.scope === "all", sessionsWithMore);
     this.total = total;
     this.truncated = truncated;
     this.fuzzy = fuzzy;
     let nextSelected = 0;
     if (previous !== undefined) {
       const key = hitKey(previous);
-      const kept = hits.findIndex((hit) => hitKey(hit) === key);
+      const kept = this.hits.findIndex((hit) => hitKey(hit) === key);
       nextSelected = kept >= 0 ? kept : 0;
     }
     this.select(nextSelected);
     this.requestRender();
+  }
+
+  /**
+   * Lists `hits`: grouped by session with a header row per group for the
+   * all-sessions scope, flat otherwise.
+   */
+  private setHits(hits: SearchHit[], grouped: boolean, sessionsWithMore: readonly string[]): void {
+    this.rows = [];
+    this.rowOfHit = [];
+    if (!grouped) {
+      this.hits = hits;
+      this.groups = [];
+      for (let hitIndex = 0; hitIndex < hits.length; hitIndex += 1) {
+        this.rowOfHit.push(this.rows.length);
+        this.rows.push({ kind: "hit", hitIndex });
+      }
+      return;
+    }
+    const grouping = groupHitsBySession(hits, sessionsWithMore);
+    this.hits = grouping.hits;
+    this.groups = grouping.groups;
+    let hitIndex = 0;
+    for (const group of grouping.groups) {
+      this.rows.push({ kind: "header", group });
+      for (let member = 0; member < group.hitCount; member += 1) {
+        this.rowOfHit.push(this.rows.length);
+        this.rows.push({ kind: "hit", hitIndex });
+        hitIndex += 1;
+      }
+    }
   }
 
   /**
@@ -371,9 +487,9 @@ export class FinderOverlay implements Component, Focusable {
     ) {
       this.select(this.selected + 1);
     } else if (matchesKey(data, "pageUp") || keybindings.matches(data, "tui.select.pageUp")) {
-      this.select(this.selected - this.listHeight);
+      this.selectPage(-1);
     } else if (matchesKey(data, "pageDown") || keybindings.matches(data, "tui.select.pageDown")) {
-      this.select(this.selected + this.listHeight);
+      this.selectPage(1);
     } else if (matchesKey(data, "ctrl+u")) {
       this.scrollPreview(-Math.max(1, Math.floor(this.previewHeight / 2)));
     } else if (matchesKey(data, "ctrl+d")) {
@@ -415,6 +531,11 @@ export class FinderOverlay implements Component, Focusable {
     }
   }
 
+  /**
+   * Selects the hit with index `index` in `hits`, clamped to the list, and
+   * scrolls so its row stays visible. The group's header is kept in view too
+   * while it fits on screen with the selected row.
+   */
   private select(index: number): void {
     const last = this.hits.length - 1;
     const next = last < 0 ? 0 : Math.max(0, Math.min(last, index));
@@ -422,15 +543,53 @@ export class FinderOverlay implements Component, Focusable {
       this.previewTop = undefined;
     }
     this.selected = next;
-    if (this.selected < this.listTop) {
-      this.listTop = this.selected;
-    } else if (this.selected >= this.listTop + this.listHeight) {
-      this.listTop = this.selected - this.listHeight + 1;
+    const row = this.rowOfHit[next] ?? 0;
+    if (row < this.listTop) {
+      this.listTop = row;
+    } else if (row >= this.listTop + this.listHeight) {
+      this.listTop = row - this.listHeight + 1;
+    }
+    const headerRow = this.headerRowAbove(row);
+    if (headerRow !== undefined && headerRow < this.listTop && row - headerRow < this.listHeight) {
+      this.listTop = headerRow;
     }
     this.listTop = Math.max(
       0,
-      Math.min(this.listTop, Math.max(0, this.hits.length - this.listHeight)),
+      Math.min(this.listTop, Math.max(0, this.rows.length - this.listHeight)),
     );
+  }
+
+  /** Row of the header of the group that holds `row`. Undefined in a flat list. */
+  private headerRowAbove(row: number): number | undefined {
+    for (let index = row; index >= 0; index -= 1) {
+      if (this.rows[index]?.kind === "header") {
+        return index;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Moves the selection one page of rows up or down. Landing on a header
+   * selects the first hit below it, so headers are never selected.
+   */
+  private selectPage(direction: 1 | -1): void {
+    if (this.rows.length === 0) {
+      return;
+    }
+    const currentRow = this.rowOfHit[this.selected] ?? 0;
+    let target = Math.max(
+      0,
+      Math.min(this.rows.length - 1, currentRow + direction * this.listHeight),
+    );
+    let row = this.rows[target];
+    while (row !== undefined && row.kind === "header") {
+      target += 1;
+      row = this.rows[target];
+    }
+    if (row !== undefined) {
+      this.select(row.hitIndex);
+    }
   }
 
   private scrollPreview(rows: number): void {
@@ -456,7 +615,7 @@ export class FinderOverlay implements Component, Focusable {
       return;
     }
     this.scope = this.scope === "current" ? "all" : "current";
-    this.hits = [];
+    this.setHits([], false, []);
     this.total = 0;
     this.truncated = false;
     this.resultsRequest = undefined;
@@ -565,7 +724,14 @@ export class FinderOverlay implements Component, Focusable {
     } else if (this.searching && this.hits.length === 0) {
       parts.push("searching…");
     } else {
-      parts.push(matchCountText(this.hits.length, this.total, this.truncated));
+      parts.push(
+        matchCountText(
+          this.hits.length,
+          this.total,
+          this.truncated,
+          this.groups.length > 0 ? this.groups.length : undefined,
+        ),
+      );
       if (this.fuzzy) {
         parts.push(theme.fg("warning", "fuzzy"));
       }
@@ -606,7 +772,12 @@ export class FinderOverlay implements Component, Focusable {
     const roleWidth = 13;
 
     for (let offset = 0; offset < this.listHeight; offset += 1) {
-      const index = this.listTop + offset;
+      const listRow = this.rows[this.listTop + offset];
+      if (listRow?.kind === "header") {
+        rows.push(this.renderGroupHeader(listRow.group, width, now));
+        continue;
+      }
+      const index = listRow?.hitIndex ?? -1;
       const hit = this.hits[index];
       if (hit === undefined) {
         rows.push(
@@ -624,13 +795,7 @@ export class FinderOverlay implements Component, Focusable {
       if (!hit.onActiveBranch) {
         metaParts.push("branch");
       }
-      if (this.scope === "all") {
-        const label =
-          hit.sessionFile !== undefined && hit.sessionFile === this.options.currentSessionFile
-            ? "this session"
-            : sessionLabel(hit, this.options.homeDirectory);
-        metaParts.push(truncateStart(label, Math.max(8, Math.floor(width * 0.25))));
-      }
+      // The session label is in the group header, so the snippet gets its width.
       metaParts.push(relativeAge(hit.timestamp, now).padStart(3));
       const meta = metaParts.join("  ");
 
@@ -646,6 +811,26 @@ export class FinderOverlay implements Component, Focusable {
       rows.push(line);
     }
     return rows;
+  }
+
+  /** A session header row; never selected. */
+  private renderGroupHeader(group: SessionGroup, width: number, now: number): string {
+    const { theme } = this.options;
+    const hit = group.firstHit;
+    const isCurrentSession =
+      hit.sessionFile !== undefined && hit.sessionFile === this.options.currentSessionFile;
+    const text = sessionGroupHeaderText(
+      {
+        label: sessionLabel(hit, this.options.homeDirectory),
+        hitCount: group.hitCount,
+        capped: group.capped,
+        newestTimestamp: group.newestTimestamp,
+        isCurrentSession,
+      },
+      width,
+      now,
+    );
+    return theme.bold(theme.fg(isCurrentSession ? "accent" : "muted", text));
   }
 
   /** The query of the listed results; highlights follow it, not text typed since. */
@@ -722,16 +907,24 @@ function typeInitialQuery(input: Input, query: string): void {
 /**
  * Status text for the result count: "3 matches", "200+ matches" when the
  * index stopped early, or "showing 500 of 812 matches" when the list is capped.
+ * With `sessions`, the grouped list adds where they are: "86 matches in 7 sessions".
  */
-export function matchCountText(listed: number, total: number, truncated: boolean): string {
+export function matchCountText(
+  listed: number,
+  total: number,
+  truncated: boolean,
+  sessions?: number,
+): string {
+  const where =
+    sessions === undefined ? "" : ` in ${sessions} ${sessions === 1 ? "session" : "sessions"}`;
   if (truncated) {
-    return `${listed}+ matches`;
+    return `${listed}+ matches${where}`;
   }
   const noun = total === 1 ? "match" : "matches";
   if (listed < total) {
-    return `showing ${listed} of ${total} ${noun}`;
+    return `showing ${listed} of ${total} ${noun}${where}`;
   }
-  return `${total} ${noun}`;
+  return `${total} ${noun}${where}`;
 }
 
 /**

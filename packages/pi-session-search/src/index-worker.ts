@@ -56,6 +56,7 @@ function handle(request: WorkerRequest): void {
           queryText: request.queryText,
           roleFilter: request.roleFilter,
           limit: request.limit,
+          perSessionLimit: request.perSessionLimit,
           shouldStop: () => Atomics.load(signals, SEARCH_SLOT) !== request.requestId,
         });
         if (!result.stopped) {
@@ -64,6 +65,7 @@ function handle(request: WorkerRequest): void {
             requestId: request.requestId,
             hits: result.hits,
             truncated: result.truncated,
+            sessionsWithMore: result.sessionsWithMore,
           });
         }
       } catch (error) {

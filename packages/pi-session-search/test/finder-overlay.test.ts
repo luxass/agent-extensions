@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
-import { FinderOverlay, matchCountText } from "../src/finder-overlay.ts";
+import { FinderOverlay, groupHitsBySession, matchCountText } from "../src/finder-overlay.ts";
 import type { SearchHit } from "../src/hits.ts";
 import type { IndexSearchReply } from "../src/index-client.ts";
 import type { RoleFilter } from "../src/query.ts";
@@ -19,7 +19,10 @@ const plainTheme = {
 };
 
 const KEYS = {
+  up: "\u001b[A",
   down: "\u001b[B",
+  pageUp: "\u001b[5~",
+  pageDown: "\u001b[6~",
   tab: "\t",
   enter: "\r",
   escape: "\u001b",
@@ -31,7 +34,9 @@ const KEYS = {
 /** Stands in for the index: its update ends at once with `summary`, and its searches find nothing. */
 function finishedIndex(summary: SyncSummary): unknown {
   return {
-    searcher: { search: () => Promise.resolve({ hits: [], truncated: false }) },
+    searcher: {
+      search: () => Promise.resolve({ hits: [], truncated: false, sessionsWithMore: [] }),
+    },
     updater: {
       isRunning: false,
       progress: undefined,
@@ -281,7 +286,11 @@ describe("FinderOverlay never opens outdated results", () => {
       scope: "all",
       index: control.index,
     });
-    control.searches[0]?.resolve({ hits: [indexHit("e-old", "old text")], truncated: false });
+    control.searches[0]?.resolve({
+      hits: [indexHit("e-old", "old text")],
+      truncated: false,
+      sessionsWithMore: [],
+    });
     await settle();
 
     typeText(overlay, "er");
@@ -294,9 +303,11 @@ describe("FinderOverlay never opens outdated results", () => {
     );
     assert.match(overlay.render(120).join("\n"), /press Enter again/u);
 
-    control.searches
-      .at(-1)
-      ?.resolve({ hits: [indexHit("e-older", "older text")], truncated: false });
+    control.searches.at(-1)?.resolve({
+      hits: [indexHit("e-older", "older text")],
+      truncated: false,
+      sessionsWithMore: [],
+    });
     await settle();
     overlay.handleInput(KEYS.enter);
     const hit = result();
@@ -312,7 +323,11 @@ describe("FinderOverlay never opens outdated results", () => {
       scope: "all",
       index: control.index,
     });
-    control.searches[0]?.resolve({ hits: [indexHit("e-all", "x")], truncated: false });
+    control.searches[0]?.resolve({
+      hits: [indexHit("e-all", "x")],
+      truncated: false,
+      sessionsWithMore: [],
+    });
     await settle();
     overlay.handleInput(KEYS.tab);
     overlay.handleInput(KEYS.enter);
@@ -331,9 +346,17 @@ describe("FinderOverlay never opens outdated results", () => {
     overlay.handleInput(KEYS.tab);
     assert.equal(control.searches.length, 2);
     // The newer search answers first, then the older one replies and fails late.
-    control.searches[1]?.resolve({ hits: [indexHit("e-new", "first new")], truncated: false });
+    control.searches[1]?.resolve({
+      hits: [indexHit("e-new", "first new")],
+      truncated: false,
+      sessionsWithMore: [],
+    });
     await settle();
-    control.searches[0]?.resolve({ hits: [indexHit("e-stale", "first stale")], truncated: false });
+    control.searches[0]?.resolve({
+      hits: [indexHit("e-stale", "first stale")],
+      truncated: false,
+      sessionsWithMore: [],
+    });
     await settle();
     let text = overlay.render(120).join("\n");
     assert.match(text, /first new/u);
@@ -343,6 +366,7 @@ describe("FinderOverlay never opens outdated results", () => {
     control.searches[2]?.resolve({
       hits: [indexHit("e-newest", "first newest")],
       truncated: false,
+      sessionsWithMore: [],
     });
     await settle();
     control.searches[1]?.reject(new Error("late failure"));
@@ -444,5 +468,221 @@ describe("FinderOverlay makes filters and caps visible", () => {
     assert.equal(matchCountText(3, 3, false), "3 matches");
     assert.equal(matchCountText(200, 200, true), "200+ matches");
     assert.equal(matchCountText(500, 812, false), "showing 500 of 812 matches");
+    assert.equal(matchCountText(86, 86, false, 7), "86 matches in 7 sessions");
+    assert.equal(matchCountText(1, 1, false, 1), "1 match in 1 session");
+    assert.equal(matchCountText(200, 200, true, 12), "200+ matches in 12 sessions");
+  });
+});
+
+/** A hit of session `session`, `minutesAgo` before now. */
+function sessionHit(session: string, entryId: string, minutesAgo: number): SearchHit {
+  return {
+    ...indexHit(entryId, `text of ${entryId}`),
+    sessionFile: `/tmp/${session}.jsonl`,
+    sessionId: session,
+    cwd: `/home/me/work/${session}`,
+    timestamp: Date.now() - minutesAgo * 60_000,
+  };
+}
+
+/** The visible list row with the selection marker. */
+function selectedLine(overlay: FinderOverlay): string {
+  const line = overlay.render(100).find((each) => each.includes("▸"));
+  assert.ok(line !== undefined, "a row is selected");
+  return line;
+}
+
+/** Opens all sessions and lists `hits` as the reply to the first search. */
+async function groupedOverlay(
+  hits: SearchHit[],
+  sessionsWithMore: string[] = [],
+): Promise<{
+  overlay: FinderOverlay;
+  result: () => SearchHit | undefined | "open";
+  control: ReturnType<typeof controlledIndex>;
+}> {
+  const control = controlledIndex();
+  const opened = makeOverlayWith({ initialQuery: "text", scope: "all", index: control.index });
+  control.searches[0]?.resolve({ hits, truncated: false, sessionsWithMore });
+  await settle();
+  // The first render sizes the list, as it does in pi before any key arrives.
+  opened.overlay.render(100);
+  return { ...opened, control };
+}
+
+/** Five sessions of four hits each, newest session first: 25 rows with headers. */
+function fiveSessions(): SearchHit[] {
+  const hits: SearchHit[] = [];
+  for (const [position, session] of ["a", "b", "c", "d", "e"].entries()) {
+    for (let number = 0; number < 4; number += 1) {
+      hits.push(sessionHit(session, `${session}${number}`, position * 10 + number));
+    }
+  }
+  return hits;
+}
+
+describe("groupHitsBySession", () => {
+  it("orders groups by their newest hit and keeps hit order inside a group", () => {
+    const hits = [
+      sessionHit("a", "a0", 5),
+      sessionHit("b", "b0", 1),
+      sessionHit("a", "a1", 9),
+      sessionHit("b", "b1", 2),
+    ];
+    const grouped = groupHitsBySession(hits, ["/tmp/a.jsonl"]);
+    assert.deepEqual(
+      grouped.hits.map((hit) => hit.entryId),
+      ["b0", "b1", "a0", "a1"],
+    );
+    assert.deepEqual(
+      grouped.groups.map((group) => [group.key, group.hitCount, group.capped]),
+      [
+        ["/tmp/b.jsonl", 2, false],
+        ["/tmp/a.jsonl", 2, true],
+      ],
+    );
+  });
+});
+
+describe("FinderOverlay groups all-sessions results by session", () => {
+  it("shows one header per session within the width, without repeating the label on hits", async () => {
+    const hits = [
+      sessionHit("a", "a0", 3),
+      sessionHit("a", "a1", 4),
+      { ...sessionHit("s", "s0", 60), sessionFile: "/tmp/s.jsonl" },
+    ];
+    const { overlay } = await groupedOverlay(hits, ["/tmp/a.jsonl"]);
+    for (const width of [40, 60, 100, 160]) {
+      for (const line of overlay.render(width)) {
+        assert.ok(visibleWidth(line) <= width, `line wider than ${width}: ${JSON.stringify(line)}`);
+      }
+    }
+    const lines = overlay.render(100);
+    const text = lines.join("\n");
+    assert.match(text, /3 matches in 2 sessions/u);
+    assert.match(text, /~\/work\/a · 2\+ matches · 3m/u);
+    assert.match(text, /~\/work\/s · this session · 1 match · 1h/u);
+    const hitLines = lines.filter((line) => /user\s+text of/u.test(line));
+    assert.equal(hitLines.length, 3);
+    for (const line of hitLines) {
+      assert.doesNotMatch(line, /~\/work/u, "hit rows leave the session to the header");
+    }
+    overlay.dispose();
+  });
+
+  it("never selects a header with Up and Down", async () => {
+    const { overlay, result } = await groupedOverlay([
+      sessionHit("a", "a0", 1),
+      sessionHit("b", "b0", 2),
+      sessionHit("b", "b1", 3),
+      sessionHit("c", "c0", 4),
+    ]);
+    const visited: string[] = [];
+    for (let step = 0; step < 6; step += 1) {
+      const line = selectedLine(overlay);
+      assert.doesNotMatch(line, /match/u, "the selected row is not a header");
+      visited.push(/text of (\w+)/u.exec(line)?.[1] ?? "?");
+      overlay.handleInput(KEYS.down);
+    }
+    assert.deepEqual(visited, ["a0", "b0", "b1", "c0", "c0", "c0"]);
+    overlay.handleInput(KEYS.up);
+    overlay.handleInput(KEYS.up);
+    overlay.handleInput(KEYS.up);
+    overlay.handleInput(KEYS.up);
+    assert.match(selectedLine(overlay), /text of a0/u, "Up stops at the first hit, not its header");
+    overlay.handleInput(KEYS.enter);
+    const hit = result();
+    assert.ok(hit !== "open" && hit !== undefined);
+    assert.equal(hit.entryId, "a0");
+  });
+
+  it("pages by rows across groups, skipping headers and keeping the header in view", async () => {
+    const { overlay } = await groupedOverlay(fiveSessions());
+    // A 30-row terminal gives a list of 7 rows. Rows: 0 header a, 1-4 a0-a3, 5 header b, 6-9 b0-b3, ...
+    overlay.handleInput(KEYS.pageDown);
+    assert.match(selectedLine(overlay), /text of b2/u);
+    // Row 8 + 7 = 15 is the header of d, so the page lands on d's first hit.
+    overlay.handleInput(KEYS.pageDown);
+    assert.match(selectedLine(overlay), /text of d0/u);
+    assert.match(overlay.render(100).join("\n"), /~\/work\/d · 4 matches/u);
+    overlay.handleInput(KEYS.pageDown);
+    overlay.handleInput(KEYS.pageDown);
+    assert.match(selectedLine(overlay), /text of e3/u, "paging stops at the last hit");
+    overlay.handleInput(KEYS.pageUp);
+    assert.match(selectedLine(overlay), /text of d1/u);
+    // Row 17 - 7 = 10 is the header of c, so the page lands on c's first hit.
+    overlay.handleInput(KEYS.pageUp);
+    assert.match(selectedLine(overlay), /text of c0/u);
+    overlay.handleInput(KEYS.pageUp);
+    assert.match(selectedLine(overlay), /text of a3/u);
+    overlay.handleInput(KEYS.pageUp);
+    assert.match(selectedLine(overlay), /text of a0/u, "paging up stops at the first hit");
+    assert.match(overlay.render(100).join("\n"), /~\/work\/a · 4 matches/u);
+    overlay.dispose();
+  });
+
+  it("scrolls the header of the selected group back into view when moving up", async () => {
+    const { overlay } = await groupedOverlay(fiveSessions());
+    for (let step = 0; step < 16; step += 1) {
+      overlay.handleInput(KEYS.down);
+    }
+    assert.match(selectedLine(overlay), /text of e0/u);
+    assert.doesNotMatch(overlay.render(100).join("\n"), /~\/work\/c · /u);
+    // Up from d0 reaches c3, four rows below the header of c, so the header fits and shows.
+    for (let step = 0; step < 5; step += 1) {
+      overlay.handleInput(KEYS.up);
+    }
+    assert.match(selectedLine(overlay), /text of c3/u);
+    assert.match(overlay.render(100).join("\n"), /~\/work\/c · 4 matches/u);
+    overlay.dispose();
+  });
+
+  it("keeps the selected hit when a refresh reorders the groups", async () => {
+    const { overlay, result, control } = await groupedOverlay([
+      sessionHit("a", "a0", 1),
+      sessionHit("b", "b0", 2),
+      sessionHit("b", "b1", 3),
+    ]);
+    overlay.handleInput(KEYS.down);
+    overlay.handleInput(KEYS.down);
+    assert.match(selectedLine(overlay), /text of b1/u);
+
+    for (const listener of control.listeners) {
+      listener({ done: 1, total: 2, changed: true });
+    }
+    await settle();
+    assert.equal(control.searches.length, 2, "new index data refreshes the results");
+    control.searches[1]?.resolve({
+      hits: [
+        sessionHit("n", "n0", 0),
+        sessionHit("a", "a0", 1),
+        sessionHit("b", "b0", 2),
+        sessionHit("b", "b1", 3),
+      ],
+      truncated: false,
+      sessionsWithMore: [],
+    });
+    await settle();
+    assert.match(selectedLine(overlay), /text of b1/u);
+    overlay.handleInput(KEYS.enter);
+    const hit = result();
+    assert.ok(hit !== "open" && hit !== undefined);
+    assert.equal(hit.entryId, "b1");
+  });
+
+  it("keeps /find a flat list without session headers", () => {
+    const { overlay } = makeOverlay("worker");
+    const lines = overlay.render(100);
+    const text = lines.join("\n");
+    assert.match(text, /3 matches/u);
+    assert.doesNotMatch(text, /in \d+ session/u);
+    assert.doesNotMatch(text, /\/work · /u, "no session header");
+    overlay.handleInput(KEYS.down);
+    assert.match(
+      selectedLine(overlay),
+      /assistant/u,
+      "Down moves to the second hit, not past a header",
+    );
+    overlay.dispose();
   });
 });

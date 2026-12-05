@@ -241,7 +241,10 @@ export class IndexUpdater {
 
 export interface IndexSearchReply {
   hits: SearchHit[];
+  /** True when the search stopped early, so more matches may exist. */
   truncated: boolean;
+  /** Session files that had more matches than the per-session cap allowed. */
+  sessionsWithMore: string[];
 }
 
 /**
@@ -265,10 +268,12 @@ export class IndexSearcher {
     this.location = location;
   }
 
+  /** `perSessionLimit` caps the hits of each session file; undefined for no cap. */
   search(
     queryText: string,
     roleFilter: RoleFilter,
     limit: number,
+    perSessionLimit?: number,
   ): Promise<IndexSearchReply | undefined> {
     if (this.crashMessage !== undefined) {
       return Promise.reject(new Error(this.crashMessage));
@@ -282,7 +287,14 @@ export class IndexSearcher {
     worker.setLatestSearch(requestId);
     return new Promise((resolve, reject) => {
       this.pending = { requestId, resolve, reject };
-      worker.send({ type: "search", requestId, queryText, roleFilter, limit });
+      worker.send({
+        type: "search",
+        requestId,
+        queryText,
+        roleFilter,
+        limit,
+        perSessionLimit,
+      });
     });
   }
 
@@ -316,7 +328,11 @@ export class IndexSearcher {
     }
     if (reply.type === "results" && reply.requestId === pending.requestId) {
       this.pending = undefined;
-      pending.resolve({ hits: reply.hits, truncated: reply.truncated });
+      pending.resolve({
+        hits: reply.hits,
+        truncated: reply.truncated,
+        sessionsWithMore: reply.sessionsWithMore,
+      });
     } else if (reply.type === "failed" && reply.requestId === pending.requestId) {
       this.pending = undefined;
       pending.reject(new Error(reply.message));

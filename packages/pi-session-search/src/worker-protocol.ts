@@ -25,11 +25,26 @@ export const SIGNAL_SLOTS = 2;
 
 export type WorkerRequest =
   | { type: "sync"; roots: string[] }
-  | { type: "search"; requestId: number; queryText: string; roleFilter: RoleFilter; limit: number }
+  | {
+      type: "search";
+      requestId: number;
+      queryText: string;
+      roleFilter: RoleFilter;
+      limit: number;
+      /** Most hits per session file. Undefined for no cap. */
+      perSessionLimit: number | undefined;
+    }
   | { type: "close" };
 
 export type WorkerReply =
   | ({ type: "progress" } & SyncProgress)
   | { type: "synced"; summary: SyncSummary }
-  | { type: "results"; requestId: number; hits: SearchHit[]; truncated: boolean }
+  | {
+      type: "results";
+      requestId: number;
+      hits: SearchHit[];
+      truncated: boolean;
+      /** Session files that had more matches than perSessionLimit allowed. */
+      sessionsWithMore: string[];
+    }
   | { type: "failed"; requestId?: number; message: string };

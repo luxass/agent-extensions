@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import {
   appendFileSync,
   mkdirSync,
@@ -9,9 +10,10 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { buildMatchExpression, listSessionFiles, SessionIndex } from "../src/session-index.ts";
 import {
@@ -72,6 +74,31 @@ function recordIndexedOffsets(index: SessionIndex): number[] {
     return indexLine(fileId, offset, ...rest);
   };
   return offsets;
+}
+
+/**
+ * Records the text of every read from a file while `run` runs. Named imports
+ * of node:fs follow the module object after syncBuiltinESMExports().
+ */
+function recordFileReads<T>(run: () => T): { result: T; reads: string[] } {
+  const reads: string[] = [];
+  const original = fs.readSync;
+  const spy = mock.method(
+    fs,
+    "readSync",
+    (fd: number, buffer: Buffer, offset: number, length: number, position: number) => {
+      const bytesRead = original(fd, buffer, offset, length, position);
+      reads.push(buffer.subarray(offset, offset + bytesRead).toString("utf8"));
+      return bytesRead;
+    },
+  );
+  syncBuiltinESMExports();
+  try {
+    return { result: run(), reads };
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
 }
 
 beforeEach(() => {
@@ -314,6 +341,88 @@ describe("SessionIndex", () => {
       "newest first",
     );
     assert.equal(limited.truncated, true);
+  });
+
+  it("caps hits per session and skips the capped session's later candidates unread", () => {
+    // Older than the long session, so without a cap its hit would come last.
+    const short = sessionPath("beta", "short.jsonl");
+    writeFileSync(short, toJsonl([header("b", "/work/beta"), userEntry("b0", null, "needle b0")]));
+    const long = sessionPath("alpha", "long.jsonl");
+    const entries = [header("a", "/work/alpha")];
+    for (let number = 0; number < 6; number += 1) {
+      entries.push(
+        userEntry(`a${number}`, number === 0 ? null : `a${number - 1}`, `needle a${number}`),
+      );
+    }
+    writeFileSync(long, toJsonl(entries));
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+
+    const { result, reads } = recordFileReads(() =>
+      index.search({ queryText: "needle", roleFilter: "all", limit: 3, perSessionLimit: 2 }),
+    );
+    assert.deepEqual(
+      result.hits.map((hit) => hit.entryId),
+      ["a5", "a4", "b0"],
+      "the cap leaves room for the other session within the limit",
+    );
+    assert.deepEqual(result.sessionsWithMore, [long]);
+    assert.equal(result.truncated, false, "the search reached the end of its candidates");
+    const readText = reads.join("\n");
+    assert.match(readText, /needle a4/u, "the spy sees the lines a search reads");
+    for (const skipped of ["a3", "a2", "a1", "a0"]) {
+      assert.doesNotMatch(readText, new RegExp(`needle ${skipped}`, "u"), `${skipped} is not read`);
+    }
+  });
+
+  it("keeps the more-flag apart from truncation", () => {
+    const file = sessionPath("alpha", "s1.jsonl");
+    writeFileSync(
+      file,
+      toJsonl([
+        header("s", "/w"),
+        userEntry("u1", null, "word"),
+        userEntry("u2", "u1", "word"),
+        userEntry("u3", "u2", "word"),
+      ]),
+    );
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+
+    const exact = index.search({
+      queryText: "word",
+      roleFilter: "all",
+      limit: 10,
+      perSessionLimit: 3,
+    });
+    assert.equal(exact.hits.length, 3);
+    assert.deepEqual(exact.sessionsWithMore, [], "a session with exactly the cap is not marked");
+    assert.equal(exact.truncated, false);
+
+    const capped = index.search({
+      queryText: "word",
+      roleFilter: "all",
+      limit: 10,
+      perSessionLimit: 1,
+    });
+    assert.deepEqual(
+      capped.hits.map((hit) => hit.entryId),
+      ["u3"],
+    );
+    assert.deepEqual(capped.sessionsWithMore, [file]);
+    assert.equal(capped.truncated, false, "a capped session does not stop the search");
+
+    const limited = index.search({
+      queryText: "word",
+      roleFilter: "all",
+      limit: 1,
+      perSessionLimit: 1,
+    });
+    assert.equal(limited.truncated, true, "the limit still stops the search early");
+
+    const uncapped = index.search({ queryText: "word", roleFilter: "all", limit: 10 });
+    assert.equal(uncapped.hits.length, 3);
+    assert.deepEqual(uncapped.sessionsWithMore, []);
   });
 
   it("stops a search when asked, before reading further candidates", () => {
