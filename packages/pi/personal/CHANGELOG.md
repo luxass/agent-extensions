@@ -1,5 +1,11 @@
 # @luxass/pi-personal
 
+## 0.3.0
+
+### Minor Changes
+
+- [#74](https://github.com/luxass/agent-extensions/pull/74) [`7fdc479`](https://github.com/luxass/agent-extensions/commit/7fdc4795886ebbb7b409fca062d0ff9f8338274b) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Mention skills anywhere in a prompt with `/skill:name`, with autocomplete after a mid-prompt `/`.
+
 ## 0.2.3
 
 ### Patch Changes

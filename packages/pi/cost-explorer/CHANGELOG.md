@@ -1,5 +1,11 @@
 # @luxass/pi-cost-explorer
 
+## 0.2.3
+
+### Patch Changes
+
+- [#76](https://github.com/luxass/agent-extensions/pull/76) [`bce75cb`](https://github.com/luxass/agent-extensions/commit/bce75cbb721cfb2bec943951df6d1699ff76d0c7) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make `/cost` respond instantly on large sessions by formatting only the visible rows and reusing them between key presses.
+
 ## 0.2.2
 
 ### Patch Changes
