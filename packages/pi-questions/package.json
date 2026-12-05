@@ -32,6 +32,7 @@
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
+    "@earendil-works/pi-schema": "catalog:pi",
     "@luxass/herdr-agent-shared": "workspace:^"
   },
   "devDependencies": {
@@ -40,8 +41,7 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
-    "typebox": "*"
+    "@earendil-works/pi-tui": "*"
   },
   "pi": {
     "image": "https://raw.githubusercontent.com/luxass/agent-extensions/main/packages/pi-questions/docs/cover.png",

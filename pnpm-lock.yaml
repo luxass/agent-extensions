@@ -347,12 +347,12 @@ importers:
 
   packages/pi-questions:
     dependencies:
+      '@earendil-works/pi-schema':
+        specifier: catalog:pi
+        version: 1.6.0
       '@luxass/herdr-agent-shared':
         specifier: workspace:^
         version: link:../herdr-agent-shared
-      typebox:
-        specifier: '*'
-        version: 1.4.7
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: catalog:pi
