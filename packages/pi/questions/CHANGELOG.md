@@ -1,5 +1,11 @@
 # @luxass/pi-questions
 
+## 0.2.1
+
+### Patch Changes
+
+- [#71](https://github.com/luxass/agent-extensions/pull/71) [`79ecb22`](https://github.com/luxass/agent-extensions/commit/79ecb22c018b9d6b9896317bc0738372885861ef) Thanks [@luxass](https://github.com/luxass)! - Use the new cover image URL for the Pi package gallery.
+
 ## 0.2.0
 
 ### Minor Changes
