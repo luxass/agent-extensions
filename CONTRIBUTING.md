@@ -70,8 +70,6 @@ Use the shared compiler and tooling configuration. Limit published files to sour
 
 Add the package to the root README, register its banner in the cover generator, and add a Changeset. Declare shared runtime packages as dependencies. Publish them before or with the packages that use them.
 
-The PNGs under `packages/pi-*/docs/` are snapshots for URLs in older npm releases. Keep them in place. The cover generator writes to the current package directories.
-
 The [new-extension skill](.agents/skills/new-extension/SKILL.md) contains the detailed bootstrap procedure for either host. [AGENTS.md](AGENTS.md#new-extensions) explains how to invoke it.
 
 ## Releases
