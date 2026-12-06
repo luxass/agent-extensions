@@ -8,11 +8,11 @@ import {
 import { Key } from "@earendil-works/pi-tui";
 import {
   createRecorder,
+  createTranscriber,
   getActiveProfile,
   loadVoiceSettings,
   runDoctor,
   saveVoiceSettings,
-  transcribe,
   type DoctorCheck,
   type DoctorCheckId,
   type Recorder,
@@ -56,7 +56,33 @@ function statusText(settings: VoiceSettings, state = "idle"): string {
   return `voice ${state} · ${name} · ${model} · ${settings.inputDevice?.name ?? "system default"}`;
 }
 
-export default function voice(pi: ExtensionAPI) {
+/**
+ * The agent-voice functions that reach the microphone, the model, or the system.
+ * Tests replace them with fakes.
+ */
+export interface VoiceDependencies {
+  createRecorder: typeof createRecorder;
+  createTranscriber: typeof createTranscriber;
+  runDoctor: typeof runDoctor;
+}
+
+const DEFAULT_DEPENDENCIES: VoiceDependencies = { createRecorder, createTranscriber, runDoctor };
+
+/**
+ * Build the Pi extension. The default export uses the real agent-voice functions.
+ *
+ * @param {VoiceDependencies} dependencies - Recorder, transcriber, and doctor implementations.
+ * @returns The extension factory that Pi calls.
+ */
+export function createVoiceExtension(
+  dependencies: VoiceDependencies = DEFAULT_DEPENDENCIES,
+): (pi: ExtensionAPI) => void {
+  return (pi) => voice(pi, dependencies);
+}
+
+export default createVoiceExtension();
+
+function voice(pi: ExtensionAPI, dependencies: VoiceDependencies): void {
   const path = process.env.AGENT_VOICE_SETTINGS ?? join(getAgentDir(), "voice-settings.json");
   let configuration = loadVoiceSettings(path);
   let recorder: Recorder | undefined;
@@ -91,7 +117,7 @@ export default function voice(pi: ExtensionAPI) {
 
     const draft = await promptSetup(ctx.ui, configuration.settings);
     if (draft == null) return;
-    const checks = await runDoctor(draft);
+    const checks = await dependencies.runDoctor(draft);
     save(draft);
     const ready = checks.every(({ ok }) => ok);
     showStatus(ctx.ui, draft, ready ? "ready" : "needs setup");
@@ -121,7 +147,16 @@ export default function voice(pi: ExtensionAPI) {
         showStatus(ctx.ui, active.settings, "transcribing…");
         try {
           const audio = await active.recorder.stop();
-          const text = await transcribe(audio, getActiveProfile(active.settings).transcription);
+          if (audio.pcm.length === 0) throw new Error("Recording is empty");
+          const transcriber = await dependencies.createTranscriber(
+            getActiveProfile(active.settings).transcription,
+          );
+          let text: string;
+          try {
+            text = await transcriber.transcribe(audio);
+          } finally {
+            transcriber.dispose();
+          }
           ctx.ui.pasteToEditor(text);
           ctx.ui.notify("Transcription pasted into the composer", "info");
         } finally {
@@ -135,7 +170,7 @@ export default function voice(pi: ExtensionAPI) {
         await offerSetup(ctx, setupMessage());
         return;
       }
-      const checks = await runDoctor(settings);
+      const checks = await dependencies.runDoctor(settings);
       if (checks.some(({ ok }) => !ok)) {
         await offerSetup(ctx, formatChecks(checks.filter(({ ok }) => !ok)));
         return;
@@ -143,7 +178,7 @@ export default function voice(pi: ExtensionAPI) {
 
       const active = {
         settings: structuredClone(settings),
-        recorder: (recorder ??= await createRecorder()),
+        recorder: (recorder ??= await dependencies.createRecorder()),
       };
       recording = active;
       showStatus(ctx.ui, active.settings, "starting…");
@@ -266,7 +301,7 @@ export default function voice(pi: ExtensionAPI) {
         }
 
         case "doctor": {
-          const checks = await runDoctor(settings);
+          const checks = await dependencies.runDoctor(settings);
           ctx.ui.notify(formatChecks(checks), checks.every(({ ok }) => ok) ? "info" : "warning");
           return;
         }
