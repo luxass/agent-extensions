@@ -16,10 +16,10 @@ import {
 import * as Plugin from "@opencode/plugin/tui/plugin";
 import { createDynamic, type TextProps } from "@opentui/solid";
 
-import { copyToClipboard } from "./clipboard";
-import { DEFAULT_KEYBIND, resolveOptions } from "./config";
-import { pickLocalModel, promptProfile } from "./profile";
-import { promptInputDevice, promptSetup } from "./setup";
+import { copyToClipboard } from "./clipboard.ts";
+import { DEFAULT_KEYBIND, resolveOptions } from "./config.ts";
+import { pickLocalModel, promptProfile } from "./profile.ts";
+import { promptInputDevice, promptSetup } from "./setup.ts";
 
 const SUBCOMMANDS = [
   { value: "record", description: "start/stop recording, transcribe on stop" },

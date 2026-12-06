@@ -2,7 +2,7 @@ import { listInputDevices, type InputDevice, type VoiceSettings } from "@luxass/
 import type { DialogSelectOption } from "@opencode/plugin/tui/context";
 import type { Context } from "@opencode/plugin/tui/plugin";
 
-import { promptProfile } from "./profile";
+import { promptProfile } from "./profile.ts";
 
 /**
  * Select an input without changing settings. An undefined result means cancellation.
