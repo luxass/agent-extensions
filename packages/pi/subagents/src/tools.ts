@@ -131,8 +131,15 @@ export function registerAgentTool(
           details,
         );
       }
-      const update = () =>
-        onUpdate?.(subagentToolResult(`${record.name}: ${record.activity}`, details));
+      // The manager notifies about every agent, so most notifications leave this text as it was.
+      // Each update makes Pi draw the call again, so only a changed text is sent.
+      let sentText: string | undefined;
+      const update = () => {
+        const text = `${record.name}: ${record.activity}`;
+        if (text === sentText) return;
+        sentText = text;
+        onUpdate?.(subagentToolResult(text, details));
+      };
       const unsubscribe = manager.subscribe(update);
       try {
         const outcome = await manager.waitForeground(record, signal);

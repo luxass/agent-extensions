@@ -164,6 +164,46 @@ function describeToolCall(name: string, args: unknown): string {
   return detail ? `${name} ${detail.split("\n")[0]}` : name;
 }
 
+/** Sets the activity and returns whether it changed. */
+function setActivity(record: SubagentRecord, activity: string): boolean {
+  if (record.activity === activity) return false;
+  record.activity = activity;
+  return true;
+}
+
+/**
+ * Applies one event of an agent's session to its record: activity, turns, tool uses, and tokens.
+ * Returns whether anything the UI shows changed. A reply streams as hundreds of `message_update`
+ * events that all say "writing", and only the first one changes the record. The caller tracks
+ * usage and context, which need the live run.
+ */
+export function applySubagentEvent(record: SubagentRecord, event: AgentSessionEvent): boolean {
+  if (event.type === "turn_start") return setActivity(record, "thinking");
+  if (event.type === "message_update" && event.message.role === "assistant")
+    return setActivity(record, "writing");
+  if (event.type === "tool_execution_start") {
+    record.toolUses++;
+    record.activity = describeToolCall(event.toolName, event.args);
+    return true;
+  }
+  if (event.type === "message_end" && event.message.role === "assistant") {
+    const usage = event.message.usage;
+    // The turn limit stops an extra turn before it says anything. That turn does not count.
+    const stoppedBeforeOutput =
+      event.message.stopReason === "aborted" && event.message.content.length === 0;
+    if (!stoppedBeforeOutput) record.turns++;
+    record.tokens = {
+      input: record.tokens.input + usage.input,
+      output: record.tokens.output + usage.output,
+      cacheRead: record.tokens.cacheRead + usage.cacheRead,
+      cacheWrite: record.tokens.cacheWrite + usage.cacheWrite,
+      total: record.tokens.total + usage.input + usage.output + usage.cacheWrite,
+    };
+    return true;
+  }
+  return false;
+}
+
 /** Owns every agent of one main session: names, queue, runs, and persistence. */
 export class SubagentManager {
   readonly records = new Map<string, SubagentRecord>();
@@ -539,31 +579,18 @@ export class SubagentManager {
     this.pump();
   }
 
+  /**
+   * Updates the record from the agent's session. Listeners redraw the whole screen, so they hear
+   * only about changes they can show, not about every streamed chunk of a reply.
+   */
   private track(record: SubagentRecord, live: LiveRun, event: AgentSessionEvent): void {
-    if (event.type === "turn_start") record.activity = "thinking";
-    else if (event.type === "message_update" && event.message.role === "assistant")
-      record.activity = "writing";
-    else if (event.type === "tool_execution_start") {
-      record.toolUses++;
-      record.activity = describeToolCall(event.toolName, event.args);
-    } else if (event.type === "message_end" && event.message.role === "assistant") {
-      const usage = event.message.usage;
-      // The turn limit stops an extra turn before it says anything. That turn does not count.
-      const stoppedBeforeOutput =
-        event.message.stopReason === "aborted" && event.message.content.length === 0;
-      if (!stoppedBeforeOutput) record.turns++;
-      record.tokens = {
-        input: record.tokens.input + usage.input,
-        output: record.tokens.output + usage.output,
-        cacheRead: record.tokens.cacheRead + usage.cacheRead,
-        cacheWrite: record.tokens.cacheWrite + usage.cacheWrite,
-        total: record.tokens.total + usage.input + usage.output + usage.cacheWrite,
-      };
+    const changed = applySubagentEvent(record, event);
+    if (event.type === "message_end" && event.message.role === "assistant") {
       record.contextPercent =
         live.child?.session.getContextUsage()?.percent ?? record.contextPercent;
-      addSubagentUsage(live.usage, usage);
-    } else return;
-    this.notify();
+      addSubagentUsage(live.usage, event.message.usage);
+    }
+    if (changed) this.notify();
   }
 
   /** Waits for a foreground run. Resolves early when Ctrl+B moves it to the background. */
