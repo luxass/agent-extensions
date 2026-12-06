@@ -16,9 +16,9 @@ In the popover, **Enter** asks, **Esc** stops a running answer or closes the pop
 
 Scrolling up holds your place while an answer streams. Scroll back to the bottom to follow new output again. Closing a non-empty thread asks whether to keep it or inject a summary into the main chat.
 
-The side thread sees the main conversation up to the moment you ask, using your current model and thinking level. By default, its tools are read-only (`read`, `grep`, `find`, `ls`), so it can look things up but not change files. You can configure its tool access separately from the main chat. Because the side request starts with the same prefix as the main chat, providers with prompt caching can reuse the main conversation's cache.
+The side thread sees the main conversation up to the moment you ask, using your current model and thinking level unless you [configure others](#model-and-thinking). The popover title shows the side thread's model and thinking level. By default, its tools are read-only (`read`, `grep`, `find`, `ls`), so it can look things up but not change files. You can configure its tool access separately from the main chat. Because the side request starts with the same prefix as the main chat, providers with prompt caching can reuse the main conversation's cache.
 
-Injecting asks the model for a summary, sends it as a user message, and clears the side thread. If the main agent is busy, the summary is queued as a follow-up.
+Injecting asks the side thread's model for a summary, sends it as a user message, and clears the side thread. If the main agent is busy, the summary is queued as a follow-up.
 
 The side thread is stored in the session log, follows branch navigation, and never enters the main agent's context unless you inject it.
 
@@ -43,3 +43,22 @@ The list replaces BTW's defaults. Omit `btw.tools` to use `read`, `grep`, `find`
 Enabling `bash`, `powershell`, `edit`, or `write` lets the side thread run commands or modify files. The main session's permission hooks and custom tool overrides are not inherited. The tool list is not an operating-system sandbox.
 
 Close BTW, run `/reload` after editing settings, and reopen it to apply the new list. Changing BTW's tools does not change the main chat's tools.
+
+## Model and thinking
+
+Set `btw.model` and `btw.thinking` in the same settings files to give the side thread its own model and thinking level:
+
+```json
+{
+  "btw": {
+    "model": "anthropic/claude-haiku-4-5",
+    "thinking": "low"
+  }
+}
+```
+
+`btw.model` is an exact `provider/modelId`, the same form as Pi's `modelThinkingLevels` keys. Any model from Pi's `/model` list with working credentials can be used. `btw.thinking` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Omit either setting to use the main chat's current model or thinking level.
+
+An unknown model, a model without credentials, or an invalid thinking level shows a warning, and BTW falls back to the main chat's value. Like Pi, BTW lowers the thinking level to one the model supports, and turns thinking off for models without reasoning.
+
+A model different from the main chat's can't reuse the main chat's prompt cache, so the first question in each popover re-sends the conversation at full price.

@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   Input,
@@ -13,9 +13,19 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { answerText, type BtwState, type ToolRow } from "./session.ts";
+import type { BtwThinkingLevel } from "./settings.ts";
 
 const TOOL_ICONS = { running: "⚙", done: "✓", error: "✗" };
 const TOOL_COLORS = { running: "dim", done: "success", error: "error" } as const;
+
+/** The popover title: the side thread's model id, plus its thinking level unless that is off. */
+export function formatBtwTitle(
+  model: Model<Api> | undefined,
+  thinkingLevel: BtwThinkingLevel,
+): string {
+  if (model == null) return "no model";
+  return thinkingLevel === "off" ? model.id : `${model.id} · ${thinkingLevel}`;
+}
 
 interface OverlayOptions {
   tui: TUI;

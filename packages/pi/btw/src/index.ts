@@ -6,9 +6,9 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-import { createOverlay } from "./overlay";
+import { createOverlay, formatBtwTitle } from "./overlay";
 import { answerText, createSideSession, summarize, type BtwState, type Exchange } from "./session";
-import { getBtwTools, type BtwToolName } from "./settings.ts";
+import { getBtwModel, getBtwTools, type BtwModelSelection, type BtwToolName } from "./settings.ts";
 
 const EXCHANGE_ENTRY = "btw-exchange";
 const RESET_ENTRY = "btw-reset";
@@ -68,6 +68,7 @@ export default function btw(pi: ExtensionAPI) {
     ctx: ExtensionCommandContext,
     initial: string,
     tools: readonly BtwToolName[],
+    { model, thinkingLevel }: BtwModelSelection,
   ): Promise<void> {
     // Lives only while the overlay is open, so each opening sees the latest main conversation.
     let side: AgentSession | undefined;
@@ -83,7 +84,8 @@ export default function btw(pi: ExtensionAPI) {
             if (side == null) {
               side = await createSideSession({
                 ctx,
-                thinkingLevel: pi.getThinkingLevel(),
+                model,
+                thinkingLevel,
                 thread: state.thread,
                 tools,
               });
@@ -116,7 +118,7 @@ export default function btw(pi: ExtensionAPI) {
           tui,
           theme,
           keybindings,
-          title: ctx.model?.id ?? "no model",
+          title: formatBtwTitle(model, thinkingLevel),
           state,
           onAsk: (question) => void ask(question),
           onEscape: () => {
@@ -136,9 +138,10 @@ export default function btw(pi: ExtensionAPI) {
 
     if (state.thread.length === 0) return;
     if ((await ctx.ui.select("Close btw", [KEEP, INJECT])) !== INJECT) return;
-    if (ctx.model == null) throw new Error("No model selected");
+    if (model == null) throw new Error("No model selected");
     ctx.ui.notify("Summarizing side thread…");
-    const summary = await summarize(ctx, ctx.model, state.thread);
+    // The side thread's model writes the summary, matching the model that held the conversation.
+    const summary = await summarize(ctx, model, state.thread);
     pi.sendUserMessage(`Summary of a side conversation:\n\n${summary}`, { deliverAs: "followUp" });
     reset();
   }
@@ -146,14 +149,21 @@ export default function btw(pi: ExtensionAPI) {
   pi.registerCommand("btw", {
     description: "ask a side question without derailing the main conversation",
     handler: async (args, ctx) => {
-      const tools = getBtwTools(pi.getSettings());
+      const settings = pi.getSettings();
+      const tools = getBtwTools(settings);
+      const selection = getBtwModel(settings, {
+        mainModel: ctx.model,
+        mainThinkingLevel: pi.getThinkingLevel(),
+        modelRegistry: ctx.modelRegistry,
+      });
+      for (const warning of selection.warnings) ctx.ui.notify(warning, "warning");
       const question = args.trim();
       if (!question && state.thread.length > 0) {
         const choice = await ctx.ui.select("btw", [CONTINUE, FRESH]);
         if (choice == null) return;
         if (choice === FRESH) reset();
       }
-      await open(ctx, question, tools);
+      await open(ctx, question, tools, selection);
     },
   });
 

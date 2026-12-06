@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -6,11 +6,13 @@ import {
   ModelRuntime,
   SessionManager,
   type AgentSession,
-  type ExtensionAPI,
+  type CreateAgentSessionOptions,
+  type CreateAgentSessionResult,
   type ExtensionContext,
+  type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
 
-import { DEFAULT_BTW_TOOLS, type BtwToolName } from "./settings.ts";
+import { DEFAULT_BTW_TOOLS, type BtwThinkingLevel, type BtwToolName } from "./settings.ts";
 
 const SIDE_PROMPT =
   "The user is asking a side question (a 'btw') about the conversation above. The main agent keeps its own thread; handle the side question here. Answer directly and briefly.";
@@ -43,18 +45,42 @@ export function answerText(message: AssistantMessage): string {
     .trim();
 }
 
-interface SideSessionOptions {
-  ctx: ExtensionContext;
-  thinkingLevel: ReturnType<ExtensionAPI["getThinkingLevel"]>;
+/** The Pi SDK calls that start a side session. Tests pass a fake. */
+export interface SideSessionSdk {
+  loadResources(
+    options: ConstructorParameters<typeof DefaultResourceLoader>[0],
+  ): Promise<ResourceLoader>;
+  createModelRuntime(): Promise<ModelRuntime>;
+  createAgentSession(options: CreateAgentSessionOptions): Promise<CreateAgentSessionResult>;
+}
+
+const PI_SDK: SideSessionSdk = {
+  async loadResources(options) {
+    const resourceLoader = new DefaultResourceLoader(options);
+    await resourceLoader.reload();
+    return resourceLoader;
+  },
+  createModelRuntime: () => ModelRuntime.create(),
+  createAgentSession,
+};
+
+export interface SideSessionOptions {
+  ctx: Pick<ExtensionContext, "cwd" | "sessionManager" | "modelRegistry">;
+  /** The side thread's model. Undefined lets Pi pick one, as it does for a new session. */
+  model: Model<Api> | undefined;
+  thinkingLevel: BtwThinkingLevel;
   thread: readonly Exchange[];
   tools: readonly BtwToolName[];
+  sdk?: SideSessionSdk;
 }
 
 export async function createSideSession({
   ctx,
+  model,
   thinkingLevel,
   thread,
   tools,
+  sdk = PI_SDK,
 }: SideSessionOptions): Promise<AgentSession> {
   const toolAccess =
     tools.length === 0
@@ -64,7 +90,7 @@ export async function createSideSession({
             ? "Your tools are read-only."
             : "Use tools only for actions requested in this side conversation."
         }`;
-  const resourceLoader = new DefaultResourceLoader({
+  const resourceLoader = await sdk.loadResources({
     cwd: ctx.cwd,
     agentDir: getAgentDir(),
     noExtensions: true,
@@ -72,10 +98,10 @@ export async function createSideSession({
       `${SIDE_PROMPT} ${toolAccess} Do not assume tools from the main conversation are available here.`,
     ],
   });
-  await resourceLoader.reload();
 
   // Seeding with the main branch keeps its system prompt in front, so the request shares the
   // main chat's prefix and Pi only appends a patch for SIDE_PROMPT and the configured tools.
+  // A side model other than the main chat's has no cache for that prefix.
   const sessionManager = SessionManager.inMemory(
     ctx.cwd,
     undefined,
@@ -88,7 +114,7 @@ export async function createSideSession({
 
   // A fresh SDK runtime only knows built-ins and models.json. Copy provider registrations
   // without reloading their extensions, which would also enable unrelated tools and hooks.
-  const modelRuntime = await ModelRuntime.create();
+  const modelRuntime = await sdk.createModelRuntime();
   for (const providerId of ctx.modelRegistry.getRegisteredProviderIds()) {
     const provider = ctx.modelRegistry.getRegisteredNativeProvider(providerId);
     if (provider) modelRuntime.registerNativeProvider(provider);
@@ -96,10 +122,10 @@ export async function createSideSession({
     if (config) modelRuntime.registerProvider(providerId, config);
   }
 
-  const { session } = await createAgentSession({
+  const { session } = await sdk.createAgentSession({
     cwd: ctx.cwd,
     modelRuntime,
-    model: ctx.model,
+    model,
     thinkingLevel,
     tools: [...tools],
     resourceLoader,
@@ -108,9 +134,10 @@ export async function createSideSession({
   return session;
 }
 
+/** Asks `model`, the side thread's model, to summarize the side thread for the main chat. */
 export async function summarize(
   ctx: ExtensionContext,
-  model: NonNullable<ExtensionContext["model"]>,
+  model: Model<Api>,
   thread: Exchange[],
 ): Promise<string> {
   const transcript = thread
