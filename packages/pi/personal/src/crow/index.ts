@@ -51,6 +51,9 @@ interface RefreshResult {
   modelsUrl: string;
 }
 
+/** How a network model refresh in `refreshModels` ended. Aborted refreshes are not reported. */
+type NetworkRefreshOutcome = { ok: true } | { ok: false; error: unknown };
+
 export const DEFAULT_AUTO_RECOVERY_DELAY_MS = 60_000;
 export const MAX_AUTO_RECOVERY_DELAY_MS = 300_000;
 
@@ -420,6 +423,7 @@ function registerProvider(
     streamSimple: CliproxyCodexStreamSimple;
     refreshCoordinator?: ModelRefreshCoordinator;
     onRefreshOutcome?: (loaded: MappedModels) => void;
+    onNetworkRefresh?: (outcome: NetworkRefreshOutcome) => void;
   },
 ): void {
   const {
@@ -433,6 +437,7 @@ function registerProvider(
     streamSimple,
 
     onRefreshOutcome,
+    onNetworkRefresh,
   } = options;
   const refreshCoordinator = options.refreshCoordinator ?? new ModelRefreshCoordinator();
 
@@ -478,13 +483,20 @@ function registerProvider(
       if (context.allowNetwork) {
         const connection = resolveConnection(agentDir, providerId);
         if (connection) {
-          const loaded = await loadMappedModels(
-            connection.baseUrlInput,
-            connection.apiKey,
-            undefined,
-            agentDir,
-            context.signal,
-          );
+          let loaded: MappedModels;
+          try {
+            loaded = await loadMappedModels(
+              connection.baseUrlInput,
+              connection.apiKey,
+              undefined,
+              agentDir,
+              context.signal,
+            );
+          } catch (error) {
+            if (!context.signal.aborted) onNetworkRefresh?.({ ok: false, error });
+            throw error;
+          }
+          onNetworkRefresh?.({ ok: true });
           catalog = loaded.models;
           catalogCheckedAt = Date.now();
         }
@@ -726,6 +738,28 @@ export default async function crow(pi: ExtensionAPI): Promise<void> {
 
   const handleRefreshOutcome = (): void => modelRefreshCoordinator.clearRecovery();
 
+  const reportRefreshFailure = (error: unknown): void => {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(
+      `${JSON.stringify({
+        source: "pi-cliproxyapi-provider",
+        level: "warning",
+        message: `failed to refresh models (${message}); keeping Pi's stored catalog.`,
+      })}\n`,
+    );
+    scheduleActiveRecovery();
+  };
+
+  // After an interactive startup, Pi refreshes every model catalog in the background,
+  // including this provider's. Crow then skips its own refresh and reports the outcome of
+  // Pi's first network refresh as if it were its own.
+  let reportNextNetworkRefresh = false;
+  const handleNetworkRefresh = (outcome: NetworkRefreshOutcome): void => {
+    if (!reportNextNetworkRefresh) return;
+    reportNextNetworkRefresh = false;
+    if (!outcome.ok) reportRefreshFailure(outcome.error);
+  };
+
   // Always register oauth so the provider is visible in /login immediately after install.
   registerProvider(pi, {
     providerId: identity.providerId,
@@ -736,25 +770,36 @@ export default async function crow(pi: ExtensionAPI): Promise<void> {
     streamSimple,
     refreshCoordinator: modelRefreshCoordinator,
     onRefreshOutcome: handleRefreshOutcome,
+    onNetworkRefresh: handleNetworkRefresh,
   });
   registerTransientNetworkErrorRetry(pi, identity.providerId);
 
-  pi.on("session_start", async (_event, ctx) => {
-    const result = await ctx.modelRegistry.refresh({
-      allowNetwork: true,
-      providers: [identity.providerId],
-    });
-    const error = result.errors.get(identity.providerId);
-    if (error) {
-      process.stderr.write(
-        `${JSON.stringify({
-          source: "pi-cliproxyapi-provider",
-          level: "warning",
-          message: `failed to refresh models (${error.message}); keeping Pi's stored catalog.`,
-        })}\n`,
-      );
-      scheduleActiveRecovery();
+  // Pi awaits session_start handlers one after another, so the refresh runs in the
+  // background instead of holding up startup, /new, /resume, /fork, and /reload. Until it
+  // finishes, Pi serves the catalog it stored after the last refresh, prices included.
+  pi.on("session_start", (event, ctx) => {
+    if (event.reason === "startup" && ctx.mode === "tui" && !process.env.PI_OFFLINE) {
+      reportNextNetworkRefresh = true;
+      return;
     }
+    reportNextNetworkRefresh = false;
+    void ctx.modelRegistry
+      .refresh({
+        allowNetwork: true,
+        providers: [identity.providerId],
+      })
+      .then(
+        (result) => {
+          const error = result.errors.get(identity.providerId);
+          if (error) reportRefreshFailure(error);
+        },
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          // The session was replaced or reloaded while the refresh ran.
+          if (message.includes("is stale after session replacement or reload")) return;
+          reportRefreshFailure(error);
+        },
+      );
   });
   pi.on("session_shutdown", () => {
     modelRefreshCoordinator.stop();
@@ -790,6 +835,7 @@ export default async function crow(pi: ExtensionAPI): Promise<void> {
         streamSimple,
         refreshCoordinator: modelRefreshCoordinator,
         onRefreshOutcome: handleRefreshOutcome,
+        onNetworkRefresh: handleNetworkRefresh,
       });
 
       handleRefreshOutcome();

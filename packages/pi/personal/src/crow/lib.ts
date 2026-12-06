@@ -2,7 +2,8 @@
  * Pure helpers for CLIProxyAPI baseUrl normalization, model mapping, and config I/O.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, type Stats, writeFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -615,9 +616,54 @@ function findModelsDevEntry(
   return undefined;
 }
 
+/**
+ * The models.dev cache file. Crow writes only each model's `cost` and marks the file
+ * `costOnly`. Caches written before that hold the full payload; they are still read,
+ * then rewritten in the smaller form.
+ */
 interface ModelsDevCacheFile {
   timestamp: number;
+  costOnly?: boolean;
   providers: Record<string, unknown>;
+}
+
+/** Wait this long after a failed models.dev fetch before trying again. Doubles per failure. */
+export const MODELS_DEV_RETRY_BASE_MS = 5 * 60 * 1000; // 5 minutes
+/** The longest wait between failed models.dev fetches. */
+export const MODELS_DEV_RETRY_MAX_MS = 60 * 60 * 1000; // 1 hour
+const MODELS_DEV_FETCH_TIMEOUT_MS = 3000;
+
+/** A parsed cache file, identified by the file's mtime and size when it was read or written. */
+interface ModelsDevParsedCache {
+  mtimeMs: number;
+  size: number;
+  timestamp: number;
+  catalog: ModelsDevCostCatalog;
+}
+
+/** What crow remembers about one cache path between refreshes. */
+interface ModelsDevCacheState {
+  parsed: ModelsDevParsedCache | undefined;
+  failedFetches: number;
+  /** Epoch ms before which a failed fetch is not retried. */
+  retryAfter: number;
+}
+
+// Kept on globalThis so /reload, which loads the extension again, keeps the parsed catalog.
+const MODELS_DEV_CACHE_STATE_KEY = Symbol.for("@luxass/pi-personal.crow.models-dev-cache-state");
+
+function getModelsDevCacheState(cachePath: string): ModelsDevCacheState {
+  const globalState = globalThis as typeof globalThis & {
+    [MODELS_DEV_CACHE_STATE_KEY]?: Map<string, ModelsDevCacheState>;
+  };
+  globalState[MODELS_DEV_CACHE_STATE_KEY] ??= new Map();
+  const states = globalState[MODELS_DEV_CACHE_STATE_KEY];
+  let state = states.get(cachePath);
+  if (!state) {
+    state = { parsed: undefined, failedFetches: 0, retryAfter: 0 };
+    states.set(cachePath, state);
+  }
+  return state;
 }
 
 function getModelsDevCachePath(agentDir?: string): string {
@@ -627,26 +673,55 @@ function getModelsDevCachePath(agentDir?: string): string {
   return join(tmpdir(), "pi-cliproxyapi-models-dev-cache.json");
 }
 
-function readModelsDevCacheFile(cachePath: string): ModelsDevCacheFile | null {
+async function statModelsDevCacheFile(cachePath: string): Promise<Stats | undefined> {
   try {
-    const raw = readFileSync(cachePath, "utf8");
+    return await stat(cachePath);
+  } catch {
+    return undefined;
+  }
+}
+
+async function readModelsDevCacheFile(cachePath: string): Promise<ModelsDevCacheFile | null> {
+  try {
+    const raw = await readFile(cachePath, "utf8");
     const parsed = asRecord(JSON.parse(raw));
     if (!parsed || typeof parsed.timestamp !== "number" || !Number.isFinite(parsed.timestamp))
       return null;
     const providers = asRecord(parsed.providers);
     if (!providers || !isModelsDevProviders(providers)) return null;
-    return { timestamp: parsed.timestamp, providers };
+    return { timestamp: parsed.timestamp, costOnly: parsed.costOnly === true, providers };
   } catch {
     return null;
   }
 }
 
-function writeModelsDevCacheFile(cachePath: string, providers: Record<string, unknown>): void {
+/** Keep only what crow reads from models.dev: each model's `cost`. */
+function trimModelsDevProviders(providers: Record<string, unknown>): Record<string, unknown> {
+  const trimmed: Record<string, unknown> = {};
+  for (const [providerId, providerValue] of Object.entries(providers)) {
+    const models = asRecord(asRecord(providerValue)?.models);
+    if (!models) continue;
+    const trimmedModels: Record<string, unknown> = {};
+    for (const [modelId, modelValue] of Object.entries(models)) {
+      const cost = asRecord(modelValue)?.cost;
+      if (cost !== undefined) trimmedModels[modelId] = { cost };
+    }
+    trimmed[providerId] = { models: trimmedModels };
+  }
+  return trimmed;
+}
+
+function writeModelsDevCacheFile(
+  cachePath: string,
+  providers: Record<string, unknown>,
+  timestamp: number,
+): void {
   try {
     mkdirSync(dirname(cachePath), { recursive: true });
     const payload: ModelsDevCacheFile = {
-      timestamp: Date.now(),
-      providers,
+      timestamp,
+      costOnly: true,
+      providers: trimModelsDevProviders(providers),
     };
     writeFileSync(cachePath, JSON.stringify(payload), "utf8");
   } catch {
@@ -677,28 +752,101 @@ function buildCatalogFromProviders(providers: Record<string, unknown>): ModelsDe
   return catalog;
 }
 
+/** Remember a catalog for the cache file as it is on disk now. */
+async function rememberModelsDevCatalog(
+  cachePath: string,
+  state: ModelsDevCacheState,
+  timestamp: number,
+  catalog: ModelsDevCostCatalog,
+): Promise<void> {
+  const stats = await statModelsDevCacheFile(cachePath);
+  state.parsed = stats
+    ? { mtimeMs: stats.mtimeMs, size: stats.size, timestamp, catalog }
+    : undefined;
+}
+
+/**
+ * Load the cached catalog. The file is read and parsed only when its mtime or size
+ * differs from the last read or write in this process.
+ */
+async function loadModelsDevCacheCatalog(
+  cachePath: string,
+  state: ModelsDevCacheState,
+): Promise<{ timestamp: number; catalog: ModelsDevCostCatalog } | undefined> {
+  const stats = await statModelsDevCacheFile(cachePath);
+  if (!stats) {
+    state.parsed = undefined;
+    return undefined;
+  }
+  const parsed = state.parsed;
+  if (parsed && parsed.mtimeMs === stats.mtimeMs && parsed.size === stats.size) {
+    return parsed;
+  }
+
+  const file = await readModelsDevCacheFile(cachePath);
+  if (!file) {
+    state.parsed = undefined;
+    return undefined;
+  }
+  const catalog = buildCatalogFromProviders(file.providers);
+  if (file.costOnly) {
+    state.parsed = { mtimeMs: stats.mtimeMs, size: stats.size, timestamp: file.timestamp, catalog };
+  } else {
+    // A full cache from an older version: rewrite it with costs only and keep its age.
+    writeModelsDevCacheFile(cachePath, file.providers, file.timestamp);
+    await rememberModelsDevCatalog(cachePath, state, file.timestamp, catalog);
+  }
+  return { timestamp: file.timestamp, catalog };
+}
+
+function recordFailedModelsDevFetch(state: ModelsDevCacheState): void {
+  state.failedFetches += 1;
+  const delay = Math.min(
+    MODELS_DEV_RETRY_BASE_MS * 2 ** (state.failedFetches - 1),
+    MODELS_DEV_RETRY_MAX_MS,
+  );
+  state.retryAfter = Date.now() + delay;
+}
+
+/**
+ * Load model prices from models.dev, cached on disk for a day.
+ *
+ * The parsed catalog is kept in memory and shared between calls; do not modify it.
+ * After a failed fetch, the next fetch waits {@link MODELS_DEV_RETRY_BASE_MS}, doubling
+ * up to {@link MODELS_DEV_RETRY_MAX_MS}, and the stale cache is used meanwhile.
+ * `forceRefresh` skips both the cache age check and that wait.
+ */
 export async function fetchModelsDevCostMap(
   agentDir?: string,
   forceRefresh = false,
   signal?: AbortSignal,
 ): Promise<ModelsDevCostCatalog> {
   const cachePath = getModelsDevCachePath(agentDir);
-  const cached = readModelsDevCacheFile(cachePath);
+  const state = getModelsDevCacheState(cachePath);
+  const cached = await loadModelsDevCacheCatalog(cachePath, state);
 
   if (!forceRefresh && cached && Date.now() - cached.timestamp < MODELS_DEV_CACHE_TTL_MS) {
-    return buildCatalogFromProviders(cached.providers);
+    return cached.catalog;
+  }
+  if (!forceRefresh && Date.now() < state.retryAfter) {
+    return cached?.catalog ?? { exact: new Map(), normalized: new Map() };
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 3000);
+  const timeoutId = setTimeout(() => controller.abort(), MODELS_DEV_FETCH_TIMEOUT_MS);
   const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   try {
     const response = await fetch("https://models.dev/api.json", { signal: requestSignal });
     if (response.ok) {
       const providers = asRecord(await response.json());
       if (providers && isModelsDevProviders(providers)) {
-        writeModelsDevCacheFile(cachePath, providers);
-        return buildCatalogFromProviders(providers);
+        const timestamp = Date.now();
+        const catalog = buildCatalogFromProviders(providers);
+        writeModelsDevCacheFile(cachePath, providers, timestamp);
+        await rememberModelsDevCatalog(cachePath, state, timestamp, catalog);
+        state.failedFetches = 0;
+        state.retryAfter = 0;
+        return catalog;
       }
     }
   } catch {
@@ -707,8 +855,13 @@ export async function fetchModelsDevCostMap(
     clearTimeout(timeoutId);
   }
 
+  // A caller that cancelled, such as a superseded refresh, did not see models.dev fail.
+  if (!signal?.aborted) {
+    recordFailedModelsDevFetch(state);
+  }
+
   if (cached) {
-    return buildCatalogFromProviders(cached.providers);
+    return cached.catalog;
   }
 
   return { exact: new Map(), normalized: new Map() };

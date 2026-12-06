@@ -132,22 +132,62 @@ export function renderHeader({
   ];
 }
 
+/** Everything a header render depends on besides the theme. */
+type HeaderInputs = Omit<HeaderOptions, "theme" | "model"> & {
+  provider: string | undefined;
+  id: string | undefined;
+  reasoning: boolean | undefined;
+};
+
+function sameHeaderInputs(a: HeaderInputs, b: HeaderInputs): boolean {
+  return (
+    a.width === b.width &&
+    a.project === b.project &&
+    a.provider === b.provider &&
+    a.id === b.id &&
+    a.reasoning === b.reasoning &&
+    a.thinking === b.thinking &&
+    a.thinkingKey === b.thinkingKey &&
+    a.resources === b.resources
+  );
+}
+
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
 
-    ctx.ui.setHeader((_tui, theme) => ({
-      render: (width: number) =>
-        renderHeader({
-          theme,
-          width,
-          project: basename(ctx.cwd) || "workspace",
-          model: ctx.model,
-          thinking: pi.getThinkingLevel(),
-          thinkingKey: keyText("app.thinking.cycle"),
-          resources: pi.getCommands().some((command) => command.name === "resources"),
-        }),
-      invalidate() {},
-    }));
+    const project = basename(ctx.cwd) || "workspace";
+    // pi.getCommands() rebuilds every command, so look once. Commands change on /reload,
+    // which starts the session again and sets a new header.
+    const resources = pi.getCommands().some((command) => command.name === "resources");
+
+    ctx.ui.setHeader((_tui, theme) => {
+      // Pi renders the header every frame. Rebuild it only when an input changes, and on
+      // invalidate(), which Pi calls when the theme changes.
+      let cached: { inputs: HeaderInputs; lines: string[] } | undefined;
+      return {
+        render(width: number) {
+          const model = ctx.model;
+          const inputs: HeaderInputs = {
+            width,
+            project,
+            provider: model?.provider,
+            id: model?.id,
+            reasoning: model?.reasoning,
+            thinking: pi.getThinkingLevel(),
+            // Cheap, and /reload reloads key bindings only after session_start.
+            thinkingKey: keyText("app.thinking.cycle"),
+            resources,
+          };
+          if (cached && sameHeaderInputs(cached.inputs, inputs)) return cached.lines;
+          const lines = renderHeader({ ...inputs, theme, model });
+          cached = { inputs, lines };
+          return lines;
+        },
+        invalidate() {
+          cached = undefined;
+        },
+      };
+    });
   });
 }
