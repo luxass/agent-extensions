@@ -101,6 +101,10 @@ export class ResourcesDialog implements Component {
   private mouseWidth = 0;
   private targets: TabTarget[] = [];
   private readonly expanded = new Set<ResourceTab>();
+  // The snapshot does not change while the dialog is open, so a tab's body lines depend only
+  // on the tab, its expansion, the width, and the theme. Scrolling reuses them.
+  private readonly bodyCache = new Map<string, string[]>();
+  private bodyCacheWidth = 0;
 
   constructor({ tui, theme, keybindings, resources, done }: ResourcesDialogOptions) {
     this.tui = tui;
@@ -223,6 +227,21 @@ export class ResourcesDialog implements Component {
   }
 
   private body(width: number): string[] {
+    // Drop other widths' lines after a resize so the cache stays small.
+    if (width !== this.bodyCacheWidth) {
+      this.bodyCache.clear();
+      this.bodyCacheWidth = width;
+    }
+    const key = `${this.tab}|${this.expanded.has(this.tab)}|${width}`;
+    let lines = this.bodyCache.get(key);
+    if (!lines) {
+      lines = this.buildBody(width);
+      this.bodyCache.set(key, lines);
+    }
+    return lines;
+  }
+
+  private buildBody(width: number): string[] {
     const expanded = this.expanded.has(this.tab);
     if (this.tab === "Tools") return renderTools(this.resources.tools, this.theme, width, expanded);
     if (this.tab === "Extensions")
@@ -380,6 +399,8 @@ export class ResourcesDialog implements Component {
   }
 
   invalidate(): void {
+    // Pi calls this after a theme change. Cached lines hold the old theme's colors.
+    this.bodyCache.clear();
     this.scroll.invalidate();
   }
 }
