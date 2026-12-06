@@ -1,10 +1,21 @@
+import { statSync } from "node:fs";
+import { join, resolve } from "node:path";
+
 import {
   type Api,
   type AssistantMessage,
   createAssistantMessageEventStream,
   type Model,
 } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, SettingsManager } from "@earendil-works/pi-coding-agent";
+import {
+  calculateContextTokens,
+  CONFIG_DIR_NAME,
+  estimateTokens,
+  type ExtensionAPI,
+  type ExtensionContext,
+  SettingsManager,
+  type TurnEndEvent,
+} from "@earendil-works/pi-coding-agent";
 
 import type { CliproxyCodexStreamSimple, CloseCodexWebSocketSessions } from "./codex-stream.ts";
 
@@ -94,6 +105,76 @@ async function reloadSettings(manager: CompatibleSettingsManager): Promise<void>
   }
 }
 
+/**
+ * File timestamps come from a coarse clock, so a write right after a check can keep the
+ * same mtime. Files modified this recently are not trusted to be unchanged.
+ */
+const SETTINGS_RECENT_WRITE_MS = 2000;
+
+/**
+ * Identify the current contents of the settings files by mtime, size, and inode, so a
+ * change can be noticed without reading them. A missing file is "-". Returns undefined
+ * when a file changed too recently to tell a later write apart.
+ */
+function settingsFilesSignature(paths: readonly string[]): string | undefined {
+  const recent = Date.now() - SETTINGS_RECENT_WRITE_MS;
+  const parts: string[] = [];
+  for (const path of paths) {
+    let stats;
+    try {
+      stats = statSync(path);
+    } catch {
+      parts.push("-");
+      continue;
+    }
+    if (stats.mtimeMs > recent) return undefined;
+    parts.push(`${stats.mtimeMs}:${stats.size}:${stats.ino}`);
+  }
+  return parts.join("|");
+}
+
+/**
+ * The context tokens after a tool-use turn, equal to what `ctx.getContextUsage()` reports,
+ * computed from the turn instead of a projection of the whole session: the assistant's
+ * reported usage plus Pi's estimate for each tool result stored after it.
+ *
+ * Returns undefined when Pi would compute it differently: the assistant reported no usage,
+ * or the session holds something else after the assistant message, such as a context edit,
+ * a compaction, or a custom message. Callers then ask Pi.
+ */
+export function estimateTurnContextTokens(
+  event: Pick<TurnEndEvent, "message" | "messageEntryId">,
+  sessionManager: Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">,
+): number | undefined {
+  const message = event.message;
+  if (message.role !== "assistant") return undefined;
+  const usageTokens = calculateContextTokens(message.usage);
+  if (!(usageTokens > 0)) return undefined;
+
+  let trailingTokens = 0;
+  let entry = sessionManager.getLeafEntry();
+  while (entry && entry.id !== event.messageEntryId) {
+    switch (entry.type) {
+      case "message":
+        if (entry.message.role !== "toolResult" || entry.message.content == null) return undefined;
+        trailingTokens += estimateTokens(entry.message);
+        break;
+      // Entries that add nothing to the model's context.
+      case "custom":
+      case "label":
+      case "session_info":
+      case "model_change":
+      case "thinking_level_change":
+      case "usage":
+        break;
+      default:
+        return undefined;
+    }
+    entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
+  }
+  return entry ? usageTokens + trailingTokens : undefined;
+}
+
 /** Session id used to key pi-ai's reused Codex WebSocket. */
 export function resolveCompactionSessionId(source?: {
   sessionId?: unknown;
@@ -171,6 +252,10 @@ export function createProactiveCompactionStream(
 export class ProactiveCompactionController {
   private settingsManager: CompatibleSettingsManager | undefined;
   private cachedCompactionSettings: ProactiveCompactionSettings | undefined;
+  /** The global and project settings files that the settings manager reads. */
+  private settingsPaths: string[] = [];
+  /** The settings files' signature when the settings manager last read them. */
+  private settingsSignature: string | undefined;
   private pending: { modelKey: string; contextTokens: number; threshold: number } | undefined;
   private closeWebSocketSessions: CloseCodexWebSocketSessions | undefined;
   private readonly agentDir: string;
@@ -193,6 +278,12 @@ export class ProactiveCompactionController {
   register(pi: ExtensionAPI): void {
     pi.on("session_start", async (_event, ctx) => {
       this.cachedCompactionSettings = undefined;
+      // The paths SettingsManager.create() reads.
+      this.settingsPaths = [
+        join(resolve(this.agentDir), "settings.json"),
+        join(resolve(ctx.cwd), CONFIG_DIR_NAME, "settings.json"),
+      ];
+      this.settingsSignature = settingsFilesSignature(this.settingsPaths);
       try {
         const created: unknown = SettingsManager.create(ctx.cwd, this.agentDir, {
           projectTrusted: ctx.isProjectTrusted(),
@@ -211,6 +302,7 @@ export class ProactiveCompactionController {
     pi.on("session_shutdown", () => {
       this.settingsManager = undefined;
       this.cachedCompactionSettings = undefined;
+      this.settingsSignature = undefined;
       this.pending = undefined;
     });
 
@@ -237,24 +329,24 @@ export class ProactiveCompactionController {
       if (message.role !== "assistant" || message.provider !== this.providerId) {
         return;
       }
+      // Only a tool-use turn can schedule compaction. Check that before reading settings
+      // or measuring the context, which grows with the session.
+      if (
+        message.stopReason !== "toolUse" ||
+        !message.content.some((block) => block.type === "toolCall")
+      ) {
+        return;
+      }
       if (!ctx.model || ctx.model.provider !== this.providerId || ctx.model.id !== message.model) {
         return;
       }
 
-      const settingsManager = this.settingsManager;
-      if (!settingsManager) {
+      const settings = await this.refreshCompactionSettings();
+      if (!settings?.enabled) {
         return;
       }
-      await reloadSettings(settingsManager);
-      const refreshedSettings = readCompactionSettings(settingsManager);
-      if (refreshedSettings) {
-        this.cachedCompactionSettings = refreshedSettings;
-      }
-      const settings = refreshedSettings ?? this.cachedCompactionSettings;
-      if (!settings) {
-        return;
-      }
-      const contextTokens = ctx.getContextUsage()?.tokens;
+      const contextTokens =
+        estimateTurnContextTokens(event, ctx.sessionManager) ?? ctx.getContextUsage()?.tokens;
       if (contextTokens === null || contextTokens === undefined) {
         return;
       }
@@ -275,6 +367,24 @@ export class ProactiveCompactionController {
         threshold: ctx.model.contextWindow - settings.reserveTokens,
       };
     });
+  }
+
+  /** Compaction settings, read from disk again only when a settings file changed. */
+  private async refreshCompactionSettings(): Promise<ProactiveCompactionSettings | undefined> {
+    const settingsManager = this.settingsManager;
+    if (!settingsManager) {
+      return undefined;
+    }
+    const signature = settingsFilesSignature(this.settingsPaths);
+    if (signature === undefined || signature !== this.settingsSignature) {
+      this.settingsSignature = signature;
+      await reloadSettings(settingsManager);
+      const refreshedSettings = readCompactionSettings(settingsManager);
+      if (refreshedSettings) {
+        this.cachedCompactionSettings = refreshedSettings;
+      }
+    }
+    return this.cachedCompactionSettings;
   }
 
   getCompactionSettings(): ProactiveCompactionSettings | undefined {
