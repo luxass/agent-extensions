@@ -35,6 +35,8 @@ export type WorkerRequest =
       now: number;
       /** Most hits per session file. Undefined for no cap. */
       perSessionLimit: number | undefined;
+      /** Session file whose hits are left out. Undefined to keep every file. */
+      excludeSessionFile: string | undefined;
     }
   | {
       /** Reads one item's full text, for copying or inserting a match. */

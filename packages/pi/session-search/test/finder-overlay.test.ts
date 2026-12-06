@@ -192,6 +192,7 @@ describe("FinderOverlay", () => {
 interface SearchCall {
   queryText: string;
   roleFilter: RoleFilter;
+  excludeSessionFile: string | undefined;
   resolve: (reply: IndexSearchReply | undefined) => void;
   reject: (error: Error) => void;
 }
@@ -215,9 +216,16 @@ function controlledIndex(options: { running?: boolean } = {}) {
   });
   const index = {
     searcher: {
-      search: (queryText: string, roleFilter: RoleFilter) =>
+      search: (
+        queryText: string,
+        roleFilter: RoleFilter,
+        _limit: number,
+        _perSessionLimit?: number,
+        _now?: number,
+        excludeSessionFile?: string,
+      ) =>
         new Promise<IndexSearchReply | undefined>((resolve, reject) => {
-          searches.push({ queryText, roleFilter, resolve, reject });
+          searches.push({ queryText, roleFilter, excludeSessionFile, resolve, reject });
         }),
     },
     updater: {
@@ -970,6 +978,22 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
     assert.ok(hit !== "open" && hit !== undefined);
     assert.equal(hit.entryId, "u1");
     assert.equal(hit.sessionFile, undefined);
+  });
+
+  it("asks the index to leave out the open session's file", async () => {
+    const saved = await mergedOverlay({ query: "deploy", entries: [], indexHits: [] });
+    assert.equal(saved.control.searches[0]?.excludeSessionFile, "/tmp/s.jsonl");
+    saved.overlay.dispose();
+
+    // An unsaved session has no file; its indexed copies are dropped by session id.
+    const unsaved = await mergedOverlay({
+      query: "deploy",
+      entries: [],
+      indexHits: [],
+      sessionFile: null,
+    });
+    assert.equal(unsaved.control.searches[0]?.excludeSessionFile, undefined);
+    unsaved.overlay.dispose();
   });
 
   it("drops a late index reply even though the open session could answer it", async () => {

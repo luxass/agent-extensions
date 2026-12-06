@@ -308,6 +308,8 @@ export class IndexSearcher {
   /**
    * `perSessionLimit` caps the hits of each session file; undefined for no cap.
    * `now` is the time relative since: and until: values count back from.
+   * `excludeSessionFile` leaves that session's hits out, so the limit fills
+   * from other sessions.
    */
   search(
     queryText: string,
@@ -315,6 +317,7 @@ export class IndexSearcher {
     limit: number,
     perSessionLimit?: number,
     now: number = Date.now(),
+    excludeSessionFile?: string,
   ): Promise<IndexSearchReply | undefined> {
     if (this.crashMessage !== undefined) {
       return Promise.reject(new Error(this.crashMessage));
@@ -336,6 +339,7 @@ export class IndexSearcher {
         limit,
         now,
         perSessionLimit,
+        excludeSessionFile,
       });
     });
   }

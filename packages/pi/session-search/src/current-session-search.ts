@@ -69,6 +69,11 @@ export class CurrentSessionSearcher {
     this.items = items;
   }
 
+  /** The open session's file. Undefined for a session that has not been saved. */
+  get sessionFile(): string | undefined {
+    return this.snapshot.sessionFile;
+  }
+
   /**
    * Key of this session in grouped results, the same as the picker's group
    * key: the session file, or the session id when there is no file.

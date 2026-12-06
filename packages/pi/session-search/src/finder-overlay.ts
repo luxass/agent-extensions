@@ -166,6 +166,8 @@ export interface MergedHits {
  * Replaces the index's hits of the open session with `current`, searched in
  * memory, so its newest messages show before the index has them and nothing
  * is listed twice. Both lists are newest first, and so is the merged list.
+ * The index search already leaves out the open session's file; this also
+ * drops an indexed copy of a session that has no file yet, found by its id.
  */
 export function mergeCurrentSessionHits(
   indexHits: readonly SearchHit[],
@@ -392,6 +394,8 @@ export class FinderOverlay implements Component, Focusable {
         INDEX_RESULT_LIMIT,
         INDEX_PER_SESSION_LIMIT,
         now,
+        // Its hits are searched in memory below, so the index's limit goes to other sessions.
+        this.options.current.sessionFile,
       )
       .then(
         (reply) => {

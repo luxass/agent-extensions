@@ -134,6 +134,25 @@ describe("index worker", () => {
     }
   });
 
+  it("carries the excluded session file to the worker", async () => {
+    const searcher = new IndexSearcher(location);
+    try {
+      const all = await searcher.search("worker", "all", 10);
+      assert.ok((all?.hits.length ?? 0) > 0);
+      const excluded = await searcher.search(
+        "worker",
+        "all",
+        10,
+        undefined,
+        Date.now(),
+        sessionFile,
+      );
+      assert.deepEqual(excluded?.hits, []);
+    } finally {
+      searcher.close();
+    }
+  });
+
   it("resolves a superseded search to undefined", async () => {
     const searcher = new IndexSearcher(location);
     try {
