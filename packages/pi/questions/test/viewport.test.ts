@@ -1,7 +1,23 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import type { TuiMouseEvent } from "@earendil-works/pi-tui";
+
 import { imageLineWidth, Viewport } from "../src/viewport.ts";
+
+const CLICK: TuiMouseEvent = {
+  type: "click",
+  button: "left",
+  x: 0,
+  y: 0,
+  width: 10,
+  height: 3,
+  screenX: 0,
+  screenY: 0,
+  shift: false,
+  alt: false,
+  ctrl: false,
+};
 
 /** A Kitty image line that draws across `rows` rows below it, as pi-tui's Image renders it. */
 function kittyLine(rows: number): string {
@@ -31,18 +47,40 @@ describe("Viewport images", () => {
     assert.deepEqual(view(iterm2, 4, 1), iterm2.slice(1));
   });
 
-  test("names a Kitty image cut at the top on its first visible row", () => {
-    assert.deepEqual(view(["a", kittyLine(3), "", "", "b"], 2, 2), ["[cut]", ""]);
+  test("names a Kitty image cut at the top, then shows the lines after it", () => {
+    assert.deepEqual(view(["a", kittyLine(3), "", "", "b"], 2, 2), ["[cut]", "b"]);
   });
 
-  test("names a Kitty image cut at the bottom in place of its line", () => {
-    assert.deepEqual(view(["a", kittyLine(3), "", "", "b"], 3, 0), ["a", "[cut]", ""]);
+  test("names a Kitty image cut at the bottom in place of all its rows", () => {
+    assert.deepEqual(view(["a", kittyLine(3), "", "", "b", "c"], 3, 0), ["a", "[cut]", "b"]);
   });
 
-  test("names an iTerm2 image cut at the bottom and drops its line when cut at the top", () => {
+  test("names an iTerm2 image cut at the bottom or the top in place of all its rows", () => {
     const lines = ["a", "", "", iterm2Line(3), "b"];
     assert.deepEqual(view(lines, 2, 0), ["a", "[cut]"]);
-    assert.deepEqual(view(lines, 2, 2), ["[cut]", ""]);
+    assert.deepEqual(view(lines, 2, 2), ["[cut]", "b"]);
+  });
+
+  test("pads only after the last line once a cut image leaves nothing to show", () => {
+    assert.deepEqual(view(["a", "b", kittyLine(3), "", ""], 3, 1), ["b", "[cut]", ""]);
+  });
+
+  test("routes a click below a cut image to the line shown there", () => {
+    const clicked: number[] = [];
+    const lines = ["a", kittyLine(3), "", "", "b"];
+    const content = {
+      render: () => lines,
+      handleMouse: (event: TuiMouseEvent) => {
+        clicked.push(event.y);
+        return { handled: true };
+      },
+      invalidate() {},
+    };
+    const viewport = new Viewport(content, () => {});
+    viewport.maxHeight = 3;
+    viewport.render(10);
+    viewport.handleMouse({ ...CLICK, y: 2 });
+    assert.deepEqual(clicked, [4]);
   });
 });
 

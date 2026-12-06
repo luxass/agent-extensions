@@ -11,10 +11,6 @@ const ITERM2_PREFIX = "\u001b]1337;File=";
 const KITTY_CONTROLS = /\u001b_G([^;\u001b]*)/u;
 // oxlint-disable-next-line no-control-regex -- iTerm2 image lines start by moving the cursor up.
 const MOVE_UP_AT_END = /\u001b\[(\d+)A$/u;
-// oxlint-disable-next-line no-control-regex -- removing image sequences is the point.
-const KITTY_SEQUENCES = /\u001b_G[^\u001b]*\u001b\\/gu;
-// oxlint-disable-next-line no-control-regex -- removing image sequences is the point.
-const ITERM2_SEQUENCES = /(?:\u001b\[\d+A)?\u001b\]1337;File=[^\u0007]*\u0007/gu;
 
 /** Where an image line draws, relative to the line and its first column. */
 interface ImageLineExtent {
@@ -71,11 +67,6 @@ export function imageLineWidth(line: string): number | undefined {
   return extent.startCol + (extent.movesCursor ? extent.columns : 0);
 }
 
-/** Removes Kitty and iTerm2 image sequences from a line, keeping its text. */
-function stripImageSequences(line: string): string {
-  return line.replaceAll(KITTY_SEQUENCES, "").replaceAll(ITERM2_SEQUENCES, "");
-}
-
 /** Bounds a ScrollView inside a custom editor component, including mouse routing. */
 export class Viewport extends ScrollView {
   maxHeight = 1;
@@ -83,6 +74,8 @@ export class Viewport extends ScrollView {
   followLine?: (lines: readonly string[]) => number | undefined;
   /** The line shown in place of an image that the viewport would cut. */
   cutImage: () => string = () => "";
+  /** The content line that each visible row shows, for mouse routing. */
+  private rowLines: number[] = [];
   private readonly requestRender: () => void;
 
   constructor(content: Component, requestRender: () => void) {
@@ -100,29 +93,50 @@ export class Viewport extends ScrollView {
       if (focusLine < this.scrollTop) this.scrollTo(focusLine);
       else if (focusLine >= this.scrollTop + height) this.scrollTo(focusLine - height + 1);
     }
-    const visible = lines.slice(this.scrollTop, this.scrollTop + height);
+    const visible = this.visibleLines(lines, height);
     while (visible.length < height) visible.push("");
-    this.replaceCutImages(lines, visible);
     return visible;
   }
 
   /**
-   * A terminal draws an image whole, from one line across several rows. An image that the
-   * viewport cuts would cover the rows around the viewport, or vanish without a trace, so
-   * its first visible row shows `cutImage()` instead and its other rows stay blank.
+   * The `height` lines from the scroll position. A terminal draws an image whole, from one line
+   * across several rows. An image that the viewport would cut would cover the rows around the
+   * viewport, or vanish without a trace, so one `cutImage()` line replaces all of its rows and
+   * the lines after the image follow it. The scroll position still counts the image's rows, so
+   * scrolling until the whole image is in view shows it.
    */
-  private replaceCutImages(lines: readonly string[], visible: string[]): void {
-    const top = this.scrollTop;
-    const bottom = top + visible.length;
+  private visibleLines(lines: readonly string[], height: number): string[] {
+    // The last row of each image, by its first row.
+    const imageEnds = new Map<number, number>();
     lines.forEach((line, index) => {
       const extent = imageLineExtent(line);
-      if (!extent) return;
-      const first = index + extent.firstRow;
-      const last = index + extent.lastRow;
-      if (last < top || first >= bottom || (first >= top && last < bottom)) return;
-      if (index >= top && index < bottom) visible[index - top] = stripImageSequences(line);
-      visible[Math.max(first, top) - top] = this.cutImage();
+      if (extent) imageEnds.set(Math.max(0, index + extent.firstRow), index + extent.lastRow);
     });
+    const visible: string[] = [];
+    this.rowLines = [];
+    const show = (line: string, index: number) => {
+      visible.push(line);
+      this.rowLines.push(index);
+    };
+    let index = this.scrollTop;
+    for (const [first, last] of imageEnds) {
+      // An image that starts above the viewport and ends inside it.
+      if (first < index && last >= index) {
+        show(this.cutImage(), first);
+        index = last + 1;
+      }
+    }
+    while (visible.length < height && index < lines.length) {
+      const last = imageEnds.get(index);
+      if (last !== undefined && visible.length + last - index >= height) {
+        show(this.cutImage(), index);
+        index = last + 1;
+      } else {
+        show(lines[index]!, index);
+        index += 1;
+      }
+    }
+    return visible;
   }
 
   override handleMouse(event: TuiMouseEvent) {
@@ -131,7 +145,7 @@ export class Viewport extends ScrollView {
     // then let the child containers route the event to their buttons or editor.
     return super.handleMouse({
       ...event,
-      y: event.y + this.scrollTop,
+      y: this.rowLines[event.y] ?? event.y + this.scrollTop,
       height: this.totalLines,
     });
   }
