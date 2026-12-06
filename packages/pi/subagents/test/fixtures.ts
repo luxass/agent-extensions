@@ -33,14 +33,14 @@ export function sampleRecord(fields: Partial<SubagentRecord> = {}): SubagentReco
   };
 }
 
-/** A long Markdown answer with a code fence before its first line of words. */
+/** A long Markdown answer that starts with a blank line and a code fence marker. */
 export function sampleAnswer(paragraphs = 40): string {
   const body = Array.from(
     { length: paragraphs },
     (_, index) =>
       `Finding ${index + 1}: the **session token** in \`auth/${index}.ts\` is checked twice.`,
   );
-  return ["```", "ignored fence", "```", ...body].join("\n");
+  return ["", "```", ...body, "```"].join("\n");
 }
 
 type AssistantEvent = Extract<AgentSessionEvent, { type: "message_end" }>;
