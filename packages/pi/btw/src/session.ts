@@ -291,11 +291,12 @@ export async function createSideSession({
   return session;
 }
 
-/** Asks `model`, the side thread's model, to summarize the side thread for the main chat. */
+/** Asks the side thread's model for a summary and reports its response before checking for errors. */
 export async function summarize(
-  ctx: ExtensionContext,
+  ctx: Pick<ExtensionContext, "modelRegistry">,
   model: Model<Api>,
   thread: Exchange[],
+  onResponse: (response: AssistantMessage) => void,
 ): Promise<string> {
   const transcript = thread
     .map(({ question, answer }) => `User: ${question}\n\nAssistant: ${answerText(answer)}`)
@@ -304,6 +305,7 @@ export async function summarize(
     systemPrompt: SUMMARY_PROMPT,
     messages: [{ role: "user", content: transcript, timestamp: Date.now() }],
   });
+  onResponse(response);
   if (response.stopReason === "error" || response.stopReason === "aborted") {
     throw new Error(response.errorMessage ?? "Summary failed");
   }

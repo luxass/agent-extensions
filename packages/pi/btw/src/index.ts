@@ -15,6 +15,7 @@ import {
   type Exchange,
 } from "./session";
 import { getBtwModel, getBtwTools, type BtwModelSelection, type BtwToolName } from "./settings.ts";
+import { recordBtwUsage } from "./usage.ts";
 
 const EXCHANGE_ENTRY = "btw-exchange";
 const RESET_ENTRY = "btw-reset";
@@ -69,8 +70,12 @@ export default function btw(pi: ExtensionAPI) {
                 tools,
                 setup,
               });
-              // Thinking deltas and other events that show nothing new skip the render.
               side.subscribe((event) => {
+                // Count every new response, including tool-call rounds and reported usage on abort.
+                if (event.type === "message_end" && event.message.role === "assistant") {
+                  recordBtwUsage(pi, event.message, "Side question");
+                }
+                // Thinking deltas and other events that show nothing new skip the render.
                 if (trackSideEvent(state.pending, event)) tui.requestRender();
               });
             }
@@ -121,7 +126,9 @@ export default function btw(pi: ExtensionAPI) {
     if (model == null) throw new Error("No model selected");
     ctx.ui.notify("Summarizing side thread…");
     // The side thread's model writes the summary, matching the model that held the conversation.
-    const summary = await summarize(ctx, model, state.thread);
+    const summary = await summarize(ctx, model, state.thread, (response) => {
+      recordBtwUsage(pi, response, "Summary");
+    });
     pi.sendUserMessage(`Summary of a side conversation:\n\n${summary}`, { deliverAs: "followUp" });
     reset();
   }
