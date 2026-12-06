@@ -1,8 +1,43 @@
+import { writeFile } from "node:fs/promises";
+import { crc32, deflateSync } from "node:zlib";
+
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS, type TuiMouseEvent } from "@earendil-works/pi-tui";
 
 import { QuestionDialog } from "../src/dialog.ts";
-import type { QuestionResult, Questions } from "../src/questions.ts";
+import type { OptionImages, QuestionResult, Questions } from "../src/questions.ts";
+
+/** One PNG chunk: length, type, data, and the CRC of type and data. */
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(crc32(body));
+  return Buffer.concat([length, body, checksum]);
+}
+
+/** A valid black grayscale PNG of the given size in pixels. */
+export function pngBytes(width: number, height: number): Buffer {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  // Bit depth 8, grayscale. Compression, filter, and interlace methods stay 0.
+  header[8] = 8;
+  // Each row starts with its filter type, 0.
+  const pixels = Buffer.alloc((width + 1) * height);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(pixels)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** Writes a small PNG to `file`. */
+export async function writePng(file: string, width = 40, height = 20): Promise<void> {
+  await writeFile(file, pngBytes(width, height));
+}
 
 /** Key sequences the dialog reads with Pi's default keybindings. */
 export const KEYS = {
@@ -108,6 +143,8 @@ const GLOBAL_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
 export interface DialogSetup {
   params?: Questions;
+  images?: OptionImages;
+  overlay?: boolean;
   /** Terminal rows. */
   rows?: number;
 }
@@ -119,6 +156,8 @@ export function openDialog(setup: DialogSetup = {}) {
   let result: QuestionResult | undefined;
   const dialog = new QuestionDialog({
     params: setup.params ?? sampleQuestions(),
+    images: setup.images,
+    overlay: setup.overlay,
     tui: { terminal: { rows: setup.rows ?? 40 }, requestRender() {} } as never,
     theme: counter.theme,
     keybindings: new KeybindingsManager(TUI_KEYBINDINGS),
