@@ -121,6 +121,38 @@ class Button extends MouseRegion {
   }
 }
 
+/** A container that reports its height each time it renders. */
+class MeasuredContainer extends Container {
+  private readonly onRender: (height: number) => void;
+
+  constructor(onRender: (height: number) => void) {
+    super();
+    this.onRender = onRender;
+  }
+
+  override render(width: number): readonly string[] {
+    const lines = super.render(width);
+    this.onRender(lines.length);
+    return lines;
+  }
+}
+
+/**
+ * Renders `component` once at `width`, whatever width it is asked for. HStack renders each
+ * child twice, first at the full width to measure it, and the divider needs both panes' heights.
+ * Every entry here has a fixed basis, so they can all share one render per frame.
+ */
+function renderedOnce(component: Component, width: number): Component {
+  let lines: readonly string[] | undefined;
+  return {
+    render: () => (lines ??= component.render(width)),
+    invalidate: () => {
+      lines = undefined;
+      component.invalidate();
+    },
+  };
+}
+
 export class QuestionDialog implements Component, Focusable {
   private readonly options: DialogOptions;
   private readonly tabs: Tab[];
@@ -371,11 +403,19 @@ export class QuestionDialog implements Component, Focusable {
     const sideBySide = Boolean(preview && width >= 96);
     const leftWidth = sideBySide ? Math.floor(width * 0.45) : width;
     const choices = new Container();
+    // The rows above the active one. Their height is the active row's first line, which
+    // keyboard scrolling follows. Containers route mouse events to the buttons.
+    const above = new MeasuredContainer((height) => {
+      this.selectedLine = height;
+    });
+    const below = new Container();
+    choices.addChild(above);
+    choices.addChild(below);
+    let rows: Container = above;
     const add = (index: number, label: string, description?: string) => {
       const active = index === tab.row;
-      // This measurement is only for keyboard scrolling. Containers route mouse events.
-      if (active) this.selectedLine = choices.render(leftWidth).length;
-      choices.addChild(
+      if (active) rows = below;
+      rows.addChild(
         new Button({
           theme,
           label,
@@ -384,7 +424,7 @@ export class QuestionDialog implements Component, Focusable {
           onActivate: () => this.activateRow(index),
         }),
       );
-      choices.addChild(new Spacer(1));
+      rows.addChild(new Spacer(1));
     };
     question.options.forEach((option, index) => {
       const checked = tab.selected.has(index);
@@ -398,8 +438,8 @@ export class QuestionDialog implements Component, Focusable {
       this.mode === "custom" ? undefined : customText || "Write your own answer.",
     );
     if (this.mode === "custom") {
-      choices.addChild(tab.custom);
-      choices.addChild(new Spacer(1));
+      rows.addChild(tab.custom);
+      rows.addChild(new Spacer(1));
     }
     if (this.tabs.length === 1)
       add(
@@ -410,11 +450,9 @@ export class QuestionDialog implements Component, Focusable {
     else add(question.options.length + 1, "Next", "Keep this answer and move to the next tab.");
     const notes = tab.notes.getExpandedText().trim();
     if (notes)
-      choices.addChild(
-        new Text(this.wrap(`✎ Note: ${notes}`, leftWidth, "muted").join("\n"), 0, 0),
-      );
+      rows.addChild(new Text(this.wrap(`✎ Note: ${notes}`, leftWidth, "muted").join("\n"), 0, 0));
     if (this.warning)
-      choices.addChild(
+      rows.addChild(
         new Text(this.wrap(`! ${this.warning}`, leftWidth, "warning").join("\n"), 0, 0),
       );
     if (!preview) return choices;
@@ -440,18 +478,23 @@ export class QuestionDialog implements Component, Focusable {
       return layout;
     }
     const previewWidth = width - leftWidth - 3;
-    const divider: Component = {
-      render: () =>
-        Array.from(
-          { length: Math.max(choices.render(leftWidth).length, pane.render(previewWidth).length) },
-          () => theme.fg("borderAccent", " │ "),
-        ),
-      invalidate() {},
-    };
+    const left = renderedOnce(choices, leftWidth);
+    const right = renderedOnce(pane, previewWidth);
+    const divider = renderedOnce(
+      {
+        render: () =>
+          Array.from(
+            { length: Math.max(left.render(leftWidth).length, right.render(previewWidth).length) },
+            () => theme.fg("borderAccent", " │ "),
+          ),
+        invalidate() {},
+      },
+      3,
+    );
     const layout = new HStack([
-      { component: choices, basis: leftWidth, shrink: 0 },
+      { component: left, basis: leftWidth, shrink: 0 },
       { component: divider, basis: 3, shrink: 0 },
-      { component: pane, basis: previewWidth, shrink: 0 },
+      { component: right, basis: previewWidth, shrink: 0 },
     ]);
     return {
       render: (available) => layout.render(available),
@@ -505,11 +548,17 @@ export class QuestionDialog implements Component, Focusable {
     if (this.warning) lines.push("", ...this.wrap(this.warning, width, "warning"));
     lines.push("");
     const content = new Container();
-    content.addChild(new Text(lines.join("\n"), 0, 0));
+    // The rows above the active button. Their height is its first line, for keyboard scrolling.
+    const above = new MeasuredContainer((height) => {
+      this.selectedLine = height;
+    });
+    const below = new Container();
+    content.addChild(above);
+    content.addChild(below);
+    above.addChild(new Text(lines.join("\n"), 0, 0));
     ["Submit answers", "Cancel questionnaire"].forEach((label, index) => {
       const active = index === this.reviewRow;
-      if (active) this.selectedLine = content.render(width).length;
-      content.addChild(
+      (index < this.reviewRow ? above : below).addChild(
         new Button({
           theme: this.options.theme,
           label,
