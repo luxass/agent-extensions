@@ -1,5 +1,11 @@
 # @luxass/pi-btw
 
+## 0.3.1
+
+### Patch Changes
+
+- [#97](https://github.com/luxass/agent-extensions/pull/97) [`f9a73a4`](https://github.com/luxass/agent-extensions/commit/f9a73a45fb8c7285a8e0360eaf9b6857906b6a9e) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Count new side questions and summary requests in the main session's token and cost totals on Pi versions that support usage entries.
+
 ## 0.3.0
 
 ### Minor Changes
