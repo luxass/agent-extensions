@@ -1,4 +1,5 @@
-import type { AgentSessionEvent, Theme } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AgentSession, AgentSessionEvent, Theme } from "@earendil-works/pi-coding-agent";
 
 import type { SubagentRecord } from "../src/manager.ts";
 
@@ -43,10 +44,8 @@ export function sampleAnswer(paragraphs = 40): string {
   return ["", "```", ...body, "```"].join("\n");
 }
 
-type AssistantEvent = Extract<AgentSessionEvent, { type: "message_end" }>;
-
 /** An assistant reply as the events carry it. */
-export function assistantMessage(text: string): AssistantEvent["message"] {
+export function assistantMessage(text: string): AssistantMessage {
   return {
     role: "assistant",
     content: [{ type: "text", text }],
@@ -113,4 +112,36 @@ export function countingTheme(): { theme: Theme; calls: () => number; reset: () 
       calls = 0;
     },
   };
+}
+
+type TranscriptMessage = AgentSession["messages"][number];
+
+/**
+ * A transcript of `turns` turns. Each turn is an assistant reply with one `probe` tool call and
+ * the call's result. It starts with the user's prompt.
+ */
+export function sampleTranscript(turns: number, start = 0): TranscriptMessage[] {
+  const messages: TranscriptMessage[] = [
+    { role: "user", content: "Review the auth module", timestamp: start },
+  ];
+  for (let turn = 1; turn <= turns; turn++) {
+    const reply = assistantMessage(`Turn ${turn}: reading **file ${turn}**.`);
+    reply.content.push({
+      type: "toolCall",
+      id: `call-${turn}`,
+      name: "probe",
+      arguments: { path: `f${turn}.ts` },
+    });
+    reply.stopReason = "toolUse";
+    reply.timestamp = start + turn * 10;
+    messages.push(reply, {
+      role: "toolResult",
+      toolCallId: `call-${turn}`,
+      toolName: "probe",
+      content: [{ type: "text", text: `contents of f${turn}.ts` }],
+      isError: false,
+      timestamp: start + turn * 10 + 5,
+    });
+  }
+  return messages;
 }

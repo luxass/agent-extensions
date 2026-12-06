@@ -36,6 +36,8 @@ const OSC_SEQUENCES = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 interface Block {
   component: Component;
   toolCallId?: string;
+  /** The lines the component returned last, and the same lines without OSC sequences. */
+  drawn?: { source: readonly string[]; lines: readonly string[] };
 }
 
 /** The transcript lines of one tool call, so the tool cursor can scroll to it. */
@@ -45,14 +47,46 @@ interface ToolRow {
   toolCallId: string;
 }
 
+/** The transcript as last laid out, kept while no block draws different lines. */
+interface Layout {
+  width: number;
+  selectedToolId: string | undefined;
+  blocks: readonly Block[];
+  parts: (readonly string[])[];
+  lines: readonly string[];
+  toolRows: ToolRow[];
+}
+
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((line, index) => line === b[index]);
+}
+
+/**
+ * Whether two transcripts hold the same message at one position. A saved conversation is read
+ * from its file, so its messages are new objects with the same role and time as the live ones.
+ */
+function sameMessage(a: TranscriptMessage | undefined, b: TranscriptMessage | undefined): boolean {
+  return a === b || (a?.role === b?.role && a?.timestamp === b?.timestamp);
+}
+
 /**
  * Read-only conversation of one agent, drawn with Pi's own message and tool components.
  * It follows new output while at the bottom and counts what arrives while scrolled up.
+ *
+ * Messages within a run are only appended, so the components of earlier messages are kept with
+ * their Markdown and highlighting caches, and only new messages get components. The whole
+ * transcript is built again only for another agent or run, or after compaction.
  */
 export class SubagentConversation {
   private blocks: Block[] = [];
   private tools = new Map<string, ToolExecutionComponent>();
   private toolRows: ToolRow[] = [];
+  private layout: Layout | undefined;
+  /** The agent and run the blocks belong to, as `<id>:<run>`. */
+  private builtRun: string | undefined;
+  /** How many messages of that run have blocks, and the last of them. */
+  private builtCount = 0;
+  private lastBuilt: TranscriptMessage | undefined;
   private expanded = new Set<string>();
   private allExpanded = false;
   /** The tool call the keyboard cursor is on. */
@@ -95,7 +129,7 @@ export class SubagentConversation {
     return Math.max(0, this.messageCount - this.seenMessages);
   }
 
-  /** Rebuilds the components when the selected agent or its transcript changed. */
+  /** Adds components for new messages, or rebuilds them for another agent, run, or compaction. */
   sync(record: SubagentRecord | undefined): void {
     if (record?.id !== this.recordId) {
       this.recordId = record?.id;
@@ -107,23 +141,41 @@ export class SubagentConversation {
       this.selectedToolId = undefined;
     }
     if (!record) {
-      this.blocks = [];
+      this.clearBlocks();
       this.messageCount = this.seenMessages = 0;
       return;
     }
+    const run = `${record.id}:${record.run}`;
     const messages = this.manager.transcript(record);
     const version = `${record.run}:${record.status}:${messages.length}:${record.turns}:${record.toolUses}`;
     if (version === this.version) return;
     this.version = version;
-    this.build(record, messages);
+    const appended =
+      this.builtRun === run &&
+      messages.length >= this.builtCount &&
+      sameMessage(messages[this.builtCount - 1], this.lastBuilt);
+    if (!appended) {
+      this.clearBlocks();
+      this.builtRun = run;
+    }
+    this.append(record, messages.slice(this.builtCount));
+    this.builtCount = messages.length;
+    this.lastBuilt = messages.at(-1);
     this.messageCount = messages.length;
     if (this.following) this.seenMessages = this.messageCount;
   }
 
-  private build(record: SubagentRecord, messages: readonly TranscriptMessage[]): void {
-    const markdownTheme = getMarkdownTheme();
+  private clearBlocks(): void {
     this.blocks = [];
     this.tools.clear();
+    this.builtRun = undefined;
+    this.builtCount = 0;
+    this.lastBuilt = undefined;
+  }
+
+  /** Adds components for messages after the ones already built. Results go to their tool calls. */
+  private append(record: SubagentRecord, messages: readonly TranscriptMessage[]): void {
+    const markdownTheme = getMarkdownTheme();
     for (const message of messages) {
       if (message.role === "user") {
         const text = cleanSubagentText(subagentMessageText(message.content));
@@ -248,25 +300,64 @@ export class SubagentConversation {
     this.scrollTo(Number.MAX_SAFE_INTEGER);
   }
 
-  /** Renders exactly `height` lines. The last column is the scrollbar. */
-  render(width: number, height: number): string[] {
-    const contentWidth = Math.max(1, width - 1);
+  /** The lines a block draws, without OSC sequences. They are cleaned only when they change. */
+  private blockLines(block: Block, width: number): readonly string[] {
+    const source = block.component.render(width);
+    const drawn = block.drawn;
+    if (drawn?.source === source) return drawn.lines;
+    // Some tool renderers return a new array on every frame, often with the same lines.
+    if (drawn && sameLines(drawn.source, source)) {
+      drawn.source = source;
+      return drawn.lines;
+    }
+    const lines = source.map((line) => line.replace(OSC_SEQUENCES, ""));
+    block.drawn = { source, lines };
+    return lines;
+  }
+
+  /** Every block's lines with separators. Laid out again only when some block's lines change. */
+  private layOut(width: number): Layout {
+    const parts = this.blocks.map((block) => this.blockLines(block, width));
+    const previous = this.layout;
+    if (
+      previous?.width === width &&
+      previous.selectedToolId === this.selectedToolId &&
+      previous.blocks === this.blocks &&
+      previous.parts.length === parts.length &&
+      parts.every((part, index) => part === previous.parts[index])
+    ) {
+      return previous;
+    }
     const lines: string[] = [];
-    this.toolRows = [];
-    for (const block of this.blocks) {
+    const toolRows: ToolRow[] = [];
+    this.blocks.forEach((block, index) => {
       // The line above a block separates it from the block before. On the selected tool call it
       // holds the cursor mark.
       const selected = block.toolCallId !== undefined && block.toolCallId === this.selectedToolId;
       if (selected) lines.push(this.theme.fg("accent", "› selected tool call"));
       else if (lines.length) lines.push("");
       const start = lines.length;
-      lines.push(
-        ...block.component.render(contentWidth).map((line) => line.replace(OSC_SEQUENCES, "")),
-      );
+      for (const line of parts[index] ?? []) lines.push(line);
       if (block.toolCallId)
-        this.toolRows.push({ start, end: lines.length, toolCallId: block.toolCallId });
-    }
-    if (!lines.length) lines.push(this.theme.fg("dim", "No messages yet."));
+        toolRows.push({ start, end: lines.length, toolCallId: block.toolCallId });
+    });
+    this.layout = {
+      width,
+      selectedToolId: this.selectedToolId,
+      blocks: this.blocks,
+      parts,
+      lines,
+      toolRows,
+    };
+    return this.layout;
+  }
+
+  /** Renders exactly `height` lines. The last column is the scrollbar. */
+  render(width: number, height: number): string[] {
+    const contentWidth = Math.max(1, width - 1);
+    const layout = this.layOut(contentWidth);
+    this.toolRows = layout.toolRows;
+    const lines = layout.lines.length ? layout.lines : [this.theme.fg("dim", "No messages yet.")];
 
     const marker = !this.following && this.unseen > 0;
     this.page = Math.max(1, height - (marker ? 1 : 0));
@@ -297,6 +388,10 @@ export class SubagentConversation {
   }
 
   invalidate(): void {
-    for (const block of this.blocks) block.component.invalidate();
+    this.layout = undefined;
+    for (const block of this.blocks) {
+      block.component.invalidate();
+      block.drawn = undefined;
+    }
   }
 }
