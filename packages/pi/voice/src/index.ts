@@ -8,19 +8,20 @@ import {
 import { Key } from "@earendil-works/pi-tui";
 import {
   createRecorder,
+  createTranscriber,
   getActiveProfile,
   loadVoiceSettings,
   runDoctor,
   saveVoiceSettings,
-  transcribe,
   type DoctorCheck,
   type DoctorCheckId,
   type Recorder,
   type VoiceSettings,
 } from "@luxass/agent-voice";
 
-import { pickLocalModel, promptProfile } from "./profile";
-import { promptInputDevice, promptSetup } from "./setup";
+import { pickLocalModel, promptProfile } from "./profile.ts";
+import { promptInputDevice, promptSetup } from "./setup.ts";
+import { createTranscriberCache } from "./transcriber-cache.ts";
 
 const SUBCOMMANDS = [
   { value: "record", description: "start/stop recording, transcribe on stop" },
@@ -56,12 +57,39 @@ function statusText(settings: VoiceSettings, state = "idle"): string {
   return `voice ${state} · ${name} · ${model} · ${settings.inputDevice?.name ?? "system default"}`;
 }
 
-export default function voice(pi: ExtensionAPI) {
+/**
+ * The agent-voice functions that reach the microphone, the model, or the system.
+ * Tests replace them with fakes.
+ */
+export interface VoiceDependencies {
+  createRecorder: typeof createRecorder;
+  createTranscriber: typeof createTranscriber;
+  runDoctor: typeof runDoctor;
+}
+
+const DEFAULT_DEPENDENCIES: VoiceDependencies = { createRecorder, createTranscriber, runDoctor };
+
+/**
+ * Build the Pi extension. The default export uses the real agent-voice functions.
+ *
+ * @param {VoiceDependencies} dependencies - Recorder, transcriber, and doctor implementations.
+ * @returns The extension factory that Pi calls.
+ */
+export function createVoiceExtension(
+  dependencies: VoiceDependencies = DEFAULT_DEPENDENCIES,
+): (pi: ExtensionAPI) => void {
+  return (pi) => voice(pi, dependencies);
+}
+
+export default createVoiceExtension();
+
+function voice(pi: ExtensionAPI, dependencies: VoiceDependencies): void {
   const path = process.env.AGENT_VOICE_SETTINGS ?? join(getAgentDir(), "voice-settings.json");
   let configuration = loadVoiceSettings(path);
   let recorder: Recorder | undefined;
   let recording: { settings: VoiceSettings; recorder: Recorder } | undefined;
   let busy = false;
+  const transcribers = createTranscriberCache(dependencies.createTranscriber);
 
   function setupMessage(): string {
     return [
@@ -73,6 +101,8 @@ export default function voice(pi: ExtensionAPI) {
   function save(settings: VoiceSettings): void {
     saveVoiceSettings(path, settings);
     configuration = { settings, errors: [] };
+    // Free a local model that the new profile or model no longer uses.
+    transcribers.keepOnly(settings.profiles[settings.activeProfile]);
   }
 
   function showStatus(ui: ExtensionContext["ui"], settings: VoiceSettings, state?: string): void {
@@ -91,7 +121,7 @@ export default function voice(pi: ExtensionAPI) {
 
     const draft = await promptSetup(ctx.ui, configuration.settings);
     if (draft == null) return;
-    const checks = await runDoctor(draft);
+    const checks = await dependencies.runDoctor(draft);
     save(draft);
     const ready = checks.every(({ ok }) => ok);
     showStatus(ctx.ui, draft, ready ? "ready" : "needs setup");
@@ -121,7 +151,10 @@ export default function voice(pi: ExtensionAPI) {
         showStatus(ctx.ui, active.settings, "transcribing…");
         try {
           const audio = await active.recorder.stop();
-          const text = await transcribe(audio, getActiveProfile(active.settings).transcription);
+          const text = await transcribers.transcribe(
+            audio,
+            getActiveProfile(active.settings).transcription,
+          );
           ctx.ui.pasteToEditor(text);
           ctx.ui.notify("Transcription pasted into the composer", "info");
         } finally {
@@ -135,7 +168,7 @@ export default function voice(pi: ExtensionAPI) {
         await offerSetup(ctx, setupMessage());
         return;
       }
-      const checks = await runDoctor(settings);
+      const checks = await dependencies.runDoctor(settings);
       if (checks.some(({ ok }) => !ok)) {
         await offerSetup(ctx, formatChecks(checks.filter(({ ok }) => !ok)));
         return;
@@ -143,7 +176,7 @@ export default function voice(pi: ExtensionAPI) {
 
       const active = {
         settings: structuredClone(settings),
-        recorder: (recorder ??= await createRecorder()),
+        recorder: (recorder ??= await dependencies.createRecorder()),
       };
       recording = active;
       showStatus(ctx.ui, active.settings, "starting…");
@@ -162,6 +195,8 @@ export default function voice(pi: ExtensionAPI) {
         throw error;
       }
       if (!active.recorder.isRecording) return;
+      // Load the model while the user speaks. Nothing loads until the first recording.
+      transcribers.warm(getActiveProfile(active.settings).transcription);
       showStatus(ctx.ui, active.settings);
       ctx.ui.notify(
         `Recording from ${active.settings.inputDevice?.name ?? "system default"}… run again to transcribe`,
@@ -266,7 +301,7 @@ export default function voice(pi: ExtensionAPI) {
         }
 
         case "doctor": {
-          const checks = await runDoctor(settings);
+          const checks = await dependencies.runDoctor(settings);
           ctx.ui.notify(formatChecks(checks), checks.every(({ ok }) => ok) ? "info" : "warning");
           return;
         }
@@ -301,6 +336,7 @@ export default function voice(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async () => {
     recording = undefined;
+    transcribers.dispose();
     await recorder?.cancel();
   });
 }
