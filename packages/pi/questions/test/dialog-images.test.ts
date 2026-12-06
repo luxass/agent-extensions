@@ -132,17 +132,6 @@ describe("question dialog images in a terminal that draws them", () => {
     assert.ok(lines.every((line) => !line.includes(KITTY)));
   });
 
-  test("replaces an image that does not fit with a line naming it", () => {
-    useTerminal("kitty");
-    // The image's first rows fit below the choices. The rest would cover the dialog's border.
-    const lines = renderImages({ rows: 50 });
-    assert.ok(lines.every((line) => !line.includes(KITTY)));
-    rowOf(lines, "[image: bars.png · p to view]");
-    for (const line of lines) assert.equal(visibleWidth(line), SIDE_BY_SIDE);
-    // Scrolling to the end brings the whole image into view.
-    rowOf(renderImages({ keys: [KEYS.end], rows: 50 }), KITTY);
-  });
-
   test("shows the image above the Markdown in the full preview", () => {
     useTerminal("kitty");
     const lines = renderImages({ keys: ["p"], rows: 40 });
@@ -176,6 +165,105 @@ describe("question dialog images in a terminal that draws them", () => {
     assert.ok(
       rowOf(lines, "[image unavailable: pie.png: file not found]") < rowOf(lines, "Shares of 100%"),
     );
+  });
+});
+
+/** Two charts with 3:2 images and short previews, like the matplotlib charts a model draws. */
+function chartQuestions(): Questions {
+  return {
+    questions: [
+      {
+        question: "Which chart should the report use?",
+        header: "Chart",
+        options: [
+          {
+            label: "Bar chart",
+            description: "Compare totals.",
+            image: "bars.png",
+            preview: "- **Bars** sort by total.\n- March is the tallest.",
+          },
+          {
+            label: "Line chart",
+            description: "Show the trend.",
+            image: "lines.png",
+            preview: "The **trend** rises.",
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const CHART = pngBytes(600, 400).toString("base64");
+const CHART_IMAGES = new Map<string, OptionImage>(
+  ["bars.png", "lines.png"].map((name) => [
+    name,
+    { path: name, name, data: CHART, mimeType: "image/png" },
+  ]),
+);
+
+/** A wide terminal, as in the report. 48 rows leave the dialog's body 27 rows. */
+const WIDE = 165;
+const TALL = 48;
+
+/** The chart dialog's lines after `keys`. */
+function renderCharts(rows: number, keys: string[] = []) {
+  const { dialog } = openDialog({ params: chartQuestions(), images: CHART_IMAGES, rows });
+  let lines = dialog.render(WIDE);
+  for (const key of keys) {
+    dialog.handleInput(key);
+    lines = dialog.render(WIDE);
+  }
+  for (const line of lines) assert.equal(visibleWidth(line), WIDE);
+  return lines;
+}
+
+/** How many rows the dialog's Kitty image covers. */
+function imageRows(lines: readonly string[]): number {
+  return Number(/,r=(\d+)/u.exec(lines[rowOf(lines, KITTY)]!)?.[1]);
+}
+
+/** Whether a dialog row shows nothing between its borders. */
+function isBlank(line: string): boolean {
+  // oxlint-disable-next-line no-control-regex -- the test compares text without SGR codes.
+  return /^│ +│$/u.test(line.replaceAll(/\u001b\[[\d;]*m/gu, ""));
+}
+
+describe("question dialog images in the rows the dialog leaves free", () => {
+  test("fits the image between the choices and its preview in a wide terminal", () => {
+    useTerminal("kitty");
+    const lines = renderCharts(TALL);
+    assert.ok(lines.every((line) => !line.includes("[image:")));
+    const image = rowOf(lines, KITTY);
+    const rows = imageRows(lines);
+    assert.ok(rows >= 4);
+    // A blank row separates the image from the preview, which shows whole above the help line.
+    assert.equal(rowOf(lines, "Bars sort by total"), image + rows + 1);
+    assert.ok(rowOf(lines, "March is the tallest") < rowOf(lines, "Enter choose"));
+    // The whole body fits, so the border shows no scroll position.
+    assert.ok(!lines.at(-1)!.includes("/"));
+  });
+
+  test("names the image when too few rows are free, with the preview right after it", () => {
+    useTerminal("kitty");
+    // 36 rows leave the body 19 rows: the choices and the preview's title take 16 of them.
+    const lines = renderCharts(36);
+    assert.ok(lines.every((line) => !line.includes(KITTY)));
+    const standIn = rowOf(lines, "[image: bars.png · p to view]");
+    // The usual blank row before the preview, and none of the image's rows.
+    assert.ok(isBlank(lines[standIn + 1]!));
+    assert.equal(rowOf(lines, "Bars sort by total"), standIn + 2);
+  });
+
+  test("gives the image a third of the terminal in the full preview, with the same ID", () => {
+    useTerminal("kitty");
+    const { dialog } = openDialog({ params: chartQuestions(), images: CHART_IMAGES, rows: TALL });
+    const stacked = dialog.render(WIDE);
+    dialog.handleInput("p");
+    const full = dialog.render(WIDE);
+    assert.equal(imageRows(full), TALL / 3);
+    assert.ok(rowOf(full, KITTY) + imageRows(full) < rowOf(full, "Bars sort by total"));
+    assert.equal(imageId(full), imageId(stacked));
   });
 });
 

@@ -51,7 +51,7 @@ interface DialogOptions {
 
 type Option = Question["options"][number];
 
-/** An option's picture, sized for the terminal height it was created for. */
+/** An option's picture, sized for the rows it was created for. */
 interface Picture {
   maxHeight: number;
   image: Image;
@@ -59,6 +59,9 @@ interface Picture {
 
 /** The widest an option's picture gets, in cells. Pi uses the same default for tool images. */
 const PICTURE_WIDTH = 60;
+
+/** The fewest rows a picture gets. With fewer free rows, a line of text stands in for it. */
+const PICTURE_MIN_ROWS = 4;
 
 type Mode = "custom" | "notes" | "preview" | "question" | undefined;
 
@@ -434,25 +437,36 @@ export class QuestionDialog implements Component, Focusable {
     return { render: (width) => this.wrap(text, width, color), invalidate() {} };
   }
 
-  /** The image at `path` as a picture, or the line of text that stands in for it. */
-  private imageComponent(path: string): Component {
+  /**
+   * The image at `path` as a picture at most `rows` rows tall, or the line of text that stands
+   * in for it: without terminal support, for an image that failed to load, and when `rows` is
+   * too few for a picture.
+   */
+  private imageComponent(path: string, rows: number): Component {
     const { theme, tui } = this.options;
     const image = this.loadedImage(path);
     if ("problem" in image)
       return this.textLine(`[image unavailable: ${image.path}: ${image.problem}]`, "warning");
     if (!this.drawsPictures) return this.textLine(`[image: ${image.name}]`, "muted");
-    // A third of the terminal fits the full preview with room for text below it.
-    const maxHeight = Math.max(4, Math.floor(tui.terminal.rows / 3));
+    if (rows < PICTURE_MIN_ROWS) return this.textLine(this.imageStandIn(image.name), "muted");
+    // At most a third of the terminal, so the full preview has room for text below it.
+    const maxHeight = Math.min(rows, Math.max(PICTURE_MIN_ROWS, Math.floor(tui.terminal.rows / 3)));
     let picture = this.pictures.get(path);
     if (picture?.maxHeight !== maxHeight) {
       picture = {
         maxHeight,
         // Like Pi's tool images. Pi registers the converter that Kitty needs for non-PNG images.
+        // The resized picture keeps the Kitty image ID, so its placement replaces the old one.
         image: new Image(
           image.data,
           image.mimeType,
           { fallbackColor: (text) => theme.fg("muted", text) },
-          { maxWidthCells: PICTURE_WIDTH, maxHeightCells: maxHeight, filename: image.name },
+          {
+            maxWidthCells: PICTURE_WIDTH,
+            maxHeightCells: maxHeight,
+            filename: image.name,
+            imageId: picture?.image.getImageId(),
+          },
         ),
       };
       this.pictures.set(path, picture);
@@ -460,12 +474,16 @@ export class QuestionDialog implements Component, Focusable {
     return picture.image;
   }
 
-  /** Stands in for the focused option's picture when the body cannot show all of it. */
+  /** The text that stands in for a picture the dialog cannot show whole. */
+  private imageStandIn(name: string): string {
+    return `[image: ${name} · ${this.mode === "preview" ? "scroll to view" : "p to view"}]`;
+  }
+
+  /** Stands in for the focused option's picture when the viewport would cut it. */
   private cutImageLine(): string {
     const path = this.focusedOption()?.image;
     const name = path == null ? "image" : this.loadedImage(path).name;
-    const hint = this.mode === "preview" ? "scroll to view" : "p to view";
-    return this.options.theme.fg("muted", `[image: ${name} · ${hint}]`);
+    return this.options.theme.fg("muted", this.imageStandIn(name));
   }
 
   /** The `p` view: the focused option's image above its Markdown preview. */
@@ -474,7 +492,8 @@ export class QuestionDialog implements Component, Focusable {
     const markdown = this.previewComponent(option?.preview ?? "");
     if (option?.image == null) return markdown;
     const content = new Container();
-    content.addChild(this.imageComponent(option.image));
+    // The image gets the whole body. The Markdown follows it when scrolling.
+    content.addChild(this.imageComponent(option.image, this.scroll.maxHeight));
     if (option.preview) {
       content.addChild(new Spacer(1));
       content.addChild(markdown);
@@ -510,12 +529,17 @@ export class QuestionDialog implements Component, Focusable {
     const { question } = tab;
     const option = this.focusedOption();
     const preview = option?.preview;
-    const image = option?.image == null ? undefined : this.imageComponent(option.image);
+    const imagePath = option?.image;
     // HStack composes panes the way pi-tui composes overlays, which cuts a pane's image
     // sequence. A question with pictures stays stacked, so its layout never jumps.
-    const sideBySide = Boolean((preview || image) && width >= 96 && !this.hasPictures(question));
+    const sideBySide = Boolean(
+      (preview || imagePath != null) && width >= 96 && !this.hasPictures(question),
+    );
     const leftWidth = sideBySide ? Math.floor(width * 0.45) : width;
-    const choices = new Container();
+    let choicesHeight = 0;
+    const choices = new MeasuredContainer((height) => {
+      choicesHeight = height;
+    });
     // The rows above the active one. Their height is the active row's first line, which
     // keyboard scrolling follows. Containers route mouse events to the buttons.
     const above = new MeasuredContainer((height) => {
@@ -568,21 +592,29 @@ export class QuestionDialog implements Component, Focusable {
       rows.addChild(
         new Text(this.wrap(`! ${this.warning}`, leftWidth, "warning").join("\n"), 0, 0),
       );
-    if (!preview && !image) return choices;
+    if (!preview && imagePath == null) return choices;
     const pane: Component = {
       render: (paneWidth) => {
-        const lines = [
+        const header = [
           theme.fg("accent", "Preview"),
           ...this.wrap(question.options[tab.row]!.label, paneWidth, "muted"),
           theme.fg("borderMuted", "─".repeat(paneWidth)),
         ];
-        if (image) lines.push(...image.render(paneWidth));
-        if (!preview) return lines;
-        if (image) lines.push("");
-        const rendered = this.previewComponent(preview).render(paneWidth);
-        lines.push(...rendered.slice(0, 10));
-        if (rendered.length > 10) lines.push(theme.fg("dim", "… press p to read more"));
-        return lines;
+        const text: string[] = [];
+        if (preview) {
+          const rendered = this.previewComponent(preview).render(paneWidth);
+          text.push(...rendered.slice(0, 10));
+          if (rendered.length > 10) text.push(theme.fg("dim", "… press p to read more"));
+        }
+        if (imagePath == null) return [...header, ...text];
+        // The image gets the rows that the rest of the body leaves free in the viewport. Then
+        // the whole body fits, the viewport cannot scroll, and the image is never cut. The
+        // choices render first, and in the stacked layout a spacer follows them.
+        const above = sideBySide ? 0 : choicesHeight + 1;
+        const below = text.length ? text.length + 1 : 0;
+        const rows = this.scroll.maxHeight - above - header.length - below;
+        const image = this.imageComponent(imagePath, rows).render(paneWidth);
+        return [...header, ...image, ...(text.length ? ["", ...text] : [])];
       },
       invalidate() {},
     };
@@ -830,11 +862,12 @@ export class QuestionDialog implements Component, Focusable {
         theme.fg("muted", truncateToWidth("… q to read full question", inner, "")),
       ];
     if (heading.length) heading.push("");
+    // Borders and help take three rows. Short content leaves more transcript visible.
+    // The body sizes pictures to this height, so it is set first.
+    this.scroll.maxHeight = height - 3 - navigation.length - heading.length;
     // Keep the component tree intact so containers can route clicks to buttons.
     this.content.clear();
     this.content.addChild(this.body(inner));
-    // Borders and help take three rows. Short content leaves more transcript visible.
-    this.scroll.maxHeight = height - 3 - navigation.length - heading.length;
     const editing = this.mode === "custom" || this.mode === "notes";
     const following = editing || this.followSelection;
     this.scroll.followLine = (lines) =>

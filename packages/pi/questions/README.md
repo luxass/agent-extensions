@@ -62,7 +62,7 @@ An option can carry an `image`: a path to a local PNG, JPEG, GIF, or WebP file, 
 }
 ```
 
-In terminals where Pi draws images, such as Kitty, Ghostty, WezTerm, and iTerm2 outside tmux, the image appears above the preview, below the choices. A question with images always uses this stacked layout, because the side-by-side layout cannot hold an image. When the image does not fit in the dialog, a line names it instead. Press p to see it in the full preview.
+In terminals where Pi draws images, such as Kitty, Ghostty, WezTerm, and iTerm2 outside tmux, the image appears above the preview, below the choices. A question with images always uses this stacked layout, because the side-by-side layout cannot hold an image. The image shrinks to fit the rows that the dialog leaves free below the choices, so the choices, the image, and its preview show together. When fewer than four rows are free, a line names the image instead. Press p to see it in the full preview.
 
 Other terminals show a line such as `[image: revenue-bars.png]` and the Markdown preview as usual. So does a questionnaire that opens over another overlay.
 
