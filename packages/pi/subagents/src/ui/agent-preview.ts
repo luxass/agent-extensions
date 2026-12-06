@@ -23,7 +23,8 @@ function subagentOutput(record: SubagentRecord, manager: SubagentManager): Subag
     // The saved conversation can hold earlier runs, so it is not searched for a finished agent.
     return { kind: "empty", text: record.error || "No answer." };
   }
-  const messages = manager.transcript(record);
+  // A saved conversation that is still being read has nothing to show yet.
+  const messages = manager.transcript(record) ?? [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message?.role === "toolResult") {
@@ -59,7 +60,11 @@ export class SubagentPreview {
     { follow: "end", scrollbar: "hidden" },
   );
 
-  constructor(private readonly manager: SubagentManager) {}
+  private readonly manager: SubagentManager;
+
+  constructor(manager: SubagentManager) {
+    this.manager = manager;
+  }
 
   invalidate(): void {
     this.width = 0;

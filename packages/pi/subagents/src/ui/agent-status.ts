@@ -63,10 +63,15 @@ function subagentStatusColor(record: SubagentRecord) {
   return record.partial ? ("warning" as const) : STATUS_MARKS[record.status][0];
 }
 
+/** The spinner frame a running agent shows now. It advances every 80 ms. */
+export function subagentSpinnerFrame(): number {
+  return Math.floor(Date.now() / 80) % SPINNER.length;
+}
+
 /** The one status mark the widget, cards, and `/agents` share. */
 export function subagentStatusMark(record: SubagentRecord, theme: Theme): string {
   if (record.status === "running") {
-    return theme.fg("accent", SPINNER[Math.floor(Date.now() / 80) % SPINNER.length] ?? "⠋");
+    return theme.fg("accent", SPINNER[subagentSpinnerFrame()] ?? "⠋");
   }
   return theme.fg(subagentStatusColor(record), STATUS_MARKS[record.status][1]);
 }

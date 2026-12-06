@@ -5,7 +5,6 @@ import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
-  SessionManager,
   type AgentSession,
   type AgentSessionEvent,
   type ExtensionAPI,
@@ -24,6 +23,7 @@ import {
   type SubagentRunUsage,
 } from "./costs.ts";
 import { subagentMessageText } from "./message-text.ts";
+import { readSavedTranscript } from "./saved-transcript.ts";
 import {
   createSubagentRuntime,
   createSubagentSession,
@@ -164,6 +164,46 @@ function describeToolCall(name: string, args: unknown): string {
   return detail ? `${name} ${detail.split("\n")[0]}` : name;
 }
 
+/** Sets the activity and returns whether it changed. */
+function setActivity(record: SubagentRecord, activity: string): boolean {
+  if (record.activity === activity) return false;
+  record.activity = activity;
+  return true;
+}
+
+/**
+ * Applies one event of an agent's session to its record: activity, turns, tool uses, and tokens.
+ * Returns whether anything the UI shows changed. A reply streams as hundreds of `message_update`
+ * events that all say "writing", and only the first one changes the record. The caller tracks
+ * usage and context, which need the live run.
+ */
+export function applySubagentEvent(record: SubagentRecord, event: AgentSessionEvent): boolean {
+  if (event.type === "turn_start") return setActivity(record, "thinking");
+  if (event.type === "message_update" && event.message.role === "assistant")
+    return setActivity(record, "writing");
+  if (event.type === "tool_execution_start") {
+    record.toolUses++;
+    record.activity = describeToolCall(event.toolName, event.args);
+    return true;
+  }
+  if (event.type === "message_end" && event.message.role === "assistant") {
+    const usage = event.message.usage;
+    // The turn limit stops an extra turn before it says anything. That turn does not count.
+    const stoppedBeforeOutput =
+      event.message.stopReason === "aborted" && event.message.content.length === 0;
+    if (!stoppedBeforeOutput) record.turns++;
+    record.tokens = {
+      input: record.tokens.input + usage.input,
+      output: record.tokens.output + usage.output,
+      cacheRead: record.tokens.cacheRead + usage.cacheRead,
+      cacheWrite: record.tokens.cacheWrite + usage.cacheWrite,
+      total: record.tokens.total + usage.input + usage.output + usage.cacheWrite,
+    };
+    return true;
+  }
+  return false;
+}
+
 /** Owns every agent of one main session: names, queue, runs, and persistence. */
 export class SubagentManager {
   readonly records = new Map<string, SubagentRecord>();
@@ -176,8 +216,11 @@ export class SubagentManager {
   private savedCost = 0;
   /** Number of saved usage entries in this session. */
   private savedRuns = 0;
-  /** The last saved conversation read for `/agents`, so drawing it does not read the file again. */
-  private savedTranscript: { key: string; messages: readonly AgentMessage[] } | undefined;
+  /**
+   * The last saved conversation read for `/agents`, so drawing it does not read the file again.
+   * `messages` is unset while the file is read.
+   */
+  private savedTranscript: { key: string; messages?: readonly AgentMessage[] } | undefined;
   private runtime: Promise<ModelRuntime> | undefined;
   private closed = false;
   /** Main-session request counter, advanced on `agent_start`. */
@@ -185,13 +228,25 @@ export class SubagentManager {
   /** Called once a run settles, so delivery can decide what the main model receives. */
   onRunSettled: (record: SubagentRecord) => void = () => {};
 
+  private readonly pi: ExtensionAPI;
+  private readonly ctx: ExtensionContext;
+  readonly sessionId: string;
+  definitions: Map<string, SubagentDefinition>;
+  settings: SubagentSettings;
+
   constructor(
-    private readonly pi: ExtensionAPI,
-    private readonly ctx: ExtensionContext,
-    readonly sessionId: string,
-    public definitions: Map<string, SubagentDefinition>,
-    public settings: SubagentSettings,
-  ) {}
+    pi: ExtensionAPI,
+    ctx: ExtensionContext,
+    sessionId: string,
+    definitions: Map<string, SubagentDefinition>,
+    settings: SubagentSettings,
+  ) {
+    this.pi = pi;
+    this.ctx = ctx;
+    this.sessionId = sessionId;
+    this.definitions = definitions;
+    this.settings = settings;
+  }
 
   /** Agent types the model may start: loaded definitions minus `disabledAgents`. */
   availableTypes(): SubagentDefinition[] {
@@ -527,31 +582,18 @@ export class SubagentManager {
     this.pump();
   }
 
+  /**
+   * Updates the record from the agent's session. Listeners redraw the whole screen, so they hear
+   * only about changes they can show, not about every streamed chunk of a reply.
+   */
   private track(record: SubagentRecord, live: LiveRun, event: AgentSessionEvent): void {
-    if (event.type === "turn_start") record.activity = "thinking";
-    else if (event.type === "message_update" && event.message.role === "assistant")
-      record.activity = "writing";
-    else if (event.type === "tool_execution_start") {
-      record.toolUses++;
-      record.activity = describeToolCall(event.toolName, event.args);
-    } else if (event.type === "message_end" && event.message.role === "assistant") {
-      const usage = event.message.usage;
-      // The turn limit stops an extra turn before it says anything. That turn does not count.
-      const stoppedBeforeOutput =
-        event.message.stopReason === "aborted" && event.message.content.length === 0;
-      if (!stoppedBeforeOutput) record.turns++;
-      record.tokens = {
-        input: record.tokens.input + usage.input,
-        output: record.tokens.output + usage.output,
-        cacheRead: record.tokens.cacheRead + usage.cacheRead,
-        cacheWrite: record.tokens.cacheWrite + usage.cacheWrite,
-        total: record.tokens.total + usage.input + usage.output + usage.cacheWrite,
-      };
+    const changed = applySubagentEvent(record, event);
+    if (event.type === "message_end" && event.message.role === "assistant") {
       record.contextPercent =
         live.child?.session.getContextUsage()?.percent ?? record.contextPercent;
-      addSubagentUsage(live.usage, usage);
-    } else return;
-    this.notify();
+      addSubagentUsage(live.usage, event.message.usage);
+    }
+    if (changed) this.notify();
   }
 
   /** Waits for a foreground run. Resolves early when Ctrl+B moves it to the background. */
@@ -679,8 +721,12 @@ export class SubagentManager {
     this.pi.appendEntry(SUBAGENT_READ_ENTRY, { id: record.id, run: record.run });
   }
 
-  /** Transcript for `/agents`: the live session, or the saved session file. */
-  transcript(record: SubagentRecord): readonly AgentMessage[] {
+  /**
+   * Transcript for `/agents`: the live session, or the saved session file. A saved file is read in
+   * the background, which can take a moment for a long conversation. Until it is read this returns
+   * undefined, and listeners are notified once it is there.
+   */
+  transcript(record: SubagentRecord): readonly AgentMessage[] | undefined {
     const child = this.live.get(record.id)?.child;
     if (child) return child.session.messages;
     if (!record.sessionFile) return [];
@@ -688,15 +734,21 @@ export class SubagentManager {
     // The viewer asks on every render, many times a second while any agent runs.
     const key = `${record.id}:${record.run}:${record.status}`;
     if (this.savedTranscript?.key !== key) {
-      let messages: readonly AgentMessage[];
-      try {
-        messages = SessionManager.open(record.sessionFile).buildSessionContext().messages;
-      } catch {
-        messages = [];
-      }
-      this.savedTranscript = { key, messages };
+      const saved: { key: string; messages?: readonly AgentMessage[] } = { key };
+      this.savedTranscript = saved;
+      void readSavedTranscript(record.sessionFile).then((messages) => {
+        // Released, or replaced by another agent's conversation, while the file was read.
+        if (this.savedTranscript !== saved || this.closed) return;
+        saved.messages = messages;
+        this.notify();
+      });
     }
     return this.savedTranscript.messages;
+  }
+
+  /** Drops the saved conversation kept for `/agents`. The viewer calls this when it closes. */
+  releaseTranscript(): void {
+    this.savedTranscript = undefined;
   }
 
   /** Tool definitions of a live agent, so `/agents` draws its calls the way Pi does. */

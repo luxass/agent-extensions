@@ -201,6 +201,8 @@ export async function openSubagentViewer(
         },
         dispose() {
           unsubscribe();
+          // The saved conversation can be large, and it is read again when /agents opens.
+          manager.releaseTranscript();
         },
       };
       return component;
