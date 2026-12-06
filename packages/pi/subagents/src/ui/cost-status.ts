@@ -5,11 +5,7 @@ import type { SubagentManager } from "../manager.ts";
 /** Key of the agent cost text in the footer's status line. */
 export const SUBAGENT_COST_STATUS = "subagents";
 
-/**
- * Shows what this session's agents cost in the footer's status line, for example `agents $0.123`.
- * This subtotal follows running agents. Pi's own total only includes agent runs saved through
- * `pi.appendUsage`.
- */
+/** Shows an agent subtotal on older hosts that cannot add new usage to Pi's footer. */
 export function installSubagentCostStatus(ctx: ExtensionContext, manager: SubagentManager): void {
   let shown: string | undefined;
   const update = () => {

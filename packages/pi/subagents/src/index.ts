@@ -67,7 +67,7 @@ export default function piSubagents(pi: ExtensionAPI): void {
       const current = manager;
       ctx.ui.addAutocompleteProvider(subagentMentionAutocomplete(() => current.availableTypes()));
       installSubagentWidget(ctx, current);
-      installSubagentCostStatus(ctx, current);
+      if (!current.usesNativeUsage) installSubagentCostStatus(ctx, current);
       removeShortcut = installBackgroundShortcut(pi, ctx, current);
       stopRexStatus = reportSubagentsToRex(current);
     }
@@ -105,7 +105,7 @@ export default function piSubagents(pi: ExtensionAPI): void {
     stopRexStatus = undefined;
     if (ctx.mode === "tui") {
       ctx.ui.setWidget("subagents", undefined);
-      ctx.ui.setStatus(SUBAGENT_COST_STATUS, undefined);
+      if (!manager?.usesNativeUsage) ctx.ui.setStatus(SUBAGENT_COST_STATUS, undefined);
     }
     delivery = undefined;
     const current = manager;

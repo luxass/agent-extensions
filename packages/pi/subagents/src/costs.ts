@@ -1,4 +1,4 @@
-import type { Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 
 /** Identifies this extension's native usage entries in the main session. */
@@ -26,21 +26,20 @@ type SubagentUsageRecord = Pick<
   "kind" | "provider" | "model" | "usage" | "note"
 >;
 
-/** Writes one form of usage per run so readers never count a run twice. */
-export function appendSubagentRunUsage(pi: ExtensionAPI, run: SubagentRunUsage): void {
+type SubagentReplyUsage = Pick<AssistantMessage, "provider" | "model" | "usage">;
+
+/** Returns a writer for finalized replies, or undefined when Pi needs the legacy subtotal. */
+export function createSubagentReplyUsageWriter(
+  pi: ExtensionAPI,
+): ((name: string, reply: SubagentReplyUsage) => void) | undefined {
   // The workspace types predate Pi 1.8. Detect the API on the running host.
   const host = pi as ExtensionAPI & { appendUsage?: (record: SubagentUsageRecord) => void };
-  if (typeof host.appendUsage === "function") {
-    host.appendUsage({
-      kind: SUBAGENT_USAGE_KIND,
-      provider: run.provider,
-      model: run.model,
-      usage: run.usage,
-      note: run.name,
-    });
-  } else {
-    pi.appendEntry(SUBAGENT_USAGE_ENTRY, run);
-  }
+  if (typeof host.appendUsage !== "function") return undefined;
+  const appendUsage = host.appendUsage.bind(host);
+  return (name, { provider, model, usage }) => {
+    if (!hasSubagentUsage(usage)) return;
+    appendUsage({ kind: SUBAGENT_USAGE_KIND, provider, model, usage, note: name });
+  };
 }
 
 /** A usage total that starts at zero. */

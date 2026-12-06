@@ -15,7 +15,7 @@ import {
 import { isSubagentName, type SubagentDefinition } from "./agents.ts";
 import {
   addSubagentUsage,
-  appendSubagentRunUsage,
+  createSubagentReplyUsageWriter,
   emptySubagentUsage,
   hasSubagentUsage,
   SUBAGENT_USAGE_ENTRY,
@@ -125,7 +125,7 @@ interface LiveRun {
   firstMessage?: number;
   /** Corrections that arrived before the session existed. */
   pendingSteers: string[];
-  /** What this run's model replies used so far. A run that used nothing saves no usage entry. */
+  /** Usage for the legacy subtotal. Not needed when Pi records each reply directly. */
   usage: Usage;
   /** True once the run's usage entry is written, so it is written once. */
   usageSaved?: boolean;
@@ -230,6 +230,7 @@ export class SubagentManager {
 
   private readonly pi: ExtensionAPI;
   private readonly ctx: ExtensionContext;
+  private readonly writeReplyUsage: ReturnType<typeof createSubagentReplyUsageWriter>;
   readonly sessionId: string;
   definitions: Map<string, SubagentDefinition>;
   settings: SubagentSettings;
@@ -243,9 +244,15 @@ export class SubagentManager {
   ) {
     this.pi = pi;
     this.ctx = ctx;
+    this.writeReplyUsage = createSubagentReplyUsageWriter(pi);
     this.sessionId = sessionId;
     this.definitions = definitions;
     this.settings = settings;
+  }
+
+  /** Whether completed replies go straight into Pi's own cost total. */
+  get usesNativeUsage(): boolean {
+    return this.writeReplyUsage !== undefined;
   }
 
   /** Agent types the model may start: loaded definitions minus `disabledAgents`. */
@@ -575,7 +582,7 @@ export class SubagentManager {
     else if (record.stoppedBy === "model") record.receipt = "suppressed";
     else if (record.receipt === "pending") record.receipt = "unread";
     live.release?.("finished");
-    this.saveRunUsage(record, live);
+    this.saveLegacyRunUsage(record, live);
     this.finishedRuns.set(`${record.id}:${record.run}`, { ...record });
     this.persist(record);
     if (!foreground) this.onRunSettled(record);
@@ -591,7 +598,8 @@ export class SubagentManager {
     if (event.type === "message_end" && event.message.role === "assistant") {
       record.contextPercent =
         live.child?.session.getContextUsage()?.percent ?? record.contextPercent;
-      addSubagentUsage(live.usage, event.message.usage);
+      if (this.writeReplyUsage) this.writeReplyUsage(record.name, event.message);
+      else addSubagentUsage(live.usage, event.message.usage);
     }
     if (changed) this.notify();
   }
@@ -677,12 +685,9 @@ export class SubagentManager {
     return record;
   }
 
-  /**
-   * Saves what a run used as one entry in the main session, so costs survive a reload and other
-   * extensions can add them up. A run that used no tokens saves nothing.
-   */
-  private saveRunUsage(record: SubagentRecord, live: LiveRun): void {
-    if (live.usageSaved || !hasSubagentUsage(live.usage)) return;
+  /** Saves a run's subtotal on hosts that lack native usage entries. */
+  private saveLegacyRunUsage(record: SubagentRecord, live: LiveRun): void {
+    if (this.usesNativeUsage || live.usageSaved || !hasSubagentUsage(live.usage)) return;
     live.usageSaved = true;
     const data: SubagentRunUsage = {
       sessionId: this.sessionId,
@@ -695,7 +700,7 @@ export class SubagentManager {
       // A child can still report usage while it is being disposed during shutdown.
       usage: { ...live.usage, cost: { ...live.usage.cost } },
     };
-    appendSubagentRunUsage(this.pi, data);
+    this.pi.appendEntry(SUBAGENT_USAGE_ENTRY, data);
     this.savedCost += live.usage.cost.total;
     this.savedRuns++;
   }
@@ -772,7 +777,7 @@ export class SubagentManager {
       } satisfies Partial<SubagentRecord>);
       const live = this.live.get(record.id);
       // An interrupted run still cost what it used so far.
-      if (live) this.saveRunUsage(record, live);
+      if (live) this.saveLegacyRunUsage(record, live);
       this.persist(record);
       live?.release?.("finished");
       if (live?.child) running.push(live.child.dispose());
