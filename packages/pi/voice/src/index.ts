@@ -21,6 +21,7 @@ import {
 
 import { pickLocalModel, promptProfile } from "./profile.ts";
 import { promptInputDevice, promptSetup } from "./setup.ts";
+import { createTranscriberCache } from "./transcriber-cache.ts";
 
 const SUBCOMMANDS = [
   { value: "record", description: "start/stop recording, transcribe on stop" },
@@ -88,6 +89,7 @@ function voice(pi: ExtensionAPI, dependencies: VoiceDependencies): void {
   let recorder: Recorder | undefined;
   let recording: { settings: VoiceSettings; recorder: Recorder } | undefined;
   let busy = false;
+  const transcribers = createTranscriberCache(dependencies.createTranscriber);
 
   function setupMessage(): string {
     return [
@@ -99,6 +101,8 @@ function voice(pi: ExtensionAPI, dependencies: VoiceDependencies): void {
   function save(settings: VoiceSettings): void {
     saveVoiceSettings(path, settings);
     configuration = { settings, errors: [] };
+    // Free a local model that the new profile or model no longer uses.
+    transcribers.keepOnly(settings.profiles[settings.activeProfile]);
   }
 
   function showStatus(ui: ExtensionContext["ui"], settings: VoiceSettings, state?: string): void {
@@ -147,16 +151,10 @@ function voice(pi: ExtensionAPI, dependencies: VoiceDependencies): void {
         showStatus(ctx.ui, active.settings, "transcribing…");
         try {
           const audio = await active.recorder.stop();
-          if (audio.pcm.length === 0) throw new Error("Recording is empty");
-          const transcriber = await dependencies.createTranscriber(
+          const text = await transcribers.transcribe(
+            audio,
             getActiveProfile(active.settings).transcription,
           );
-          let text: string;
-          try {
-            text = await transcriber.transcribe(audio);
-          } finally {
-            transcriber.dispose();
-          }
           ctx.ui.pasteToEditor(text);
           ctx.ui.notify("Transcription pasted into the composer", "info");
         } finally {
@@ -197,6 +195,8 @@ function voice(pi: ExtensionAPI, dependencies: VoiceDependencies): void {
         throw error;
       }
       if (!active.recorder.isRecording) return;
+      // Load the model while the user speaks. Nothing loads until the first recording.
+      transcribers.warm(getActiveProfile(active.settings).transcription);
       showStatus(ctx.ui, active.settings);
       ctx.ui.notify(
         `Recording from ${active.settings.inputDevice?.name ?? "system default"}… run again to transcribe`,
@@ -336,6 +336,7 @@ function voice(pi: ExtensionAPI, dependencies: VoiceDependencies): void {
 
   pi.on("session_shutdown", async () => {
     recording = undefined;
+    transcribers.dispose();
     await recorder?.cancel();
   });
 }
