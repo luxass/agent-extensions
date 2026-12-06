@@ -1,14 +1,20 @@
 import type {
   AgentSession,
-  AgentSessionEvent,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-import { createOverlay } from "./overlay";
-import { answerText, createSideSession, summarize, type BtwState, type Exchange } from "./session";
-import { getBtwTools, type BtwToolName } from "./settings.ts";
+import { createOverlay, formatBtwTitle } from "./overlay";
+import {
+  createSideSession,
+  createSideSessionSetup,
+  summarize,
+  trackSideEvent,
+  type BtwState,
+  type Exchange,
+} from "./session";
+import { getBtwModel, getBtwTools, type BtwModelSelection, type BtwToolName } from "./settings.ts";
 
 const EXCHANGE_ENTRY = "btw-exchange";
 const RESET_ENTRY = "btw-reset";
@@ -18,18 +24,9 @@ const FRESH = "Start fresh";
 const KEEP = "Keep side thread";
 const INJECT = "Inject summary into main chat";
 
-type ToolDetailArgs = {
-  pattern?: string;
-  path?: string;
-  command?: string;
-};
-
-function toolDetail({ args }: { args: ToolDetailArgs }): string {
-  return args.pattern ?? args.path ?? args.command ?? "";
-}
-
 export default function btw(pi: ExtensionAPI) {
   const state: BtwState = { thread: [], busy: false };
+  const setup = createSideSessionSetup();
 
   function restore(ctx: ExtensionContext): void {
     state.thread = [];
@@ -46,28 +43,11 @@ export default function btw(pi: ExtensionAPI) {
     pi.appendEntry(RESET_ENTRY);
   }
 
-  function track(event: AgentSessionEvent): void {
-    const { pending } = state;
-    if (pending == null) return;
-    if (event.type === "message_update" && event.message.role === "assistant") {
-      pending.text = answerText(event.message);
-    } else if (event.type === "tool_execution_start") {
-      pending.tools.push({
-        id: event.toolCallId,
-        name: event.toolName,
-        detail: toolDetail(event),
-        status: "running",
-      });
-    } else if (event.type === "tool_execution_end") {
-      const row = pending.tools.find(({ id }) => id === event.toolCallId);
-      if (row) row.status = event.isError ? "error" : "done";
-    }
-  }
-
   async function open(
     ctx: ExtensionCommandContext,
     initial: string,
     tools: readonly BtwToolName[],
+    { model, thinkingLevel }: BtwModelSelection,
   ): Promise<void> {
     // Lives only while the overlay is open, so each opening sees the latest main conversation.
     let side: AgentSession | undefined;
@@ -83,13 +63,15 @@ export default function btw(pi: ExtensionAPI) {
             if (side == null) {
               side = await createSideSession({
                 ctx,
-                thinkingLevel: pi.getThinkingLevel(),
+                model,
+                thinkingLevel,
                 thread: state.thread,
                 tools,
+                setup,
               });
+              // Thinking deltas and other events that show nothing new skip the render.
               side.subscribe((event) => {
-                track(event);
-                tui.requestRender();
+                if (trackSideEvent(state.pending, event)) tui.requestRender();
               });
             }
             await side.prompt(question);
@@ -116,7 +98,7 @@ export default function btw(pi: ExtensionAPI) {
           tui,
           theme,
           keybindings,
-          title: ctx.model?.id ?? "no model",
+          title: formatBtwTitle(model, thinkingLevel),
           state,
           onAsk: (question) => void ask(question),
           onEscape: () => {
@@ -136,9 +118,10 @@ export default function btw(pi: ExtensionAPI) {
 
     if (state.thread.length === 0) return;
     if ((await ctx.ui.select("Close btw", [KEEP, INJECT])) !== INJECT) return;
-    if (ctx.model == null) throw new Error("No model selected");
+    if (model == null) throw new Error("No model selected");
     ctx.ui.notify("Summarizing side thread…");
-    const summary = await summarize(ctx, ctx.model, state.thread);
+    // The side thread's model writes the summary, matching the model that held the conversation.
+    const summary = await summarize(ctx, model, state.thread);
     pi.sendUserMessage(`Summary of a side conversation:\n\n${summary}`, { deliverAs: "followUp" });
     reset();
   }
@@ -146,19 +129,32 @@ export default function btw(pi: ExtensionAPI) {
   pi.registerCommand("btw", {
     description: "ask a side question without derailing the main conversation",
     handler: async (args, ctx) => {
-      const tools = getBtwTools(pi.getSettings());
+      const settings = pi.getSettings();
+      const tools = getBtwTools(settings);
+      const selection = getBtwModel(settings, {
+        mainModel: ctx.model,
+        mainThinkingLevel: pi.getThinkingLevel(),
+        modelRegistry: ctx.modelRegistry,
+      });
+      for (const warning of selection.warnings) ctx.ui.notify(warning, "warning");
       const question = args.trim();
       if (!question && state.thread.length > 0) {
         const choice = await ctx.ui.select("btw", [CONTINUE, FRESH]);
         if (choice == null) return;
         if (choice === FRESH) reset();
       }
-      await open(ctx, question, tools);
+      await open(ctx, question, tools, selection);
     },
   });
 
   pi.on("session_start", (_event, ctx) => {
+    // A new, resumed, or reloaded session may have another cwd, resources, or providers.
+    setup.clear();
     restore(ctx);
+  });
+
+  pi.on("session_shutdown", () => {
+    setup.clear();
   });
 
   pi.on("session_tree", (_event, ctx) => {

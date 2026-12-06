@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   Input,
@@ -12,10 +12,20 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 
-import { answerText, type BtwState, type ToolRow } from "./session.ts";
+import { answerText, type BtwState, type Exchange, type ToolRow } from "./session.ts";
+import type { BtwThinkingLevel } from "./settings.ts";
 
 const TOOL_ICONS = { running: "⚙", done: "✓", error: "✗" };
 const TOOL_COLORS = { running: "dim", done: "success", error: "error" } as const;
+
+/** The popover title: the side thread's model id, plus its thinking level unless that is off. */
+export function formatBtwTitle(
+  model: Model<Api> | undefined,
+  thinkingLevel: BtwThinkingLevel,
+): string {
+  if (model == null) return "no model";
+  return thinkingLevel === "off" ? model.id : `${model.id} · ${thinkingLevel}`;
+}
 
 interface OverlayOptions {
   tui: TUI;
@@ -38,6 +48,14 @@ export function createOverlay({
 }: OverlayOptions): Component & Focusable {
   const input = new Input();
   let answers = new WeakMap<AssistantMessage, Markdown>();
+  // The streaming answer keeps one Markdown, so a render parses it only after its text changed,
+  // and Markdown restyles only the blocks that changed.
+  let pendingAnswer = new Markdown("", 0, 0, getMarkdownTheme());
+  let pendingAnswerText = "";
+  // Lines of the finished exchanges, rebuilt only when the thread or the width changes.
+  let threadLines:
+    | { thread: readonly Exchange[]; length: number; width: number; lines: readonly string[] }
+    | undefined;
   let scrollTop = 0;
   let followEnd = true;
   let page = 1;
@@ -78,6 +96,17 @@ export function createOverlay({
     return rendered.render(width);
   }
 
+  function pendingMarkdown(text: string, width: number): readonly string[] {
+    if (text !== pendingAnswerText) {
+      pendingAnswer.setText(text);
+      pendingAnswerText = text;
+    }
+    const lines = pendingAnswer.render(width);
+    // A fresh Markdown returns [""] for text with nothing to show, such as only an HTML comment,
+    // but its render cache returns []. Keep the fresh result.
+    return lines.length > 0 ? lines : [""];
+  }
+
   function question(text: string, width: number): string[] {
     return wrapTextWithAnsi(theme.fg("userMessageText", text), width - 2).map((line) =>
       theme.bg("userMessageBg", ` ${line}${" ".repeat(width - 2 - visibleWidth(line))} `),
@@ -93,9 +122,17 @@ export function createOverlay({
     return truncateToWidth(line, width, "…");
   }
 
-  function transcript(width: number): string[] {
+  function finishedThread(width: number): readonly string[] {
+    const { thread } = state;
+    if (
+      threadLines?.thread === thread &&
+      threadLines.length === thread.length &&
+      threadLines.width === width
+    ) {
+      return threadLines.lines;
+    }
     const lines: string[] = [];
-    for (const exchange of state.thread) {
+    for (const exchange of thread) {
       lines.push(
         ...question(exchange.question, width),
         "",
@@ -103,6 +140,12 @@ export function createOverlay({
         "",
       );
     }
+    threadLines = { thread, length: thread.length, width, lines };
+    return lines;
+  }
+
+  function transcript(width: number): string[] {
+    const lines = [...finishedThread(width)];
 
     const { pending } = state;
     if (pending != null) {
@@ -111,8 +154,7 @@ export function createOverlay({
         "",
         ...pending.tools.map((row) => tool(row, width)),
       );
-      if (pending.text)
-        lines.push(...new Markdown(pending.text, 0, 0, getMarkdownTheme()).render(width));
+      if (pending.text) lines.push(...pendingMarkdown(pending.text, width));
       if (pending.error != null)
         lines.push(...wrapTextWithAnsi(theme.fg("error", pending.error), width));
       if (state.busy) lines.push("", theme.fg("dim", "answering… esc to stop"));
@@ -245,6 +287,8 @@ export function createOverlay({
 
     invalidate() {
       answers = new WeakMap();
+      pendingAnswer = new Markdown(pendingAnswerText, 0, 0, getMarkdownTheme());
+      threadLines = undefined;
     },
   };
 }
