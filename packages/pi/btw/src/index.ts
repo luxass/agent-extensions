@@ -1,13 +1,18 @@
 import type {
   AgentSession,
-  AgentSessionEvent,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
 import { createOverlay, formatBtwTitle } from "./overlay";
-import { answerText, createSideSession, summarize, type BtwState, type Exchange } from "./session";
+import {
+  createSideSession,
+  summarize,
+  trackSideEvent,
+  type BtwState,
+  type Exchange,
+} from "./session";
 import { getBtwModel, getBtwTools, type BtwModelSelection, type BtwToolName } from "./settings.ts";
 
 const EXCHANGE_ENTRY = "btw-exchange";
@@ -17,16 +22,6 @@ const CONTINUE = "Continue side thread";
 const FRESH = "Start fresh";
 const KEEP = "Keep side thread";
 const INJECT = "Inject summary into main chat";
-
-type ToolDetailArgs = {
-  pattern?: string;
-  path?: string;
-  command?: string;
-};
-
-function toolDetail({ args }: { args: ToolDetailArgs }): string {
-  return args.pattern ?? args.path ?? args.command ?? "";
-}
 
 export default function btw(pi: ExtensionAPI) {
   const state: BtwState = { thread: [], busy: false };
@@ -44,24 +39,6 @@ export default function btw(pi: ExtensionAPI) {
     if (state.thread.length === 0) return;
     state.thread = [];
     pi.appendEntry(RESET_ENTRY);
-  }
-
-  function track(event: AgentSessionEvent): void {
-    const { pending } = state;
-    if (pending == null) return;
-    if (event.type === "message_update" && event.message.role === "assistant") {
-      pending.text = answerText(event.message);
-    } else if (event.type === "tool_execution_start") {
-      pending.tools.push({
-        id: event.toolCallId,
-        name: event.toolName,
-        detail: toolDetail(event),
-        status: "running",
-      });
-    } else if (event.type === "tool_execution_end") {
-      const row = pending.tools.find(({ id }) => id === event.toolCallId);
-      if (row) row.status = event.isError ? "error" : "done";
-    }
   }
 
   async function open(
@@ -89,9 +66,9 @@ export default function btw(pi: ExtensionAPI) {
                 thread: state.thread,
                 tools,
               });
+              // Thinking deltas and other events that show nothing new skip the render.
               side.subscribe((event) => {
-                track(event);
-                tui.requestRender();
+                if (trackSideEvent(state.pending, event)) tui.requestRender();
               });
             }
             await side.prompt(question);

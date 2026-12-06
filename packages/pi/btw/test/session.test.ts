@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   AgentSession,
+  AgentSessionEvent,
   CreateAgentSessionOptions,
   CreateAgentSessionResult,
   ModelRuntime,
   ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
 
-import { createSideSession, type SideSessionOptions, type SideSessionSdk } from "../src/session.ts";
+import {
+  createSideSession,
+  trackSideEvent,
+  type BtwState,
+  type SideSessionOptions,
+  type SideSessionSdk,
+} from "../src/session.ts";
 import { SIDE_MODEL } from "./fake-pi.ts";
 
 const FAKE_SESSION = { id: "side" } as unknown as AgentSession;
@@ -30,6 +38,11 @@ function fakeSdk(): { sdk: SideSessionSdk; created: CreateAgentSessionOptions[] 
     },
   };
   return { sdk, created };
+}
+
+function assistantUpdate(content: AssistantMessage["content"]): AgentSessionEvent {
+  const message = { role: "assistant", content } as AssistantMessage;
+  return { type: "message_update", message } as AgentSessionEvent;
 }
 
 const ctx = {
@@ -71,4 +84,40 @@ test("without a model the side session leaves the choice to Pi", async () => {
 
   assert.equal(created[0]?.model, undefined);
   assert.equal(created[0]?.thinkingLevel, "off");
+});
+
+test("only events that change the popover ask for a render", () => {
+  const pending: NonNullable<BtwState["pending"]> = { question: "Why?", text: "", tools: [] };
+  const thinking = assistantUpdate([{ type: "thinking", thinking: "Hmm" }]);
+  const answering = assistantUpdate([
+    { type: "thinking", thinking: "Hmm" },
+    { type: "text", text: "Because" },
+  ]);
+  const toolStart = {
+    type: "tool_execution_start",
+    toolCallId: "call-1",
+    toolName: "read",
+    args: { path: "src/index.ts" },
+  } as AgentSessionEvent;
+  const toolEnd = {
+    type: "tool_execution_end",
+    toolCallId: "call-1",
+    toolName: "read",
+    result: {},
+    isError: false,
+  } as AgentSessionEvent;
+
+  assert.equal(trackSideEvent(pending, thinking), false);
+  assert.equal(trackSideEvent(pending, answering), true);
+  assert.equal(pending.text, "Because");
+  assert.equal(trackSideEvent(pending, answering), false);
+  assert.equal(trackSideEvent(pending, toolStart), true);
+  assert.deepEqual(pending.tools, [
+    { id: "call-1", name: "read", detail: "src/index.ts", status: "running" },
+  ]);
+  assert.equal(trackSideEvent(pending, toolEnd), true);
+  assert.equal(pending.tools[0]?.status, "done");
+  assert.equal(trackSideEvent(pending, toolEnd), false);
+  assert.equal(trackSideEvent(pending, { type: "agent_start" }), false);
+  assert.equal(trackSideEvent(undefined, answering), false);
 });

@@ -6,6 +6,7 @@ import {
   ModelRuntime,
   SessionManager,
   type AgentSession,
+  type AgentSessionEvent,
   type CreateAgentSessionOptions,
   type CreateAgentSessionResult,
   type ExtensionContext,
@@ -43,6 +44,47 @@ export function answerText(message: AssistantMessage): string {
     .flatMap((part) => (part.type === "text" ? [part.text] : []))
     .join("\n")
     .trim();
+}
+
+type ToolDetailArgs = {
+  pattern?: string;
+  path?: string;
+  command?: string;
+};
+
+function toolDetail({ args }: { args: ToolDetailArgs }): string {
+  return args.pattern ?? args.path ?? args.command ?? "";
+}
+
+/**
+ * Applies a side session event to the pending exchange. Returns whether the popover shows
+ * something new, so events such as thinking deltas do not redraw it.
+ */
+export function trackSideEvent(pending: BtwState["pending"], event: AgentSessionEvent): boolean {
+  if (pending == null) return false;
+  if (event.type === "message_update" && event.message.role === "assistant") {
+    const text = answerText(event.message);
+    if (text === pending.text) return false;
+    pending.text = text;
+    return true;
+  }
+  if (event.type === "tool_execution_start") {
+    pending.tools.push({
+      id: event.toolCallId,
+      name: event.toolName,
+      detail: toolDetail(event),
+      status: "running",
+    });
+    return true;
+  }
+  if (event.type === "tool_execution_end") {
+    const row = pending.tools.find(({ id }) => id === event.toolCallId);
+    const status = event.isError ? "error" : "done";
+    if (row == null || row.status === status) return false;
+    row.status = status;
+    return true;
+  }
+  return false;
 }
 
 /** The Pi SDK calls that start a side session. Tests pass a fake. */
