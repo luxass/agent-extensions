@@ -26,10 +26,13 @@ export class SubagentList {
   drawnHeight = 0;
   private stopTargetId: string | undefined;
 
-  constructor(
-    private readonly theme: Theme,
-    private readonly manager: SubagentManager,
-  ) {}
+  private readonly theme: Theme;
+  private readonly manager: SubagentManager;
+
+  constructor(theme: Theme, manager: SubagentManager) {
+    this.theme = theme;
+    this.manager = manager;
+  }
 
   /** The agents the filter shows: unfinished agents first, and the newest first in each group. */
   rows(): SubagentRecord[] {

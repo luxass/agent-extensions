@@ -43,14 +43,26 @@ export function subagentTitle(
 export class AgentCardBody implements Component {
   private markdown: { text: string; component: Markdown } | undefined;
 
+  private readonly record: () => SubagentRecord | undefined;
+  private readonly theme: Theme;
+  private readonly expanded: boolean;
+  private readonly expandHint: string;
+  /** Shown while the agent is unknown, for example before a reloaded session restores it. */
+  private readonly fallbackText: string;
+
   constructor(
-    private readonly record: () => SubagentRecord | undefined,
-    private readonly theme: Theme,
-    private readonly expanded: boolean,
-    private readonly expandHint: string,
-    /** Shown while the agent is unknown, for example before a reloaded session restores it. */
-    private readonly fallbackText = "",
-  ) {}
+    record: () => SubagentRecord | undefined,
+    theme: Theme,
+    expanded: boolean,
+    expandHint: string,
+    fallbackText = "",
+  ) {
+    this.record = record;
+    this.theme = theme;
+    this.expanded = expanded;
+    this.expandHint = expandHint;
+    this.fallbackText = fallbackText;
+  }
 
   render(width: number): ReturnType<Component["render"]> {
     const record = this.record();

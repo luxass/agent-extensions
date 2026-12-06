@@ -59,7 +59,11 @@ export class SubagentPreview {
     { follow: "end", scrollbar: "hidden" },
   );
 
-  constructor(private readonly manager: SubagentManager) {}
+  private readonly manager: SubagentManager;
+
+  constructor(manager: SubagentManager) {
+    this.manager = manager;
+  }
 
   invalidate(): void {
     this.width = 0;

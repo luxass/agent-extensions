@@ -185,13 +185,25 @@ export class SubagentManager {
   /** Called once a run settles, so delivery can decide what the main model receives. */
   onRunSettled: (record: SubagentRecord) => void = () => {};
 
+  private readonly pi: ExtensionAPI;
+  private readonly ctx: ExtensionContext;
+  readonly sessionId: string;
+  definitions: Map<string, SubagentDefinition>;
+  settings: SubagentSettings;
+
   constructor(
-    private readonly pi: ExtensionAPI,
-    private readonly ctx: ExtensionContext,
-    readonly sessionId: string,
-    public definitions: Map<string, SubagentDefinition>,
-    public settings: SubagentSettings,
-  ) {}
+    pi: ExtensionAPI,
+    ctx: ExtensionContext,
+    sessionId: string,
+    definitions: Map<string, SubagentDefinition>,
+    settings: SubagentSettings,
+  ) {
+    this.pi = pi;
+    this.ctx = ctx;
+    this.sessionId = sessionId;
+    this.definitions = definitions;
+    this.settings = settings;
+  }
 
   /** Agent types the model may start: loaded definitions minus `disabledAgents`. */
   availableTypes(): SubagentDefinition[] {

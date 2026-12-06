@@ -68,12 +68,16 @@ export class SubagentConversation {
   private lineCount = 0;
   page = 1;
 
-  constructor(
-    private readonly tui: TUI,
-    private readonly theme: Theme,
-    private readonly manager: SubagentManager,
-    private readonly cwd: string,
-  ) {
+  private readonly tui: TUI;
+  private readonly theme: Theme;
+  private readonly manager: SubagentManager;
+  private readonly cwd: string;
+
+  constructor(tui: TUI, theme: Theme, manager: SubagentManager, cwd: string) {
+    this.tui = tui;
+    this.theme = theme;
+    this.manager = manager;
+    this.cwd = cwd;
     // Finished agents have no live tools, so their calls use Pi's built-in renderers when possible.
     this.builtinTools = {
       read: createReadToolDefinition(cwd),

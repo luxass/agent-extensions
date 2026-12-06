@@ -114,11 +114,14 @@ export class SubagentDelivery {
   private disposed = false;
   private idleCheck: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(
-    private readonly pi: ExtensionAPI,
-    private readonly ctx: ExtensionContext,
-    private readonly manager: SubagentManager,
-  ) {
+  private readonly pi: ExtensionAPI;
+  private readonly ctx: ExtensionContext;
+  private readonly manager: SubagentManager;
+
+  constructor(pi: ExtensionAPI, ctx: ExtensionContext, manager: SubagentManager) {
+    this.pi = pi;
+    this.ctx = ctx;
+    this.manager = manager;
     manager.onRunSettled = () => this.scheduleIdleCheck(0);
   }
 
