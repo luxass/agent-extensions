@@ -67,7 +67,12 @@ export interface VoiceDependencies {
   copyToClipboard: typeof copyToClipboard;
 }
 
-const SYSTEM: VoiceDependencies = { createRecorder, createTranscriber, runDoctor, copyToClipboard };
+const DEFAULT_DEPENDENCIES: VoiceDependencies = {
+  createRecorder,
+  createTranscriber,
+  runDoctor,
+  copyToClipboard,
+};
 
 /**
  * Register the voice command, keybind, and footer status in the OpenCode terminal.
@@ -76,7 +81,10 @@ const SYSTEM: VoiceDependencies = { createRecorder, createTranscriber, runDoctor
  * @param {VoiceDependencies} [dependencies] - Recorder, transcriber, doctor, and clipboard implementations.
  * @returns Cleanup that discards an active recording.
  */
-export function setupVoice(ctx: Context, dependencies: VoiceDependencies = SYSTEM): Cleanup {
+export function setupVoice(
+  ctx: Context,
+  dependencies: VoiceDependencies = DEFAULT_DEPENDENCIES,
+): Cleanup {
   const ui = ctx.ui;
   const options = resolveOptions(ctx.options);
   const keybind = options.keybind ?? DEFAULT_KEYBIND;
