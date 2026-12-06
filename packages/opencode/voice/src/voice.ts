@@ -20,6 +20,7 @@ import { copyToClipboard } from "./clipboard.ts";
 import { DEFAULT_KEYBIND, resolveOptions } from "./config.ts";
 import { pickLocalModel, promptProfile } from "./profile.ts";
 import { promptInputDevice, promptSetup } from "./setup.ts";
+import { createTranscriberCache } from "./transcriber-cache.ts";
 
 const SUBCOMMANDS = [
   { value: "record", description: "start/stop recording, transcribe on stop" },
@@ -79,7 +80,7 @@ const DEFAULT_DEPENDENCIES: VoiceDependencies = {
  *
  * @param {Context} ctx - OpenCode's TUI plugin context.
  * @param {VoiceDependencies} [dependencies] - Recorder, transcriber, doctor, and clipboard implementations.
- * @returns Cleanup that discards an active recording.
+ * @returns Cleanup that discards an active recording and frees the loaded model.
  */
 export function setupVoice(
   ctx: Context,
@@ -100,6 +101,7 @@ export function setupVoice(
   let recorder: Recorder | undefined;
   let recording: { settings: VoiceSettings; recorder: Recorder } | undefined;
   let busy = false;
+  const transcribers = createTranscriberCache(dependencies.createTranscriber);
   const [status, setStatus] = ctx.storage.memory("status", { initial: { text: "" } });
 
   ui.slot({
@@ -136,6 +138,8 @@ export function setupVoice(
   function save(settings: VoiceSettings): void {
     saveVoiceSettings(path, settings);
     configuration = { settings, errors: [] };
+    // Free a local model that the new profile or model no longer uses.
+    transcribers.keepOnly(settings.profiles[settings.activeProfile]);
   }
 
   function showStatus(state = recording ? "● recording" : "idle"): void {
@@ -182,16 +186,10 @@ export function setupVoice(
         showStatus("transcribing…");
         try {
           const audio = await active.recorder.stop();
-          if (audio.pcm.length === 0) throw new Error("Recording is empty");
-          const transcriber = await dependencies.createTranscriber(
+          const text = await transcribers.transcribe(
+            audio,
             getActiveProfile(active.settings).transcription,
           );
-          let text: string;
-          try {
-            text = await transcriber.transcribe(audio);
-          } finally {
-            transcriber.dispose();
-          }
           await dependencies.copyToClipboard(text);
           notify("Transcription copied; paste it into the composer");
         } finally {
@@ -232,6 +230,8 @@ export function setupVoice(
         throw error;
       }
       if (!active.recorder.isRecording) return;
+      // Load the model while the user speaks. Nothing loads until the first recording.
+      transcribers.warm(getActiveProfile(active.settings).transcription);
       showStatus();
       notify(
         `Recording from ${active.settings.inputDevice?.name ?? "system default"}… run again to transcribe`,
@@ -408,6 +408,7 @@ export function setupVoice(
 
   return async () => {
     recording = undefined;
+    transcribers.dispose();
     await recorder?.cancel();
   };
 }
