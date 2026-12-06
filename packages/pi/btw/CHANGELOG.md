@@ -1,5 +1,17 @@
 # @luxass/pi-btw
 
+## 0.3.0
+
+### Minor Changes
+
+- [#77](https://github.com/luxass/agent-extensions/pull/77) [`91cc730`](https://github.com/luxass/agent-extensions/commit/91cc730c0f50841687d676930039d637adb409ed) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Choose the `/btw` side thread's model and thinking level with the `btw.model` and `btw.thinking` settings.
+
+### Patch Changes
+
+- [#77](https://github.com/luxass/agent-extensions/pull/77) [`89dbd52`](https://github.com/luxass/agent-extensions/commit/89dbd520a71445ec7496f9e90004a57d62ac567b) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Keep the `/btw` popover responsive while long answers stream, and skip redraws for thinking updates.
+
+- [#77](https://github.com/luxass/agent-extensions/pull/77) [`7327f38`](https://github.com/luxass/agent-extensions/commit/7327f3861bcffd685be32d0c025075b00d3f8864) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Answer the first `/btw` question sooner when you open the popover again in the same session.
+
 ## 0.2.3
 
 ### Patch Changes

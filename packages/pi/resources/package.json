@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-resources",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Browse Pi's loaded resources, registered tools, and loader diagnostics.",
   "keywords": [
     "pi",

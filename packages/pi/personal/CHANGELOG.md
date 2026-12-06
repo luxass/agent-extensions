@@ -1,5 +1,15 @@
 # @luxass/pi-personal
 
+## 0.3.1
+
+### Patch Changes
+
+- [#82](https://github.com/luxass/agent-extensions/pull/82) [`7273ea0`](https://github.com/luxass/agent-extensions/commit/7273ea00827fd91374a6e6ae93d46a7ed2ce0e0a) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make startup, `/new`, `/resume`, `/fork`, and `/reload` stop waiting for the Crow model refresh, and keep a much smaller models.dev price cache.
+
+- [#82](https://github.com/luxass/agent-extensions/pull/82) [`7ddc128`](https://github.com/luxass/agent-extensions/commit/7ddc128912a189e12fa931fb37f7f6a29cef1928) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make Crow's proactive compaction check cheap on every turn, even in long sessions, by skipping turns without tool calls and rereading settings only when they change.
+
+- [#82](https://github.com/luxass/agent-extensions/pull/82) [`10a8d0e`](https://github.com/luxass/agent-extensions/commit/10a8d0e12982f9d1b311bd9ef7af14e4b33351ea) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make the custom header reuse its lines between frames instead of rebuilding them and every command on each render.
+
 ## 0.3.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @luxass/opencode-voice
 
+## 0.2.1
+
+### Patch Changes
+
+- [#78](https://github.com/luxass/agent-extensions/pull/78) [`3694c43`](https://github.com/luxass/agent-extensions/commit/3694c437d7561fca3d0eb2fa6d0b538ef20ecef0) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Transcribe faster after the first recording by loading the local model once and keeping it until the profile or model changes.
+
 ## 0.2.0
 
 ### Minor Changes

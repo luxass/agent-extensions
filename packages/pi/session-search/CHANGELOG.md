@@ -1,5 +1,13 @@
 # @luxass/pi-session-search
 
+## 0.1.2
+
+### Patch Changes
+
+- [#79](https://github.com/luxass/agent-extensions/pull/79) [`0d39627`](https://github.com/luxass/agent-extensions/commit/0d39627479b5d281aad4eff443018c0301632e7e) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make `/find` and `/find-all` faster on large sessions: the picker reuses its rows between key presses, and opening a match does less work to find it in the transcript.
+
+- [#79](https://github.com/luxass/agent-extensions/pull/79) [`b2ee0d5`](https://github.com/luxass/agent-extensions/commit/b2ee0d5c3ec669d34525d4dda4d1503f8764d999) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Show `/find-all` results sooner when it is opened again, and fill its list with more matches from other sessions.
+
 ## 0.1.1
 
 ### Patch Changes

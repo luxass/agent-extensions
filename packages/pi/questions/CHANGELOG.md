@@ -1,5 +1,15 @@
 # @luxass/pi-questions
 
+## 0.3.0
+
+### Minor Changes
+
+- [#96](https://github.com/luxass/agent-extensions/pull/96) [`567f1eb`](https://github.com/luxass/agent-extensions/commit/567f1ebdfc0784e1a35be468744910b77445090e) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Let question options show an image, such as a chart, above their preview, with a text fallback in terminals that cannot draw images.
+
+### Patch Changes
+
+- [#90](https://github.com/luxass/agent-extensions/pull/90) [`c1ecb9e`](https://github.com/luxass/agent-extensions/commit/c1ecb9ef38c37c7940b78946d0bcefb22d53f018) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make the question dialog redraw faster when an option's preview is shown beside the choices, by rendering the choices and the preview once per frame.
+
 ## 0.2.1
 
 ### Patch Changes
