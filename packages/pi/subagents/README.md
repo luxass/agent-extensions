@@ -93,6 +93,6 @@ If you switch branches with `/tree`, a background result arrives only on a branc
 
 ## Costs
 
-With Pi 1.8 or later, new agent runs count toward the cost in Pi's footer and the totals in `/session`. On earlier versions, the extension saves usage separately. The footer also shows an agent subtotal, for example `agents $0.123`, that includes agents still running.
+With Pi 1.8 or later, each finished model reply updates the main footer and `/session`. This includes replies that call tools before the agent finishes. Pi does not estimate the cost of a reply that is still streaming.
 
-The extension saves token usage and cost when a run ends, including when `/reload` or quitting Pi interrupts it. [`@luxass/pi-cost-explorer`](../cost-explorer/README.md) shows both new and older agent usage under "Agents".
+On older Pi versions, the footer shows a separate subtotal such as `agents $0.123`. The subtotal includes replies from agents still running. The extension saves the subtotal for each run when it finishes or Pi interrupts it. [`@luxass/pi-cost-explorer`](../cost-explorer/README.md) shows both new and older agent usage under "Agents".
