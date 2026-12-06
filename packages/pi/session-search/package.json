@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-session-search",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Search the current Pi session or every past session, then jump to a match.",
   "keywords": [
     "pi",

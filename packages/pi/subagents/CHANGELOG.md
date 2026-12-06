@@ -1,5 +1,13 @@
 # @luxass/pi-subagents
 
+## 0.2.3
+
+### Patch Changes
+
+- [#92](https://github.com/luxass/agent-extensions/pull/92) [`048ed20`](https://github.com/luxass/agent-extensions/commit/048ed202e5bbd3f95845398b3536b3c2ecc39282) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Keep Pi responsive while agents stream replies: redraw only when an agent's progress changes, and reuse finished `Agent` cards instead of drawing them again on every frame.
+
+- [#92](https://github.com/luxass/agent-extensions/pull/92) [`4c26292`](https://github.com/luxass/agent-extensions/commit/4c26292285870702a45c72ebaceddf327514ea5b) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make the `/agents` conversation view fast on long transcripts: new messages no longer redraw the whole conversation, and a finished agent's conversation loads in the background instead of freezing the terminal.
+
 ## 0.2.2
 
 ### Patch Changes

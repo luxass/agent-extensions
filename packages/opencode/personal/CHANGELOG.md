@@ -1,5 +1,11 @@
 # @luxass/opencode-personal
 
+## 0.2.4
+
+### Patch Changes
+
+- [#91](https://github.com/luxass/agent-extensions/pull/91) [`b33a346`](https://github.com/luxass/agent-extensions/commit/b33a3463bb36348fb33357b650c0465a745ca12e) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make the worker configuration guard skip shell commands that cannot name `worker-configuration.d.ts`, so large heredocs no longer slow down every permission check.
+
 ## 0.2.3
 
 ### Patch Changes

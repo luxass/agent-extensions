@@ -1,5 +1,11 @@
 # @luxass/pi-resources
 
+## 0.1.2
+
+### Patch Changes
+
+- [#89](https://github.com/luxass/agent-extensions/pull/89) [`9c39d61`](https://github.com/luxass/agent-extensions/commit/9c39d6116231a5e7b2dc0bf0fcfad32772ebe175) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make scrolling in `/resources` smooth with many expanded tools by reusing each tab's wrapped lines instead of rebuilding them on every key press.
+
 ## 0.1.1
 
 ### Patch Changes
