@@ -17,16 +17,15 @@ const SUPPORTED_TOOLS = {
   write: true,
 };
 
-// Typed as a record of Pi's ThinkingLevel, so typechecking fails if Pi adds or removes a level.
-const THINKING_LEVELS: Record<BtwThinkingLevel, true> = {
-  off: true,
-  minimal: true,
-  low: true,
-  medium: true,
-  high: true,
-  xhigh: true,
-  max: true,
-};
+const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const satisfies readonly BtwThinkingLevel[];
 
 export type BtwToolName = keyof typeof SUPPORTED_TOOLS;
 
@@ -34,10 +33,6 @@ export const DEFAULT_BTW_TOOLS: readonly BtwToolName[] = ["read", "grep", "find"
 
 function isBtwTool(value: unknown): value is BtwToolName {
   return typeof value === "string" && Object.hasOwn(SUPPORTED_TOOLS, value);
-}
-
-function isThinkingLevel(value: unknown): value is BtwThinkingLevel {
-  return typeof value === "string" && Object.hasOwn(THINKING_LEVELS, value);
 }
 
 export function getBtwTools({ btw }: BtwSettings): BtwToolName[] {
@@ -114,11 +109,13 @@ export function getBtwModel(
   }
 
   let thinkingLevel = mainThinkingLevel;
-  if (btw?.thinking != null) {
-    if (isThinkingLevel(btw.thinking)) thinkingLevel = btw.thinking;
+  const thinking = btw?.thinking;
+  if (thinking != null) {
+    const level = THINKING_LEVELS.find((each) => each === thinking);
+    if (level) thinkingLevel = level;
     else
       warnings.push(
-        `Ignoring btw.thinking, expected one of ${Object.keys(THINKING_LEVELS).join(", ")}: ${displayValue(btw.thinking)}`,
+        `Ignoring btw.thinking, expected one of ${THINKING_LEVELS.join(", ")}: ${displayValue(thinking)}`,
       );
   }
 
