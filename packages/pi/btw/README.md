@@ -22,6 +22,8 @@ Injecting asks the side thread's model for a summary, sends it as a user message
 
 The side thread is stored in the session log, follows branch navigation, and never enters the main agent's context unless you inject it.
 
+On Pi versions that support usage entries, side questions and summary requests count toward the main session's token and cost totals. This also applies when you keep the side thread separate. Requests made before this update are not added to the totals.
+
 When the popover opens, the side thread copies extension-registered providers from the main session, including their streaming and authentication handlers. Stored credentials still come from Pi's `auth.json`. Provider extensions are not reloaded, so their tools and lifecycle hooks are not enabled in the side thread.
 
 ## Tool access
