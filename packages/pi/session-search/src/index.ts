@@ -18,7 +18,7 @@ import type { TUI } from "@earendil-works/pi-tui";
 import { CurrentSessionSearcher } from "./current-session-search.ts";
 import { type FinderResult, type FinderScope, FinderOverlay } from "./finder-overlay.ts";
 import type { SearchHit } from "./hits.ts";
-import { type IndexLocation, IndexSearcher, IndexUpdater } from "./index-client.ts";
+import { type IndexLocation, IndexSearchService, IndexUpdater } from "./index-client.ts";
 import { type MatchTextSources, readMatchText } from "./match-text.ts";
 import { openHit } from "./open-match.ts";
 
@@ -66,6 +66,22 @@ function updaterFor(location: IndexLocation): IndexUpdater {
 }
 
 /**
+ * One search worker per process, kept between /find-all opens, so a picker
+ * does not wait for a new worker to load the index. It closes when idle and
+ * when pi shuts down.
+ */
+let sharedSearch: { key: string; service: IndexSearchService } | undefined;
+
+function searchServiceFor(location: IndexLocation): IndexSearchService {
+  const key = JSON.stringify(location);
+  if (sharedSearch === undefined || sharedSearch.key !== key) {
+    sharedSearch?.service.close();
+    sharedSearch = { key, service: new IndexSearchService(location) };
+  }
+  return sharedSearch.service;
+}
+
+/**
  * Puts the full text of `hit` into the prompt editor at the cursor, as a paste,
  * so a long match collapses like any pasted text and the draft around it stays.
  */
@@ -108,7 +124,7 @@ async function runFinder(
   });
 
   const location = indexLocation(ctx);
-  const searcher = new IndexSearcher(location);
+  const searcher = searchServiceFor(location).openSearcher();
   const index = { searcher, updater: updaterFor(location) };
   const sources: MatchTextSources = { current, index: searcher };
 
@@ -192,5 +208,6 @@ export default function sessionSearch(pi: ExtensionAPI): void {
     }
     // Committed index data stays; the worker stops after its current transaction.
     sharedUpdater?.updater.stop();
+    sharedSearch?.service.close();
   });
 }

@@ -6,7 +6,12 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { IndexSearcher, IndexUpdater, indexWorkerLoaderSource } from "../src/index-client.ts";
+import {
+  IndexSearchService,
+  IndexUpdater,
+  indexWorkerLoaderSource,
+  startIndexWorker,
+} from "../src/index-client.ts";
 import { SessionIndex, type SyncProgress } from "../src/session-index.ts";
 import { SIGNAL_SLOTS, type WorkerReply } from "../src/worker-protocol.ts";
 import { assistantEntry, header, makeTempDir, toJsonl, userEntry } from "./fixtures.ts";
@@ -86,7 +91,8 @@ describe("index worker", () => {
   });
 
   it("searches in a worker and sees appended messages after the next update", async () => {
-    const searcher = new IndexSearcher(location);
+    const service = new IndexSearchService(location);
+    const searcher = service.openSearcher();
     try {
       const reply = await searcher.search("worker", "all", 10);
       assert.deepEqual(reply?.hits.map((hit) => hit.entryId).toSorted(), ["a1", "u1"]);
@@ -100,11 +106,13 @@ describe("index worker", () => {
       );
     } finally {
       searcher.close();
+      service.close();
     }
   });
 
   it("carries the per-session cap to the worker and the capped sessions back", async () => {
-    const searcher = new IndexSearcher(location);
+    const service = new IndexSearchService(location);
+    const searcher = service.openSearcher();
     try {
       const capped = await searcher.search("worker", "all", 10, 1);
       assert.equal(capped?.hits.length, 1);
@@ -116,11 +124,13 @@ describe("index worker", () => {
       assert.deepEqual(uncapped?.sessionsWithMore, []);
     } finally {
       searcher.close();
+      service.close();
     }
   });
 
   it("sends the time of the search to the worker for relative time filters", async () => {
-    const searcher = new IndexSearcher(location);
+    const service = new IndexSearchService(location);
+    const searcher = service.openSearcher();
     // The fixture messages are from the first minutes of 2026.
     const soonAfter = Date.parse("2026-01-01T06:00:00.000Z");
     const muchLater = Date.parse("2026-03-01T00:00:00.000Z");
@@ -131,11 +141,13 @@ describe("index worker", () => {
       assert.deepEqual(stale?.hits, []);
     } finally {
       searcher.close();
+      service.close();
     }
   });
 
   it("carries the excluded session file to the worker", async () => {
-    const searcher = new IndexSearcher(location);
+    const service = new IndexSearchService(location);
+    const searcher = service.openSearcher();
     try {
       const all = await searcher.search("worker", "all", 10);
       assert.ok((all?.hits.length ?? 0) > 0);
@@ -150,11 +162,37 @@ describe("index worker", () => {
       assert.deepEqual(excluded?.hits, []);
     } finally {
       searcher.close();
+      service.close();
+    }
+  });
+
+  it("keeps one worker thread for pickers opened one after another", async () => {
+    let started = 0;
+    const service = new IndexSearchService(location, {
+      startWorker: (...args) => {
+        started += 1;
+        return startIndexWorker(...args);
+      },
+    });
+    try {
+      for (let open = 0; open < 3; open += 1) {
+        const searcher = service.openSearcher();
+        const reply = await searcher.search("typescript", "all", 10);
+        assert.deepEqual(
+          reply?.hits.map((hit) => hit.entryId),
+          ["u1"],
+        );
+        searcher.close();
+      }
+      assert.equal(started, 1);
+    } finally {
+      service.close();
     }
   });
 
   it("resolves a superseded search to undefined", async () => {
-    const searcher = new IndexSearcher(location);
+    const service = new IndexSearchService(location);
+    const searcher = service.openSearcher();
     try {
       const older = searcher.search("worker", "all", 10);
       const newer = searcher.search("typescript", "all", 10);
@@ -165,6 +203,7 @@ describe("index worker", () => {
       );
     } finally {
       searcher.close();
+      service.close();
     }
   });
 });
@@ -172,10 +211,11 @@ describe("index worker", () => {
 describe("index worker reads one item in full", () => {
   it("returns the whole text of a long match and refuses a rewritten file", async () => {
     const temp = makeTempDir();
-    const searcher = new IndexSearcher({
+    const service = new IndexSearchService({
       databasePath: join(temp.path, "index.sqlite"),
       sessionRoots: [join(temp.path, "sessions")],
     });
+    const searcher = service.openSearcher();
     try {
       const sessionsRoot = join(temp.path, "sessions");
       mkdirSync(sessionsRoot, { recursive: true });
@@ -206,6 +246,7 @@ describe("index worker reads one item in full", () => {
       assert.equal(await searcher.readItem(item), undefined);
     } finally {
       searcher.close();
+      service.close();
       temp.remove();
     }
   });
