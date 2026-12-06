@@ -8,6 +8,7 @@ import type {
 import { createOverlay, formatBtwTitle } from "./overlay";
 import {
   createSideSession,
+  createSideSessionSetup,
   summarize,
   trackSideEvent,
   type BtwState,
@@ -25,6 +26,7 @@ const INJECT = "Inject summary into main chat";
 
 export default function btw(pi: ExtensionAPI) {
   const state: BtwState = { thread: [], busy: false };
+  const setup = createSideSessionSetup();
 
   function restore(ctx: ExtensionContext): void {
     state.thread = [];
@@ -65,6 +67,7 @@ export default function btw(pi: ExtensionAPI) {
                 thinkingLevel,
                 thread: state.thread,
                 tools,
+                setup,
               });
               // Thinking deltas and other events that show nothing new skip the render.
               side.subscribe((event) => {
@@ -145,7 +148,13 @@ export default function btw(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", (_event, ctx) => {
+    // A new, resumed, or reloaded session may have another cwd, resources, or providers.
+    setup.clear();
     restore(ctx);
+  });
+
+  pi.on("session_shutdown", () => {
+    setup.clear();
   });
 
   pi.on("session_tree", (_event, ctx) => {
