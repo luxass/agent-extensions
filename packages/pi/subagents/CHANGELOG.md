@@ -1,5 +1,11 @@
 # @luxass/pi-subagents
 
+## 0.2.4
+
+### Patch Changes
+
+- [#99](https://github.com/luxass/agent-extensions/pull/99) [`a0140fe`](https://github.com/luxass/agent-extensions/commit/a0140febe6e8e07d19301f01d029ee60abac3e9e) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Update Pi's main cost total after each finished subagent reply on Pi 1.8 and later. Keep the separate agent cost subtotal on older Pi versions.
+
 ## 0.2.3
 
 ### Patch Changes
