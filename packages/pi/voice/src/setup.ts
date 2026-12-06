@@ -1,7 +1,7 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { listInputDevices, type InputDevice, type VoiceSettings } from "@luxass/agent-voice";
 
-import { promptProfile } from "./profile";
+import { promptProfile } from "./profile.ts";
 
 /**
  * An undefined result means cancellation, not selection of the system default.

@@ -19,8 +19,8 @@ import {
   type VoiceSettings,
 } from "@luxass/agent-voice";
 
-import { pickLocalModel, promptProfile } from "./profile";
-import { promptInputDevice, promptSetup } from "./setup";
+import { pickLocalModel, promptProfile } from "./profile.ts";
+import { promptInputDevice, promptSetup } from "./setup.ts";
 
 const SUBCOMMANDS = [
   { value: "record", description: "start/stop recording, transcribe on stop" },
