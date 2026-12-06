@@ -59,6 +59,7 @@ function handle(request: WorkerRequest): void {
           limit: request.limit,
           now: request.now,
           perSessionLimit: request.perSessionLimit,
+          excludeSessionFile: request.excludeSessionFile,
           shouldStop: () => Atomics.load(signals, SEARCH_SLOT) !== request.requestId,
         });
         if (!result.stopped) {

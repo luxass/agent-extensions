@@ -166,6 +166,8 @@ export interface MergedHits {
  * Replaces the index's hits of the open session with `current`, searched in
  * memory, so its newest messages show before the index has them and nothing
  * is listed twice. Both lists are newest first, and so is the merged list.
+ * The index search already leaves out the open session's file; this also
+ * drops an indexed copy of a session that has no file yet, found by its id.
  */
 export function mergeCurrentSessionHits(
   indexHits: readonly SearchHit[],
@@ -242,7 +244,28 @@ export class FinderOverlay implements Component, Focusable {
   private listTop = 0;
   private previewTop: number | undefined;
   private previewCache:
-    | { key: string; width: number; lines: string[]; firstMatchRow: number }
+    | {
+        key: string;
+        width: number;
+        lines: string[];
+        firstMatchRow: number;
+        /** `lines` inside the side borders, framed when first shown. */
+        framed: Array<string | undefined>;
+      }
+    | undefined;
+  /**
+   * Framed list rows and unframed hit lines of the last render, keyed by
+   * kind, hit or group key, selection, and age. Rows that leave the screen
+   * are dropped on the next render.
+   */
+  private listRowCache = new Map<string, string>();
+  /** Width and highlighted query the cached list rows were built for. */
+  private listRowCacheContext = "";
+  /** True when something on screen may have changed since the last render. */
+  private dirty = true;
+  /** The last rendered frame. Rendering returns it again while nothing changed. */
+  private lastFrame:
+    | { width: number; terminalRows: number; ages: string; lines: string[] }
     | undefined;
   private indexProgress: SyncProgress | undefined;
   private indexNote: string | undefined;
@@ -280,6 +303,7 @@ export class FinderOverlay implements Component, Focusable {
   }
 
   set focused(value: boolean) {
+    this.dirty = true;
     this.isFocused = value;
     this.input.focused = value;
   }
@@ -370,6 +394,8 @@ export class FinderOverlay implements Component, Focusable {
         INDEX_RESULT_LIMIT,
         INDEX_PER_SESSION_LIMIT,
         now,
+        // Its hits are searched in memory below, so the index's limit goes to other sessions.
+        this.options.current.sessionFile,
       )
       .then(
         (reply) => {
@@ -441,6 +467,9 @@ export class FinderOverlay implements Component, Focusable {
    * all-sessions scope, flat otherwise.
    */
   private setHits(hits: SearchHit[], grouped: boolean, sessionsWithMore: readonly string[]): void {
+    // A refresh can change a hit's text or branch, or a group's count, under the same key.
+    this.listRowCache.clear();
+    this.dirty = true;
     this.rows = [];
     this.rowOfHit = [];
     if (!grouped) {
@@ -478,11 +507,15 @@ export class FinderOverlay implements Component, Focusable {
     this.followingIndexUpdate = true;
     if (this.stopListening === undefined) {
       this.stopListening = index.updater.onProgress((progress) => {
+        const shownBefore = this.indexStatusText();
         this.indexProgress = progress;
         if (progress.changed) {
           this.scheduleIndexRefresh();
         }
-        this.requestRender();
+        // Progress arrives once per file; render only when the status line changes.
+        if (this.indexStatusText() !== shownBefore) {
+          this.requestRender();
+        }
       });
     }
     this.indexProgress = index.updater.progress;
@@ -528,6 +561,7 @@ export class FinderOverlay implements Component, Focusable {
 
   handleInput(data: string): void {
     const { keybindings } = this.options;
+    this.dirty = true;
     this.copyNote = undefined;
     if (
       matchesKey(data, "escape") ||
@@ -655,6 +689,7 @@ export class FinderOverlay implements Component, Focusable {
    * while it fits on screen with the selected row.
    */
   private select(index: number): void {
+    this.dirty = true;
     const last = this.hits.length - 1;
     const next = last < 0 ? 0 : Math.max(0, Math.min(last, index));
     if (next !== this.selected) {
@@ -773,7 +808,9 @@ export class FinderOverlay implements Component, Focusable {
     this.stopListening = undefined;
   }
 
+  /** Marks the screen as changed and asks Pi to render it. */
   private requestRender(): void {
+    this.dirty = true;
     if (!this.closed) {
       this.options.tui.requestRender();
     }
@@ -782,15 +819,37 @@ export class FinderOverlay implements Component, Focusable {
   // ---------------------------------------------------------------------------
   // Rendering
 
+  /** Pi calls this when the theme changes. Cached rows hold styled text, so drop them. */
   invalidate(): void {
     this.previewCache = undefined;
+    this.listRowCache.clear();
+    this.lastFrame = undefined;
+    this.dirty = true;
     this.input.invalidate();
   }
 
+  /**
+   * Returns the last frame again while nothing changed, so idle frames and
+   * keys that change nothing cost no formatting. Otherwise rebuilds the frame
+   * around cached list rows and preview lines.
+   */
   render(width: number): string[] {
+    const terminalRows = this.options.tui.terminal.rows;
+    const last = this.lastFrame;
+    if (
+      !this.dirty &&
+      last !== undefined &&
+      last.width === width &&
+      last.terminalRows === terminalRows &&
+      // Ages count up while the picker is open.
+      last.ages === this.visibleAgesText(Date.now())
+    ) {
+      return last.lines;
+    }
+
     const { theme } = this.options;
     const inner = Math.max(10, width - 4);
-    const totalHeight = Math.max(12, Math.floor(this.options.tui.terminal.rows * 0.8));
+    const totalHeight = Math.max(12, Math.floor(terminalRows * 0.8));
     // Rows used by borders, the prompt, separators, and the hint line.
     const fixedRows = 7;
     const flexible = Math.max(6, totalHeight - fixedRows);
@@ -799,28 +858,28 @@ export class FinderOverlay implements Component, Focusable {
     this.select(this.selected);
 
     const border = (text: string): string => theme.fg("border", text);
-    const row = (content: string): string => {
-      const fitted = truncateToWidth(content, inner);
-      const padding = " ".repeat(Math.max(0, inner - visibleWidth(fitted)));
-      return `${border("│")} ${fitted}${padding} ${border("│")}`;
-    };
+    const side = border("│");
+    const row = (content: string): string => framedRow(content, inner, side);
     const rule = (label: string): string => {
       const title = label === "" ? "" : ` ${label} `;
       const fitted = truncateToWidth(title, inner);
       return border(`├─${fitted}${"─".repeat(Math.max(0, inner - visibleWidth(fitted)))}─┤`);
     };
 
+    const now = Date.now();
     const lines: string[] = [];
     const title = truncateToWidth(` ${this.titleText()} `, inner);
     lines.push(border(`╭─${title}${"─".repeat(Math.max(0, inner - visibleWidth(title)))}─╮`));
     lines.push(row(this.input.render(inner)[0] ?? ""));
     lines.push(rule(this.statusText()));
-    lines.push(...this.renderList(inner).map(row));
+    lines.push(...this.renderList(inner, side, now));
     lines.push(rule(this.previewTitle()));
-    lines.push(...this.renderPreview(inner).map(row));
+    lines.push(...this.renderPreview(inner, side));
     lines.push(rule(""));
     lines.push(row(theme.fg("dim", this.hintText())));
     lines.push(border(`╰${"─".repeat(inner + 2)}╯`));
+    this.dirty = false;
+    this.lastFrame = { width, terminalRows, ages: this.visibleAgesText(now), lines };
     return lines;
   }
 
@@ -832,6 +891,17 @@ export class FinderOverlay implements Component, Focusable {
         ? ""
         : theme.fg("warning", ` [${ROLE_FILTER_LABELS[this.roleFilter]}]`);
     return `${theme.fg("accent", theme.bold(scope))}${role}`;
+  }
+
+  /** The index part of the status line, or undefined when it shows none. */
+  private indexStatusText(): string | undefined {
+    if (this.scope !== "all") {
+      return undefined;
+    }
+    if (this.indexProgress !== undefined) {
+      return `indexing ${this.indexProgress.done}/${this.indexProgress.total}`;
+    }
+    return this.indexNote;
   }
 
   private statusText(): string {
@@ -871,12 +941,9 @@ export class FinderOverlay implements Component, Focusable {
     if (this.scope === "current" && typedQuery.cwd !== undefined) {
       parts.push(theme.fg("warning", "cwd: applies only to all sessions (^s)"));
     }
-    if (this.scope === "all") {
-      if (this.indexProgress !== undefined) {
-        parts.push(`indexing ${this.indexProgress.done}/${this.indexProgress.total}`);
-      } else if (this.indexNote !== undefined) {
-        parts.push(this.indexNote);
-      }
+    const indexStatus = this.indexStatusText();
+    if (indexStatus !== undefined) {
+      parts.push(indexStatus);
     }
     return theme.fg("muted", parts.join(" · "));
   }
@@ -890,53 +957,113 @@ export class FinderOverlay implements Component, Focusable {
     return theme.fg("warning", theme.bold(part));
   };
 
-  private renderList(width: number): string[] {
+  /** The newest timestamp a visible list row shows an age for: a hit's, or a header's newest. */
+  private rowTimestamp(listRow: ListRow | undefined): number | undefined {
+    if (listRow?.kind === "header") {
+      return listRow.group.newestTimestamp;
+    }
+    return listRow === undefined ? undefined : this.hits[listRow.hitIndex]?.timestamp;
+  }
+
+  /** The ages the visible list rows show at `now`, joined, to tell when one changes. */
+  private visibleAgesText(now: number): string {
+    const ages: string[] = [];
+    for (let offset = 0; offset < this.listHeight; offset += 1) {
+      const timestamp = this.rowTimestamp(this.rows[this.listTop + offset]);
+      ages.push(timestamp === undefined ? "" : relativeAge(timestamp, now));
+    }
+    return ages.join("|");
+  }
+
+  /**
+   * The visible list rows, framed. A row is formatted only when it was not on
+   * screen in the last render with the same selection state and age.
+   */
+  private renderList(width: number, side: string, now: number): string[] {
     const { theme } = this.options;
+    const context = `${width}|${this.resultsQueryText()}`;
+    if (context !== this.listRowCacheContext) {
+      this.listRowCache.clear();
+      this.listRowCacheContext = context;
+    }
+    const previous = this.listRowCache;
+    const kept = new Map<string, string>();
+    const cached = (key: string, build: () => string): string => {
+      const text = kept.get(key) ?? previous.get(key) ?? build();
+      kept.set(key, text);
+      return text;
+    };
+    let patterns: RegExp[] | undefined;
     const rows: string[] = [];
-    const patterns = this.highlightPatterns();
-    const now = Date.now();
-    const roleWidth = 13;
 
     for (let offset = 0; offset < this.listHeight; offset += 1) {
       const listRow = this.rows[this.listTop + offset];
       if (listRow?.kind === "header") {
-        rows.push(this.renderGroupHeader(listRow.group, width, now));
+        const { group } = listRow;
+        const age = relativeAge(group.newestTimestamp, now);
+        rows.push(
+          cached(`header|${group.key}|${age}`, () =>
+            framedRow(this.renderGroupHeader(group, width, now), width, side),
+          ),
+        );
         continue;
       }
       const index = listRow?.hitIndex ?? -1;
       const hit = this.hits[index];
       if (hit === undefined) {
+        const noMatches = offset === 0 && this.hits.length === 0 && !this.searching;
         rows.push(
-          offset === 0 && this.hits.length === 0 && !this.searching
-            ? theme.fg("dim", "  no matches")
-            : "",
+          cached(noMatches ? "no-matches" : "blank", () =>
+            framedRow(noMatches ? theme.fg("dim", "  no matches") : "", width, side),
+          ),
         );
         continue;
       }
       const isSelected = index === this.selected;
-      const marker = isSelected ? theme.fg("accent", "▸ ") : "  ";
-      const role = truncateToWidth(kindLabel(hit), roleWidth, "…", true);
-
-      const metaParts: string[] = [];
-      if (!hit.onActiveBranch) {
-        metaParts.push("branch");
-      }
-      // The session label is in the group header, so the snippet gets its width.
-      metaParts.push(relativeAge(hit.timestamp, now).padStart(3));
-      const meta = metaParts.join("  ");
-
-      const snippetWidth = Math.max(4, width - 2 - roleWidth - 1 - visibleWidth(meta) - 2);
-      const snippet = snippetLine(hit.text, patterns, snippetWidth, this.highlight);
-      const gap = " ".repeat(Math.max(1, snippetWidth - visibleWidth(snippet) + 1));
-      const roleColored = theme.fg(roleColor(hit.kind), role);
-      let line = `${marker}${roleColored} ${snippet}${gap}${theme.fg("dim", meta)}`;
-      line = truncateToWidth(line, width);
-      if (isSelected) {
-        line = selectedRow(theme, line + " ".repeat(Math.max(0, width - visibleWidth(line))));
-      }
-      rows.push(line);
+      const key = hitKey(hit);
+      const age = relativeAge(hit.timestamp, now);
+      // The line without its marker is kept too, so moving the selection reuses it.
+      const line = cached(`line|${key}|${age}`, () => {
+        patterns ??= this.highlightPatterns();
+        return this.hitLine(hit, age, patterns, width);
+      });
+      rows.push(
+        cached(`row|${key}|${isSelected ? "selected" : ""}|${age}`, () => {
+          const marker = isSelected ? theme.fg("accent", "▸ ") : "  ";
+          let fitted = truncateToWidth(`${marker}${line}`, width);
+          if (isSelected) {
+            fitted = selectedRow(
+              theme,
+              fitted + " ".repeat(Math.max(0, width - visibleWidth(fitted))),
+            );
+          }
+          return framedRow(fitted, width, side);
+        }),
+      );
     }
+    this.listRowCache = kept;
     return rows;
+  }
+
+  /** A hit's list row after its two-column selection marker, before truncation. */
+  private hitLine(hit: SearchHit, age: string, patterns: RegExp[], width: number): string {
+    const { theme } = this.options;
+    const roleWidth = 13;
+    const role = truncateToWidth(kindLabel(hit), roleWidth, "…", true);
+
+    const metaParts: string[] = [];
+    if (!hit.onActiveBranch) {
+      metaParts.push("branch");
+    }
+    // The session label is in the group header, so the snippet gets its width.
+    metaParts.push(age.padStart(3));
+    const meta = metaParts.join("  ");
+
+    const snippetWidth = Math.max(4, width - 2 - roleWidth - 1 - visibleWidth(meta) - 2);
+    const snippet = snippetLine(hit.text, patterns, snippetWidth, this.highlight);
+    const gap = " ".repeat(Math.max(1, snippetWidth - visibleWidth(snippet) + 1));
+    const roleColored = theme.fg(roleColor(hit.kind), role);
+    return `${roleColored} ${snippet}${gap}${theme.fg("dim", meta)}`;
   }
 
   /** A session header row; never selected. */
@@ -986,10 +1113,12 @@ export class FinderOverlay implements Component, Focusable {
     return theme.fg("muted", parts.join(" · "));
   }
 
-  private renderPreview(width: number): string[] {
+  /** The visible preview rows, framed. Each wrapped line is framed once, when first shown. */
+  private renderPreview(width: number, side: string): string[] {
+    const blank = framedRow("", width, side);
     const hit = this.hits[this.selected];
     if (hit === undefined) {
-      return Array.from({ length: this.previewHeight }, () => "");
+      return Array.from({ length: this.previewHeight }, () => blank);
     }
     const key = `${hitKey(hit)}|${this.resultsQueryText()}`;
     if (
@@ -999,14 +1128,32 @@ export class FinderOverlay implements Component, Focusable {
     ) {
       const patterns = this.highlightPatterns();
       const built = previewLines(hit, patterns, width, this.highlight);
-      this.previewCache = { key, width, lines: built.lines, firstMatchRow: built.firstMatchRow };
+      this.previewCache = {
+        key,
+        width,
+        lines: built.lines,
+        firstMatchRow: built.firstMatchRow,
+        framed: [],
+      };
     }
     const preview = this.previewCache;
     const maxTop = Math.max(0, preview.lines.length - this.previewHeight);
     const top = Math.min(maxTop, this.previewTop ?? this.initialPreviewTop(preview.firstMatchRow));
-    const rows = preview.lines.slice(top, top + this.previewHeight);
+    const rows: string[] = [];
+    for (
+      let index = top;
+      index < Math.min(preview.lines.length, top + this.previewHeight);
+      index++
+    ) {
+      let framed = preview.framed[index];
+      if (framed === undefined) {
+        framed = framedRow(preview.lines[index] as string, width, side);
+        preview.framed[index] = framed;
+      }
+      rows.push(framed);
+    }
     while (rows.length < this.previewHeight) {
-      rows.push("");
+      rows.push(blank);
     }
     return rows;
   }
@@ -1050,6 +1197,13 @@ export function matchCountText(
     return `showing ${listed} of ${total} ${noun}${where}`;
   }
   return `${total} ${noun}${where}`;
+}
+
+/** `content` inside the side borders, cut or padded to `inner` columns. */
+function framedRow(content: string, inner: number, side: string): string {
+  const fitted = truncateToWidth(content, inner);
+  const padding = " ".repeat(Math.max(0, inner - visibleWidth(fitted)));
+  return `${side} ${fitted}${padding} ${side}`;
 }
 
 /**

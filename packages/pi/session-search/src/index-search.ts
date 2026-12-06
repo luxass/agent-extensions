@@ -176,6 +176,11 @@ export interface IndexSearchRequest {
    * candidates are skipped without reading their lines. Undefined for no cap.
    */
   perSessionLimit?: number;
+  /**
+   * Session file left out of the results, so the limit fills from other
+   * sessions. The picker lists the open session from memory instead.
+   */
+  excludeSessionFile?: string;
   /** Checked before each candidate. Return true to abandon the search. */
   shouldStop?: () => boolean;
 }
@@ -262,11 +267,21 @@ export function searchIndex(
     }
   }
 
+  const excludedFileIds: number[] = [];
+  if (request.excludeSessionFile !== undefined) {
+    for (const [fileId, file] of files) {
+      if (file.path === request.excludeSessionFile) {
+        excludedFileIds.push(fileId);
+      }
+    }
+  }
+
   const candidates = candidateRows(database, {
     matchExpression: buildMatchExpression(query.terms),
     kinds,
     toolName: query.toolName,
     fileIds,
+    excludedFileIds,
     timeRange: resolveTimeRange(query, request.now),
   });
   // Each file is opened once per search. Undefined marks a file that cannot be
@@ -446,6 +461,8 @@ interface CandidateFilter {
   toolName: string | undefined;
   /** Files allowed by cwd: and name:. Undefined allows every file. */
   fileIds: number[] | undefined;
+  /** Files left out, such as the session open in pi. */
+  excludedFileIds: readonly number[];
   timeRange: TimeRange;
 }
 
@@ -457,7 +474,7 @@ function candidateRows(
   database: SearchDatabase,
   filter: CandidateFilter,
 ): Iterator<Record<string, SQLOutputValue>> {
-  const { matchExpression, kinds, toolName, fileIds, timeRange } = filter;
+  const { matchExpression, kinds, toolName, fileIds, excludedFileIds, timeRange } = filter;
   const conditions = [`kind IN (${kinds.map(() => "?").join(", ")})`];
   const parameters: Array<string | number> = [...kinds];
   if (toolName !== undefined) {
@@ -474,6 +491,10 @@ function candidateRows(
     // json_each() keeps the statement within SQLite's limit on bound parameters.
     conditions.push("file_id IN (SELECT value FROM json_each(?))");
     parameters.push(JSON.stringify(fileIds));
+  }
+  for (const fileId of excludedFileIds) {
+    conditions.push("file_id != ?");
+    parameters.push(fileId);
   }
   // created_at holds the same timestamp as SearchableItem, so this matches inTimeRange().
   if (timeRange.since !== undefined) {

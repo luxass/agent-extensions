@@ -403,6 +403,48 @@ describe("SessionIndex", () => {
     }
   });
 
+  it("leaves out the excluded session unread, so the limit fills from the others", () => {
+    const other = sessionPath("beta", "other.jsonl");
+    writeFileSync(
+      other,
+      toJsonl([
+        header("b", "/work/beta"),
+        userEntry("b0", null, "needle b0"),
+        userEntry("b1", "b0", "needle b1"),
+      ]),
+    );
+    // Newer than the other session, so without the exclusion it fills the limit.
+    const open = sessionPath("alpha", "open.jsonl");
+    const entries = [header("a", "/work/alpha")];
+    for (let number = 0; number < 4; number += 1) {
+      entries.push(
+        userEntry(`a${number}`, number === 0 ? null : `a${number - 1}`, `needle a${number}`),
+      );
+    }
+    writeFileSync(open, toJsonl(entries));
+    const index = openIndex();
+    index.sync([sessionsRoot]);
+
+    const request = { queryText: "needle", roleFilter: "all" as const, limit: 2, now: SEARCH_NOW };
+    assert.deepEqual(
+      index.search(request).hits.map((hit) => hit.entryId),
+      ["a3", "a2"],
+    );
+    const { result, reads } = recordFileReads(() =>
+      index.search({ ...request, perSessionLimit: 1, excludeSessionFile: open }),
+    );
+    assert.deepEqual(
+      result.hits.map((hit) => hit.entryId),
+      ["b1"],
+    );
+    assert.deepEqual(result.sessionsWithMore, [other]);
+    assert.doesNotMatch(reads.join("\n"), /needle a/u, "no line of the excluded session is read");
+    assert.deepEqual(
+      index.search({ ...request, excludeSessionFile: open }).hits.map((hit) => hit.entryId),
+      ["b1", "b0"],
+    );
+  });
+
   it("keeps the more-flag apart from truncation", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     writeFileSync(

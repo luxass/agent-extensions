@@ -35,7 +35,10 @@ export interface TranscriptIdentity {
 /** A text to look for, and which of its occurrences belongs to the message. */
 export interface TranscriptNeedle {
   text: string;
-  /** Occurrences of `text` rendered before the message's own one, counted over the whole transcript (0-based). */
+  /**
+   * Occurrences of `text` rendered before the message's own one, counted over
+   * the whole transcript (0-based). May be counted when first read.
+   */
   occurrence: number;
   /** Occurrences of `text` inside the message before the matched one (0-based). Used within an identified component. */
   occurrenceInMessage: number;
@@ -163,6 +166,26 @@ export function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
+/** Transcript rows normalized and joined once, so several needles can be searched in them. */
+export interface NormalizedRows {
+  /** Every non-empty normalized row followed by a space. */
+  joined: string;
+  /** Where each row starts in `joined`. */
+  rowStarts: number[];
+}
+
+/** Normalizes `rows` with normalizeForComparison() and joins them for locateRowIn(). */
+export function normalizeRows(rows: readonly string[]): NormalizedRows {
+  const rowStarts: number[] = [];
+  let joined = "";
+  for (const row of rows) {
+    rowStarts.push(joined.length);
+    const normalized = normalizeForComparison(row);
+    joined += normalized === "" ? "" : `${normalized} `;
+  }
+  return { joined, rowStarts };
+}
+
 /**
  * Returns the transcript row where the chosen occurrence of a needle starts,
  * or undefined when the needle occurs fewer than `occurrence + 1` times. A
@@ -173,17 +196,23 @@ export function locateRow(
   needle: string,
   occurrence: number,
 ): number | undefined {
+  if (normalizeForComparison(needle) === "" || occurrence < 0) {
+    return undefined;
+  }
+  return locateRowIn(normalizeRows(rows), needle, occurrence);
+}
+
+/** locateRow() on rows normalized once with normalizeRows(). */
+export function locateRowIn(
+  rows: NormalizedRows,
+  needle: string,
+  occurrence: number,
+): number | undefined {
   const target = normalizeForComparison(needle);
   if (target === "" || occurrence < 0) {
     return undefined;
   }
-  const rowStarts: number[] = [];
-  let joined = "";
-  for (const row of rows) {
-    rowStarts.push(joined.length);
-    const normalized = normalizeForComparison(row);
-    joined += normalized === "" ? "" : `${normalized} `;
-  }
+  const { joined, rowStarts } = rows;
   let position = joined.indexOf(target);
   for (let skipped = 0; skipped < occurrence && position >= 0; skipped += 1) {
     position = joined.indexOf(target, position + target.length);
@@ -328,10 +357,12 @@ export function locateTarget(
       // In a tool, finding only the start of the message is not finding the
       // match: collapsed output can show its first lines and hide the rest.
       const needsPinpoint = isTool && target.needles.some((needle) => needle.pinpoints === true);
-      const componentRows = rows.slice(found.start, found.start + found.count);
+      // Normalized once for all needles, and only when there is a needle to look for.
+      let componentRows: NormalizedRows | undefined;
       let startRow: number | undefined;
       for (const needle of target.needles) {
-        const row = locateRow(componentRows, needle.text, needle.occurrenceInMessage);
+        componentRows ??= normalizeRows(rows.slice(found.start, found.start + found.count));
+        const row = locateRowIn(componentRows, needle.text, needle.occurrenceInMessage);
         if (row === undefined) {
           continue;
         }
@@ -345,8 +376,10 @@ export function locateTarget(
         : { row: found.start };
     }
   }
+  let allRows: NormalizedRows | undefined;
   for (const needle of target.needles) {
-    const row = locateRow(rows, needle.text, needle.occurrence);
+    allRows ??= normalizeRows(rows);
+    const row = locateRowIn(allRows, needle.text, needle.occurrence);
     if (row !== undefined) {
       return { row };
     }

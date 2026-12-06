@@ -227,7 +227,9 @@ export function transcriptIdentity(
  * Builds the reveal target for a hit, given the entries pi renders on the
  * open branch. Every needle gets its own occurrence count: the times it
  * appears in earlier messages and earlier parts of the same message, plus the
- * times it appears in the hit's own text before the matched spot.
+ * times it appears in the hit's own text before the matched spot. The count
+ * over earlier messages is made when `occurrence` is first read, because a
+ * reveal that finds the message by its identity never reads it.
  * Returns undefined when the entry is not rendered, for example when a
  * compaction summary replaced it.
  */
@@ -248,17 +250,25 @@ export function buildRevealTarget(
   const includeStart = item !== undefined || !hit.clippedStart;
   const anchored = anchoredNeedles(fullText, hit, includeStart, queryText);
 
-  const earlierTexts: string[] = [];
-  for (const earlier of contextEntries.slice(0, position)) {
-    for (const earlierItem of extractSearchableItems(earlier)) {
-      earlierTexts.push(normalizeForComparison(earlierItem.text));
+  // Every earlier message, normalized. Only a reveal that cannot find the
+  // message by its identity reads `occurrence`, so this waits until then.
+  let earlierTexts: string[] | undefined;
+  const readEarlierTexts = (): string[] => {
+    if (earlierTexts === undefined) {
+      earlierTexts = [];
+      for (const earlier of contextEntries.slice(0, position)) {
+        for (const earlierItem of extractSearchableItems(earlier)) {
+          earlierTexts.push(normalizeForComparison(earlierItem.text));
+        }
+      }
+      for (const sibling of entryItems) {
+        if (sibling.part < hit.part) {
+          earlierTexts.push(normalizeForComparison(sibling.text));
+        }
+      }
     }
-  }
-  for (const sibling of entryItems) {
-    if (sibling.part < hit.part) {
-      earlierTexts.push(normalizeForComparison(sibling.text));
-    }
-  }
+    return earlierTexts;
+  };
 
   const needles: TranscriptNeedle[] = anchored.map((needle) => {
     const normalized = normalizeForComparison(needle.text);
@@ -266,13 +276,19 @@ export function buildRevealTarget(
       normalizeForComparison(fullText.slice(0, needle.anchor)),
       normalized,
     );
-    let before = 0;
-    for (const text of earlierTexts) {
-      before += countOccurrences(text, normalized);
-    }
+    let occurrence: number | undefined;
     return {
       text: needle.text,
-      occurrence: before + occurrenceInMessage,
+      get occurrence(): number {
+        if (occurrence === undefined) {
+          let before = 0;
+          for (const text of readEarlierTexts()) {
+            before += countOccurrences(text, normalized);
+          }
+          occurrence = before + occurrenceInMessage;
+        }
+        return occurrence;
+      },
       occurrenceInMessage,
       pinpoints: needle.pinpoints,
     };
