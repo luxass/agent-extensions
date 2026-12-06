@@ -20,7 +20,7 @@ const HEIGHT = 30;
  * A conversation over a transcript the test controls. `probe` calls are drawn by a tool definition
  * that counts how often the conversation creates a tool component for it.
  */
-function openConversation(initial: TranscriptMessage[]) {
+function openConversation(initial: TranscriptMessage[] | undefined) {
   const state = { messages: initial, toolComponents: 0, resultsDrawn: 0 };
   const probe = {
     name: "probe",
@@ -205,5 +205,30 @@ describe("conversation rendering work", () => {
     const added = oscCleanups(() => conversation.render(WIDTH, HEIGHT));
     assert.ok(added > 0);
     assert.ok(added < all / 4, `${added} lines cleaned of ${all}`);
+  });
+});
+
+describe("saved conversation loading", () => {
+  test("shows a loading line until the transcript is read", () => {
+    const { conversation, state } = openConversation(undefined);
+    const record = sampleRecord();
+    conversation.sync(record);
+    assert.match(allLines(conversation)[0] ?? "", /Loading conversation…/);
+
+    state.messages = sampleTranscript(1);
+    conversation.sync(record);
+    assert.ok(allLines(conversation).some((line) => line.includes("probe f1.ts")));
+  });
+
+  test("keeps what it shows of a run while the saved copy is read", () => {
+    const transcript = sampleTranscript(2);
+    const { conversation, state } = openConversation(transcript);
+    const record = running();
+    conversation.sync(record);
+    const shown = allLines(conversation);
+    state.messages = undefined;
+    record.status = "completed";
+    conversation.sync(record);
+    assert.deepEqual(allLines(conversation), shown);
   });
 });

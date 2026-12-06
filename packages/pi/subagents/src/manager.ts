@@ -5,7 +5,6 @@ import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
-  SessionManager,
   type AgentSession,
   type AgentSessionEvent,
   type ExtensionAPI,
@@ -24,6 +23,7 @@ import {
   type SubagentRunUsage,
 } from "./costs.ts";
 import { subagentMessageText } from "./message-text.ts";
+import { readSavedTranscript } from "./saved-transcript.ts";
 import {
   createSubagentRuntime,
   createSubagentSession,
@@ -216,8 +216,11 @@ export class SubagentManager {
   private savedCost = 0;
   /** Number of saved usage entries in this session. */
   private savedRuns = 0;
-  /** The last saved conversation read for `/agents`, so drawing it does not read the file again. */
-  private savedTranscript: { key: string; messages: readonly AgentMessage[] } | undefined;
+  /**
+   * The last saved conversation read for `/agents`, so drawing it does not read the file again.
+   * `messages` is unset while the file is read.
+   */
+  private savedTranscript: { key: string; messages?: readonly AgentMessage[] } | undefined;
   private runtime: Promise<ModelRuntime> | undefined;
   private closed = false;
   /** Main-session request counter, advanced on `agent_start`. */
@@ -718,8 +721,12 @@ export class SubagentManager {
     this.pi.appendEntry(SUBAGENT_READ_ENTRY, { id: record.id, run: record.run });
   }
 
-  /** Transcript for `/agents`: the live session, or the saved session file. */
-  transcript(record: SubagentRecord): readonly AgentMessage[] {
+  /**
+   * Transcript for `/agents`: the live session, or the saved session file. A saved file is read in
+   * the background, which can take a moment for a long conversation. Until it is read this returns
+   * undefined, and listeners are notified once it is there.
+   */
+  transcript(record: SubagentRecord): readonly AgentMessage[] | undefined {
     const child = this.live.get(record.id)?.child;
     if (child) return child.session.messages;
     if (!record.sessionFile) return [];
@@ -727,15 +734,21 @@ export class SubagentManager {
     // The viewer asks on every render, many times a second while any agent runs.
     const key = `${record.id}:${record.run}:${record.status}`;
     if (this.savedTranscript?.key !== key) {
-      let messages: readonly AgentMessage[];
-      try {
-        messages = SessionManager.open(record.sessionFile).buildSessionContext().messages;
-      } catch {
-        messages = [];
-      }
-      this.savedTranscript = { key, messages };
+      const saved: { key: string; messages?: readonly AgentMessage[] } = { key };
+      this.savedTranscript = saved;
+      void readSavedTranscript(record.sessionFile).then((messages) => {
+        // Released, or replaced by another agent's conversation, while the file was read.
+        if (this.savedTranscript !== saved || this.closed) return;
+        saved.messages = messages;
+        this.notify();
+      });
     }
     return this.savedTranscript.messages;
+  }
+
+  /** Drops the saved conversation kept for `/agents`. The viewer calls this when it closes. */
+  releaseTranscript(): void {
+    this.savedTranscript = undefined;
   }
 
   /** Tool definitions of a live agent, so `/agents` draws its calls the way Pi does. */

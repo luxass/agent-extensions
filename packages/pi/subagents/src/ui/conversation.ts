@@ -87,6 +87,8 @@ export class SubagentConversation {
   /** How many messages of that run have blocks, and the last of them. */
   private builtCount = 0;
   private lastBuilt: TranscriptMessage | undefined;
+  /** True while the saved conversation is read and nothing is built yet. */
+  private loading = false;
   private expanded = new Set<string>();
   private allExpanded = false;
   /** The tool call the keyboard cursor is on. */
@@ -142,11 +144,21 @@ export class SubagentConversation {
     }
     if (!record) {
       this.clearBlocks();
+      this.loading = false;
       this.messageCount = this.seenMessages = 0;
       return;
     }
     const run = `${record.id}:${record.run}`;
     const messages = this.manager.transcript(record);
+    if (!messages) {
+      // The saved conversation is still being read. What is already shown of this run stays.
+      if (this.builtRun !== run) {
+        this.clearBlocks();
+        this.loading = true;
+      }
+      return;
+    }
+    this.loading = false;
     const version = `${record.run}:${record.status}:${messages.length}:${record.turns}:${record.toolUses}`;
     if (version === this.version) return;
     this.version = version;
@@ -357,7 +369,8 @@ export class SubagentConversation {
     const contentWidth = Math.max(1, width - 1);
     const layout = this.layOut(contentWidth);
     this.toolRows = layout.toolRows;
-    const lines = layout.lines.length ? layout.lines : [this.theme.fg("dim", "No messages yet.")];
+    const placeholder = this.loading ? "Loading conversation…" : "No messages yet.";
+    const lines = layout.lines.length ? layout.lines : [this.theme.fg("dim", placeholder)];
 
     const marker = !this.following && this.unseen > 0;
     this.page = Math.max(1, height - (marker ? 1 : 0));
