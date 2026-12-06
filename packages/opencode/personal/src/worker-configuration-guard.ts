@@ -20,6 +20,8 @@ const BLOCK_MESSAGE =
   "regenerate it instead.";
 
 const SHELL_COMMAND_SEPARATOR_RE = /(?:&&|\|\||[;|\n])/;
+// tokenizeShellCommand removes these, so they can split the file name in a command.
+const SHELL_QUOTES_AND_ESCAPES_RE = /["'\\]/g;
 const SHELL_OUTPUT_REDIRECTION_RE = /^\d*>>?$/;
 const SHELL_DIRECT_MUTATION_COMMANDS = new Set(["rm", "tee", "touch", "truncate"]);
 const SHELL_COPY_COMMANDS = new Set(["cp", "install", "mv", "rsync"]);
@@ -111,10 +113,25 @@ function shellCommandName(segment: readonly string[]): string | undefined {
   return segment.find((token) => !token.includes("=") && !token.startsWith("-"));
 }
 
+/**
+ * Whether `command` might name the protected file. Every match ends in a token whose last path
+ * segment is exactly the file name. The tokenizer builds tokens from adjacent characters and
+ * only drops quotes and backslashes between them, so that name must appear once those are removed.
+ */
+function mayNameProtectedFile(command: string): boolean {
+  return (
+    command.includes(PROTECTED_FILE) ||
+    command.replace(SHELL_QUOTES_AND_ESCAPES_RE, "").includes(PROTECTED_FILE)
+  );
+}
+
 /** Finds a definite shell mutation targeting Wrangler's generated worker configuration file. */
 export function findWorkerConfigurationMutation(
   command: string,
 ): WorkerConfigurationMutation | undefined {
+  // Tokenizing costs about 9 ms for a 200 KB heredoc, and OpenCode checks every shell command.
+  if (!mayNameProtectedFile(command)) return undefined;
+
   const segments = splitShellCommandSegments(tokenizeShellCommand(command));
 
   for (const segment of segments) {

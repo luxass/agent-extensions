@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 
 import workerConfigurationGuard, {
   findWorkerConfigurationMutation,
@@ -83,6 +83,36 @@ describe("findWorkerConfigurationMutation", () => {
       assert.equal(findWorkerConfigurationMutation(command), undefined);
     });
   }
+});
+
+/** Regular expression tests while checking `command`. The tokenizer runs one per character. */
+function regexTests(command: string): number {
+  const spy = mock.method(RegExp.prototype, "test");
+  try {
+    findWorkerConfigurationMutation(command);
+    return spy.mock.callCount();
+  } finally {
+    spy.mock.restore();
+  }
+}
+
+describe("findWorkerConfigurationMutation work", () => {
+  // OpenCode checks every shell command, and agents write files with large heredocs.
+  const body = "const greeting = 'hello world'; // a line of generated code\n".repeat(4000);
+
+  test("does not tokenize a large command that cannot name the file", () => {
+    const command = `cat > src/greeting.ts <<'EOF'\n${body}EOF`;
+    assert.ok(command.length > 200_000);
+    const tests = regexTests(command);
+    assert.ok(tests < 100, `${tests} regular expression tests`);
+  });
+
+  test("still checks a large command that names the file", () => {
+    const command = `cat > apps/api/worker-configuration.d.ts <<'EOF'\n${body}EOF`;
+    assert.equal(findWorkerConfigurationMutation(command), "output-redirection");
+    const quoted = `cat > "worker-"configuration.d.ts <<'EOF'\n${body}EOF`;
+    assert.equal(findWorkerConfigurationMutation(quoted), "output-redirection");
+  });
 });
 
 type Evaluate = (event: {
