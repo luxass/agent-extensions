@@ -6,6 +6,7 @@ import { QuestionDialog } from "./dialog.ts";
 import {
   cancelledResult,
   findQuestionsProblem,
+  loadOptionImages,
   MAX_OPTIONS,
   MAX_QUESTIONS,
   MIN_OPTIONS,
@@ -37,6 +38,8 @@ async function showQuestions(
     );
   if (signal?.aborted) return cancelledResult("aborted");
   const params = sanitizeQuestions(authored);
+  const images = await loadOptionImages(params, ctx.cwd);
+  if (signal?.aborted) return cancelledResult("aborted");
   let dialog: QuestionDialog | undefined;
   const abort = () => dialog?.abort();
   signal?.addEventListener("abort", abort);
@@ -49,7 +52,7 @@ async function showQuestions(
           done(undefined);
           return { render: () => [], invalidate() {} };
         }
-        dialog = new QuestionDialog({ params, tui, theme, keybindings, done });
+        dialog = new QuestionDialog({ params, images, overlay, tui, theme, keybindings, done });
         if (signal?.aborted) dialog.abort();
         return dialog;
       },
@@ -92,7 +95,7 @@ export default function askQuestions(pi: ExtensionAPI) {
   pi.registerTool<typeof QuestionsSchema, QuestionResult>({
     name: TOOL_NAME,
     label: "Ask user",
-    description: `Ask the user 1–${MAX_QUESTIONS} related questions in a tabbed questionnaire. Give each question ${MIN_OPTIONS}–${MAX_OPTIONS} distinct options with descriptions. Optional previews are Markdown: use code fences for code or ASCII mockups. The user can select one or several options, type a custom answer, add notes, and review before submitting. Do not author ${RESERVED_LABELS_TEXT} options. Never treat cancellation or unanswered questions as approval.`,
+    description: `Ask the user 1–${MAX_QUESTIONS} related questions in a tabbed questionnaire. Give each question ${MIN_OPTIONS}–${MAX_OPTIONS} distinct options with descriptions. Optional previews are Markdown: use code fences for code or ASCII mockups. An option's optional image is a path to a local PNG, JPEG, GIF, or WebP file shown with its preview; terminals without image support show the file name instead. The user can select one or several options, type a custom answer, add notes, and review before submitting. Do not author ${RESERVED_LABELS_TEXT} options. Never treat cancellation or unanswered questions as approval.`,
     promptSnippet:
       "Clarify unclear goals, scope, and constraints before implementation instead of guessing.",
     promptGuidelines: [
@@ -100,6 +103,7 @@ export default function askQuestions(pi: ExtensionAPI) {
       `Use ${TOOL_NAME} when a meaningful user decision blocks progress, not for routine implementation details.`,
       "Batch related questions and describe the trade-offs of each option. The UI supplies custom answers and notes.",
       "Include Markdown previews when examples help the user compare alternatives.",
+      "Give an option an image path to show a picture, such as a chart from mpl_render or a generated image. Terminals without image support show the file name instead.",
       "Do not infer a choice for cancelled or unanswered questions. Notes alone do not answer a question.",
     ],
     parameters: QuestionsSchema,

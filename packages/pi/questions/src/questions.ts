@@ -1,9 +1,14 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { readFile, stat } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+
+import { getImageDimensions, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
 export const MAX_QUESTIONS = 4;
 export const MIN_OPTIONS = 2;
 export const MAX_OPTIONS = 6;
+/** The largest option image the dialog reads, in bytes. */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 /** Labels the dialog supplies itself. Authored options must not duplicate them. */
 export const RESERVED_LABELS_TEXT = "Other, Type something., or Next";
@@ -26,6 +31,13 @@ export const QuestionsSchema = Type.Object(
                 description: Type.String({ pattern: "\\S" }),
                 preview: Type.Optional(
                   Type.String({ description: "Markdown, code, or a mockup for this option." }),
+                ),
+                image: Type.Optional(
+                  Type.String({
+                    pattern: "\\S",
+                    description:
+                      "Path to a local PNG, JPEG, GIF, or WebP file (at most 5 MB) shown with this option, such as a chart. Relative paths start at the working directory. Terminals without image support show the file name.",
+                  }),
                 ),
               },
               { additionalProperties: false },
@@ -69,6 +81,16 @@ export interface AnswerDraft {
   notes: string;
 }
 
+export type ImageMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
+/** An option's image after loading: its data, or why the dialog cannot show it. */
+export type OptionImage =
+  | { path: string; name: string; data: string; mimeType: ImageMimeType }
+  | { path: string; name: string; problem: string };
+
+/** Option images by their authored path. */
+export type OptionImages = ReadonlyMap<string, OptionImage>;
+
 /** Builds a result that carries no answers, optionally explaining why. */
 export function cancelledResult(error?: QuestionResult["error"], message?: string): QuestionResult {
   return {
@@ -102,9 +124,66 @@ export function sanitizeQuestions(params: Questions): Questions {
         label: stripTerminalSequences(option.label),
         description: stripTerminalSequences(option.description),
         ...(option.preview == null ? {} : { preview: stripTerminalSequences(option.preview) }),
+        ...(option.image == null ? {} : { image: stripTerminalSequences(option.image) }),
       })),
     })),
   };
+}
+
+/** The image type that the file's first bytes declare, whatever its extension says. */
+function detectImageType(bytes: Buffer): ImageMimeType | undefined {
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
+    return "image/png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  const header = bytes.toString("latin1", 0, 12);
+  if (header.startsWith("GIF87a") || header.startsWith("GIF89a")) return "image/gif";
+  if (header.startsWith("RIFF") && header.endsWith("WEBP")) return "image/webp";
+  return undefined;
+}
+
+/** A short reason for a failed file operation, such as `file not found`. */
+function fileProblem(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT" || code === "ENOTDIR") return "file not found";
+  if (code === "EACCES" || code === "EPERM") return "permission denied";
+  return code ?? (error instanceof Error ? error.message : String(error));
+}
+
+/** Reads one option image, resolving a relative path against `cwd`. */
+async function loadOptionImage(path: string, cwd: string): Promise<OptionImage> {
+  const file = resolve(cwd, path);
+  const name = basename(file);
+  const unavailable = (problem: string): OptionImage => ({ path, name, problem });
+  try {
+    // Check before reading: reading a FIFO or a huge file would block or waste memory.
+    const info = await stat(file);
+    if (!info.isFile()) return unavailable("not a regular file");
+    if (info.size > MAX_IMAGE_BYTES) return unavailable("larger than 5 MB");
+    const bytes = await readFile(file);
+    if (bytes.length > MAX_IMAGE_BYTES) return unavailable("larger than 5 MB");
+    const mimeType = detectImageType(bytes);
+    if (!mimeType) return unavailable("not a PNG, JPEG, GIF, or WebP image");
+    const data = bytes.toString("base64");
+    // The terminal sizes the image from these, so an image without them cannot be drawn.
+    if (!getImageDimensions(data, mimeType)) return unavailable("unreadable image data");
+    return { path, name, data, mimeType };
+  } catch (error) {
+    return unavailable(fileProblem(error));
+  }
+}
+
+/**
+ * Reads every option image once, before the dialog opens, so rendering never touches the disk.
+ * A bad image does not fail the questionnaire. Its entry explains the problem instead.
+ */
+export async function loadOptionImages(params: Questions, cwd: string): Promise<OptionImages> {
+  const paths = new Set(
+    params.questions.flatMap((question) =>
+      question.options.flatMap((option) => (option.image == null ? [] : [option.image])),
+    ),
+  );
+  const images = await Promise.all([...paths].map((path) => loadOptionImage(path, cwd)));
+  return new Map(images.map((image) => [image.path, image]));
 }
 
 export function collectAnswers(

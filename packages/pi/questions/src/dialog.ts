@@ -4,7 +4,9 @@ import {
   Container,
   CURSOR_MARKER,
   Editor,
+  getCapabilities,
   HStack,
+  Image,
   isKeyRelease,
   isKeyRepeat,
   Markdown,
@@ -27,19 +29,39 @@ import {
   answerText,
   cancelledResult,
   collectAnswers,
+  type OptionImage,
+  type OptionImages,
   type Question,
   type QuestionResult,
   type Questions,
 } from "./questions.ts";
-import { Viewport } from "./viewport.ts";
+import { imageLineWidth, Viewport } from "./viewport.ts";
 
 interface DialogOptions {
   params: Questions;
+  /** Option images, loaded before the dialog opens. */
+  images?: OptionImages;
+  /** Whether the dialog is mounted as an overlay rather than in Pi's editor slot. */
+  overlay?: boolean;
   tui: TUI;
   theme: Theme;
   keybindings: KeybindingsManager;
   done: (result: QuestionResult) => void;
 }
+
+type Option = Question["options"][number];
+
+/** An option's picture, sized for the rows it was created for. */
+interface Picture {
+  maxHeight: number;
+  image: Image;
+}
+
+/** The widest an option's picture gets, in cells. Pi uses the same default for tool images. */
+const PICTURE_WIDTH = 60;
+
+/** The fewest rows a picture gets. With fewer free rows, a line of text stands in for it. */
+const PICTURE_MIN_ROWS = 4;
 
 type Mode = "custom" | "notes" | "preview" | "question" | undefined;
 
@@ -158,6 +180,12 @@ export class QuestionDialog implements Component, Focusable {
   private readonly tabs: Tab[];
   private readonly globalNote: Editor;
   private readonly markdown = new Map<string, Markdown>();
+  /**
+   * Pictures by image path. Each keeps its Kitty image ID, so showing an option again replaces
+   * its placement. pi-tui deletes a Kitty image once the line that placed it changes or goes
+   * away, so a picture disappears when the selection moves or the dialog closes.
+   */
+  private readonly pictures = new Map<string, Picture>();
   private readonly content = new Container();
   private readonly scroll: Viewport;
   private tab = 0;
@@ -194,6 +222,7 @@ export class QuestionDialog implements Component, Focusable {
     });
     this.globalNote = this.newEditor();
     this.scroll = new Viewport(this.content, () => options.tui.requestRender());
+    this.scroll.cutImage = () => this.cutImageLine();
   }
 
   get focused(): boolean {
@@ -368,9 +397,108 @@ export class QuestionDialog implements Component, Focusable {
     this.syncFocus();
   }
 
-  private preview(): string | undefined {
+  /** The authored option whose row has focus, if any. */
+  private focusedOption(): Option | undefined {
     const tab = this.current;
-    return tab?.question.options[tab.row]?.preview;
+    return tab?.question.options[tab.row];
+  }
+
+  /** Whether the focused option has a preview or an image for `p` to show. */
+  private previewable(): boolean {
+    const option = this.focusedOption();
+    return Boolean(option?.preview || option?.image);
+  }
+
+  private loadedImage(path: string): OptionImage {
+    return this.options.images?.get(path) ?? { path, name: path, problem: "not loaded" };
+  }
+
+  /**
+   * Whether images appear as pictures. Without terminal support they appear as a text line.
+   * So do they in an overlay: pi-tui slices overlay lines into the lines beneath them, which
+   * breaks image sequences, and it hides images under overlays.
+   */
+  private get drawsPictures(): boolean {
+    return !this.options.overlay && getCapabilities().images != null;
+  }
+
+  /** Whether any option of `question` appears with a picture. */
+  private hasPictures(question: Question): boolean {
+    return (
+      this.drawsPictures &&
+      question.options.some(
+        (option) => option.image != null && !("problem" in this.loadedImage(option.image)),
+      )
+    );
+  }
+
+  /** A line of text that wraps to the width it renders at. */
+  private textLine(text: string, color: "muted" | "warning"): Component {
+    return { render: (width) => this.wrap(text, width, color), invalidate() {} };
+  }
+
+  /**
+   * The image at `path` as a picture at most `rows` rows tall, or the line of text that stands
+   * in for it: without terminal support, for an image that failed to load, and when `rows` is
+   * too few for a picture.
+   */
+  private imageComponent(path: string, rows: number): Component {
+    const { theme, tui } = this.options;
+    const image = this.loadedImage(path);
+    if ("problem" in image)
+      return this.textLine(`[image unavailable: ${image.path}: ${image.problem}]`, "warning");
+    if (!this.drawsPictures) return this.textLine(`[image: ${image.name}]`, "muted");
+    if (rows < PICTURE_MIN_ROWS) return this.textLine(this.imageStandIn(image.name), "muted");
+    // At most a third of the terminal, so the full preview has room for text below it.
+    const maxHeight = Math.min(rows, Math.max(PICTURE_MIN_ROWS, Math.floor(tui.terminal.rows / 3)));
+    let picture = this.pictures.get(path);
+    if (picture?.maxHeight !== maxHeight) {
+      picture = {
+        maxHeight,
+        // Like Pi's tool images. Pi registers the converter that Kitty needs for non-PNG images.
+        // The resized picture keeps the Kitty image ID, so its placement replaces the old one.
+        image: new Image(
+          image.data,
+          image.mimeType,
+          { fallbackColor: (text) => theme.fg("muted", text) },
+          {
+            maxWidthCells: PICTURE_WIDTH,
+            maxHeightCells: maxHeight,
+            filename: image.name,
+            imageId: picture?.image.getImageId(),
+          },
+        ),
+      };
+      this.pictures.set(path, picture);
+    }
+    return picture.image;
+  }
+
+  /** The text that stands in for a picture the dialog cannot show whole. */
+  private imageStandIn(name: string): string {
+    return `[image: ${name} · ${this.mode === "preview" ? "scroll to view" : "p to view"}]`;
+  }
+
+  /** Stands in for the focused option's picture when the viewport would cut it. */
+  private cutImageLine(): string {
+    const path = this.focusedOption()?.image;
+    const name = path == null ? "image" : this.loadedImage(path).name;
+    return this.options.theme.fg("muted", this.imageStandIn(name));
+  }
+
+  /** The `p` view: the focused option's image above its Markdown preview. */
+  private fullPreview(): Component {
+    const option = this.focusedOption();
+    const markdown = this.previewComponent(option?.preview ?? "");
+    if (option?.image == null) return markdown;
+    const content = new Container();
+    // The image gets the whole body. The Markdown follows it when scrolling.
+    content.addChild(this.imageComponent(option.image, this.scroll.maxHeight));
+    if (option.preview) {
+      content.addChild(new Spacer(1));
+      content.addChild(markdown);
+    }
+    return content;
   }
 
   private wrap(
@@ -399,10 +527,19 @@ export class QuestionDialog implements Component, Focusable {
     const { theme } = this.options;
     const tab = this.current!;
     const { question } = tab;
-    const preview = this.preview();
-    const sideBySide = Boolean(preview && width >= 96);
+    const option = this.focusedOption();
+    const preview = option?.preview;
+    const imagePath = option?.image;
+    // HStack composes panes the way pi-tui composes overlays, which cuts a pane's image
+    // sequence. A question with pictures stays stacked, so its layout never jumps.
+    const sideBySide = Boolean(
+      (preview || imagePath != null) && width >= 96 && !this.hasPictures(question),
+    );
     const leftWidth = sideBySide ? Math.floor(width * 0.45) : width;
-    const choices = new Container();
+    let choicesHeight = 0;
+    const choices = new MeasuredContainer((height) => {
+      choicesHeight = height;
+    });
     // The rows above the active one. Their height is the active row's first line, which
     // keyboard scrolling follows. Containers route mouse events to the buttons.
     const above = new MeasuredContainer((height) => {
@@ -455,18 +592,29 @@ export class QuestionDialog implements Component, Focusable {
       rows.addChild(
         new Text(this.wrap(`! ${this.warning}`, leftWidth, "warning").join("\n"), 0, 0),
       );
-    if (!preview) return choices;
+    if (!preview && imagePath == null) return choices;
     const pane: Component = {
       render: (paneWidth) => {
-        const rendered = this.previewComponent(preview).render(paneWidth);
-        const lines = [
+        const header = [
           theme.fg("accent", "Preview"),
           ...this.wrap(question.options[tab.row]!.label, paneWidth, "muted"),
           theme.fg("borderMuted", "─".repeat(paneWidth)),
-          ...rendered.slice(0, 10),
         ];
-        if (rendered.length > 10) lines.push(theme.fg("dim", "… press p to read more"));
-        return lines;
+        const text: string[] = [];
+        if (preview) {
+          const rendered = this.previewComponent(preview).render(paneWidth);
+          text.push(...rendered.slice(0, 10));
+          if (rendered.length > 10) text.push(theme.fg("dim", "… press p to read more"));
+        }
+        if (imagePath == null) return [...header, ...text];
+        // The image gets the rows that the rest of the body leaves free in the viewport. Then
+        // the whole body fits, the viewport cannot scroll, and the image is never cut. The
+        // choices render first, and in the stacked layout a spacer follows them.
+        const above = sideBySide ? 0 : choicesHeight + 1;
+        const below = text.length ? text.length + 1 : 0;
+        const rows = this.scroll.maxHeight - above - header.length - below;
+        const image = this.imageComponent(imagePath, rows).render(paneWidth);
+        return [...header, ...image, ...(text.length ? ["", ...text] : [])];
       },
       invalidate() {},
     };
@@ -578,7 +726,7 @@ export class QuestionDialog implements Component, Focusable {
       content.addChild(this.activeEditor()!);
       return content;
     }
-    if (this.mode === "preview") return this.previewComponent(this.preview() ?? "");
+    if (this.mode === "preview") return this.fullPreview();
     if (this.mode === "question")
       return new Text(this.wrap(this.current!.question.question, width, "accent").join("\n"), 0, 0);
     this.selectedLine = 0;
@@ -650,7 +798,7 @@ export class QuestionDialog implements Component, Focusable {
       ];
       if (this.tabs.length > 1) hints.push(["Tab", "next"]);
       if (this.isReview) hints.push(["Home/End", "scroll"]);
-      if (this.preview()) hints.push(["p", "preview"]);
+      if (this.previewable()) hints.push(["p", "preview"]);
       hints.push(["n", "note"], ["Ctrl+]", "collapse"]);
       if (!this.isReview) hints.push(["q", "question"]);
     }
@@ -714,11 +862,12 @@ export class QuestionDialog implements Component, Focusable {
         theme.fg("muted", truncateToWidth("… q to read full question", inner, "")),
       ];
     if (heading.length) heading.push("");
+    // Borders and help take three rows. Short content leaves more transcript visible.
+    // The body sizes pictures to this height, so it is set first.
+    this.scroll.maxHeight = height - 3 - navigation.length - heading.length;
     // Keep the component tree intact so containers can route clicks to buttons.
     this.content.clear();
     this.content.addChild(this.body(inner));
-    // Borders and help take three rows. Short content leaves more transcript visible.
-    this.scroll.maxHeight = height - 3 - navigation.length - heading.length;
     const editing = this.mode === "custom" || this.mode === "notes";
     const following = editing || this.followSelection;
     this.scroll.followLine = (lines) =>
@@ -734,11 +883,13 @@ export class QuestionDialog implements Component, Focusable {
     this.followSelection = false;
     const totalLines = this.scroll.totalLines;
     const row = (text: string) => {
-      const fitted = truncateToWidth(text, inner, "");
+      // An image line must reach the terminal whole. The image is narrower than the body.
+      const imageWidth = imageLineWidth(text);
+      const fitted = imageWidth === undefined ? truncateToWidth(text, inner, "") : text;
       return (
         theme.fg("borderAccent", "│ ") +
         fitted +
-        " ".repeat(Math.max(0, inner - visibleWidth(fitted))) +
+        " ".repeat(Math.max(0, inner - (imageWidth ?? visibleWidth(fitted)))) +
         theme.fg("borderAccent", " │")
       );
     };
@@ -904,7 +1055,7 @@ export class QuestionDialog implements Component, Focusable {
     } else if (matchesKey(data, "q") && tab) {
       this.mode = "question";
       this.scroll.scrollToStart();
-    } else if (matchesKey(data, "p") && this.preview()) {
+    } else if (matchesKey(data, "p") && this.previewable()) {
       this.mode = "preview";
       this.scroll.scrollToStart();
     } else if (/^[1-9]$/.test(data) && tab) {
@@ -929,6 +1080,8 @@ export class QuestionDialog implements Component, Focusable {
 
   invalidate(): void {
     this.markdown.clear();
+    // Pi invalidates once it can convert non-PNG images for Kitty, so pictures draw again.
+    for (const { image } of this.pictures.values()) image.invalidate();
     this.globalNote.invalidate();
     for (const tab of this.tabs) {
       tab.custom.invalidate();

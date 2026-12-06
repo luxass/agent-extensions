@@ -48,3 +48,22 @@ Cancelling discards all draft answers. The questionnaire also closes when the ag
 In fullscreen Pi, click an option label or any line of its description to choose it or toggle its checkbox. Click `Type something.` to write a custom answer. Next, Submit, and the Review actions appear as plain clickable rows. Clicking Next or Submit saves custom text that you are still editing.
 
 Click a question header or Review to switch tabs. Clicking another tab saves an open note and keeps custom-answer drafts. Page Up, Page Down, and the mouse wheel scroll the conversation while you answer. In regular mode, use keyboard navigation and your terminal's scrollback controls.
+
+## Images
+
+An option can carry an `image`: a path to a local PNG, JPEG, GIF, or WebP file, such as a chart the agent just rendered. Relative paths start at Pi's working directory. An image can come with or without a Markdown `preview`.
+
+```json
+{
+  "label": "Bar chart",
+  "description": "Compare monthly totals side by side.",
+  "image": "charts/revenue-bars.png",
+  "preview": "Sorted by total. Labels on every bar."
+}
+```
+
+In terminals where Pi draws images, such as Kitty, Ghostty, WezTerm, and iTerm2 outside tmux, the image appears above the preview, below the choices. A question with images always uses this stacked layout, because the side-by-side layout cannot hold an image. The image shrinks to fit the rows that the dialog leaves free below the choices, so the choices, the image, and its preview show together. When fewer than four rows are free, a line names the image instead. Press p to see it in the full preview.
+
+Other terminals show a line such as `[image: revenue-bars.png]` and the Markdown preview as usual. So does a questionnaire that opens over another overlay.
+
+The questionnaire reads each image once, when it opens. A file must be a regular file of at most 5 MB, and its contents decide its type, not its extension. A missing, oversized, or unreadable image does not stop the questionnaire. Its preview shows the reason instead, such as `[image unavailable: charts/revenue-bars.png: file not found]`.
