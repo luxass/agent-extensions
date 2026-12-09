@@ -64,8 +64,8 @@ catalogs:
     satori: 0.63.2
 
   lint:
-    oxfmt: 0.73.0
-    oxlint: 1.88.0
+    oxfmt: 0.81.0
+    oxlint: 1.96.0
     oxlint-tsgolint: 7.0.2007
 
   compiler:
