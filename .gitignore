@@ -1,3 +1,4 @@
 node_modules/
 .pnpm-store/
 scripts/covers/.generated/
+packages/pi/charts/src/vendor/mpl/

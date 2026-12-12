@@ -1,0 +1,50 @@
+{
+  "name": "@luxass/pi-charts",
+  "version": "0.0.0",
+  "description": "Draw inline charts and dashboards from declarative marks in Pi codemode.",
+  "keywords": [
+    "charts",
+    "matplotlib",
+    "pi",
+    "pi-extension",
+    "pi-package"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luxass/agent-extensions",
+    "directory": "packages/pi/charts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node ../../../scripts/build-mpl.ts",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "catalog:pi",
+    "typebox": "catalog:schema"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "image": "https://raw.githubusercontent.com/luxass/agent-extensions/main/packages/pi/charts/docs/cover.png",
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
+}

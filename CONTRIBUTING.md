@@ -9,19 +9,31 @@ pnpm check
 
 Agent-specific rules live in [AGENTS.md](AGENTS.md).
 
+## Chart renderer
+
+Before running individual checks or loading Pi Charts locally, run `pnpm build` from the repository root.
+The first build initializes the [mpl](https://github.com/ivarvong/mpl) Git submodule at `vendor/mpl`.
+It runs the upstream build with the workspace TypeScript compiler. It does not install dependencies in the submodule.
+Git ignores the generated files in `packages/pi/charts/src/vendor/mpl`. The npm package includes them.
+
+After pulling a change to the pinned revision, run `git submodule update --init -- vendor/mpl` and rebuild.
+To upgrade mpl, check out the desired commit in `vendor/mpl` and stage the submodule pointer with `git add vendor/mpl`.
+Run `pnpm check` and inspect the packed charts package before committing. Do not stage the generated files.
+
 ## Checks and fixes
 
 Run these commands from the repository root:
 
-| Command          | Purpose                                                                 |
-| ---------------- | ----------------------------------------------------------------------- |
-| `pnpm typecheck` | Check root tooling configs and every workspace package with TypeScript. |
-| `pnpm lint`      | Run type-aware Oxlint checks. Errors fail the command.                  |
-| `pnpm lint:fix`  | Apply safe lint fixes, then report remaining issues.                    |
-| `pnpm fmt`       | Format files and sort imports with Oxfmt.                               |
-| `pnpm fmt:check` | Check formatting without writing files.                                 |
-| `pnpm test`      | Run every package's tests with Node's test runner.                      |
-| `pnpm check`     | Run lint, formatting checks, typechecking, and tests.                   |
+| Command          | Purpose                                                                        |
+| ---------------- | ------------------------------------------------------------------------------ |
+| `pnpm build`     | Build the chart renderer from the pinned mpl submodule.                        |
+| `pnpm typecheck` | Check root tooling configs and every workspace package with TypeScript.        |
+| `pnpm lint`      | Run type-aware Oxlint checks. Errors fail the command.                         |
+| `pnpm lint:fix`  | Apply safe lint fixes, then report remaining issues.                           |
+| `pnpm fmt`       | Format files and sort imports with Oxfmt.                                      |
+| `pnpm fmt:check` | Check formatting without writing files.                                        |
+| `pnpm test`      | Run every package's tests with Node's test runner.                             |
+| `pnpm check`     | Build the renderer, then run lint, formatting checks, typechecking, and tests. |
 
 CI runs the same root lint, formatting, typecheck, and test commands. Checks do not fix files automatically. Root lint and formatting cover the whole repository. Root typechecking checks tooling and runs `tsc` in every workspace package.
 
@@ -54,7 +66,7 @@ Test logic that runs without a host: parsing, formatting, state, and code driven
 
 Oxlint uses type information but leaves compiler diagnostics to `tsc`. Rule severity lives in `oxlint.config.ts`: `error` fails the command, `warn` reports advice, and `off` disables the rule.
 
-Packages ship TypeScript source without a build step. Shared compiler settings use `Preserve` modules, `Bundler` resolution, explicit Node types, and the ES2023 standard library.
+Packages ship TypeScript source. Only Pi Charts needs a build step for its bundled renderer. Shared compiler settings use `Preserve` modules, `Bundler` resolution, explicit Node types, and the ES2023 standard library.
 
 Keep the shared compiler checks enabled. Add package-specific settings only when the host or the test runner requires them, such as `erasableSyntaxOnly` for a package with tests. Keep lint suppressions local and explain why they are necessary. Unused suppressions fail checks.
 

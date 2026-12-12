@@ -1,6 +1,8 @@
 import { defineConfig } from "oxfmt";
 
 export default defineConfig({
+  // Leave the mpl submodule and its generated browser distribution untouched.
+  ignorePatterns: ["vendor/mpl/**", "packages/pi/charts/src/vendor/mpl/**"],
   singleQuote: false,
   semi: true,
   sortPackageJson: true,

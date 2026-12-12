@@ -5,6 +5,7 @@ import { Resvg } from "@resvg/resvg-js";
 import satori from "satori";
 
 import { BtwCover, metadata as btwMetadata } from "./BtwCover.tsx";
+import { ChartsCover, metadata as chartsMetadata } from "./ChartsCover.tsx";
 import { CostExplorerCover, metadata as costExplorerMetadata } from "./CostExplorerCover.tsx";
 import { loadFonts } from "./fonts.ts";
 import { metadata as personalMetadata, PersonalCover } from "./PersonalCover.tsx";
@@ -21,6 +22,7 @@ const covers = [
   { metadata: btwMetadata, element: <BtwCover /> },
   { metadata: questionsMetadata, element: <QuestionsCover /> },
   { metadata: costExplorerMetadata, element: <CostExplorerCover /> },
+  { metadata: chartsMetadata, element: <ChartsCover /> },
   { metadata: resourcesMetadata, element: <ResourcesCover /> },
   { metadata: scheduleMetadata, element: <ScheduleCover /> },
   { metadata: sessionSearchMetadata, element: <SessionSearchCover /> },

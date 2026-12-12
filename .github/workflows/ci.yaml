@@ -15,7 +15,7 @@ jobs:
     uses: luxass/shared-workflows/.github/workflows/reusable-ci.yaml@411fe8f8a0a53eab5153356ac5e0f174cd245eb2 # v0.17.1
     with:
       node-version: "24"
-      build: false
+      build: true
       lint: true
       lint-script: "lint"
       typecheck: true
@@ -34,6 +34,9 @@ jobs:
         uses: luxass/shared-workflows/actions/setup@8e84402c426badbcb2e7db5a88fd69eb41b5313f # actions/setup/v0.1.6
         with:
           node-version: "24"
+
+      - name: Build the chart renderer
+        run: pnpm build
 
       - name: Run tests
         run: pnpm test

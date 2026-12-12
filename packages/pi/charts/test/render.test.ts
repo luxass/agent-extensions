@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { Theme } from "@earendil-works/pi-coding-agent";
+
+import { coordinates, formatter } from "../src/axes.ts";
+import { layoutChart } from "../src/render.ts";
+import { dateValue, parseChart, type Panel } from "../src/spec.ts";
+
+function svg(spec: unknown, theme?: Theme) {
+  return layoutChart(parseChart(spec), theme).toSVG();
+}
+
+const bars: Panel = {
+  x: ["2025", "2026"],
+  marks: [
+    { type: "bar", y: [3, -4], label: "Input" },
+    { type: "bar", y: [4, -2], label: "Output" },
+  ],
+};
+
+test("numeric-looking category names keep their order and orientation is explicit", () => {
+  assert.deepEqual(coordinates(bars).labels, ["2025", "2026"]);
+  assert.equal(coordinates(bars).position("2026"), 1);
+  const grouped = svg(bars);
+  const stacked = svg({ ...bars, barMode: "stack" });
+  const horizontal = svg({ ...bars, horizontal: true, barMode: "stack" });
+  assert.notEqual(grouped, stacked);
+  assert.notEqual(horizontal, stacked);
+  for (const text of ["Input", "Output", "2025", "2026"]) assert.ok(horizontal.includes(text));
+  assert.match(stacked, />6<\/text>/);
+});
+
+test("a panel can combine marks, label a reference, override numeric x and leave a line gap", () => {
+  const chart = svg({
+    title: "Latency",
+    x: [1, 2, 3],
+    marks: [
+      { type: "area", y: [100, 240, 150], opacity: 0.15 },
+      { type: "line", y: [50, null, 80], label: "Mean" },
+      { type: "point", x: [2], y: [240], label: "Peak" },
+      { type: "rule", y: 200, style: "dashed", label: "SLA" },
+      { type: "text", x: 2, y: 200, text: "Deploy" },
+    ],
+    yAxis: { format: "milliseconds" },
+  });
+  for (const text of ["Latency", "Mean", "Peak", "SLA", "Deploy", " ms"])
+    assert.ok(chart.includes(text), text);
+});
+
+test("dashboard metrics and panels share a canvas and currency formatting", () => {
+  const chart = svg({
+    title: "Usage",
+    subtitle: "This week",
+    columns: 2,
+    metrics: [{ label: "Spend", value: 12.35, format: "currency", currency: "USD" }],
+    panels: [
+      { ...bars, title: "Sessions" },
+      { title: "Cost", marks: [{ type: "histogram", x: [1, 2, 4, 8], bins: 3 }] },
+    ],
+  });
+  for (const text of ["Spend", "$12.35", "This week", "Sessions", "Cost"])
+    assert.ok(chart.includes(text));
+});
+
+test("heatmaps and donut charts can share a dashboard", () => {
+  const chart = svg({
+    panels: [
+      {
+        marks: [
+          {
+            type: "heatmap",
+            values: [
+              [1, 2],
+              [4, 5],
+            ],
+            x: ["A", "B"],
+            y: ["North", "South"],
+          },
+        ],
+      },
+      {
+        marks: [
+          {
+            type: "pie",
+            labels: ["Hit", "Miss"],
+            values: [3, 1],
+            innerRadius: 0.5,
+            format: "percent",
+          },
+        ],
+      },
+    ],
+  });
+  assert.match(chart, /North/);
+  assert.match(chart, /75%/);
+});
+
+test("theme colors are resolved on each request", () => {
+  const light = {
+    appearance: "light",
+    colors: { accent: { kind: "rgb", r: 12, g: 34, b: 56 } },
+  } as unknown as Theme;
+  assert.match(svg(bars, light), /#0c2238/);
+  assert.match(svg(bars, light), /#eff1f5/);
+  assert.match(svg(bars), /#24273a/);
+});
+
+test("dates without a zone are UTC and number formatting runs outside the sandbox", () => {
+  assert.equal(dateValue("2026-03-01T11:00"), Date.UTC(2026, 2, 1, 11));
+  assert.equal(formatter({ format: "time" })(dateValue("2026-03-01T11:00+02:00")), "09:00");
+  assert.equal(formatter({ format: "percent" })(0.25), "25%");
+  assert.equal(formatter({ format: "bytes" })(2048), "2 KiB");
+  assert.equal(formatter({ format: "duration" })(90), "1.5 min");
+  assert.match(
+    svg({
+      marks: [{ type: "line", y: [4, 3] }],
+      x: ["2026-01-01", "2026-01-08"],
+      xAxis: { format: "date" },
+    }),
+    /Jan/,
+  );
+});
+
+test("ambiguous, unsupported or malformed charts never reach the renderer", () => {
+  for (const spec of [
+    { calls: [["plot", [[1, 2, 3]]]] },
+    { panels: [bars], marks: bars.marks },
+    { panels: [bars], columns: 0 },
+    { data: [], marks: [{ type: "line", x: "week", y: "cost" }] },
+    { marks: [{ type: "point", y: [NaN] }] },
+    { marks: [{ type: "line", y: [undefined] }] },
+    { marks: [{ type: "bar", y: [null] }] },
+    { marks: [{ type: "line", y: [1], x: ["2026-02-31"] }], xAxis: { format: "date" } },
+    { marks: [{ type: "rule", x: 1, y: 2 }] },
+    { marks: [{ type: "area", opacity: 3, y: [1] }] },
+    { marks: [{ type: "pie", values: [-1, 2], labels: ["a", "b"] }] },
+    { marks: [{ type: "heatmap", values: [[1], [1, 2]] }] },
+    {
+      marks: [
+        { type: "bar", y: [1, 2] },
+        { type: "bar", y: [3] },
+      ],
+    },
+    { marks: [{ type: "scatter", y: [1] }] },
+    { ...bars, marks: [...bars.marks, { type: "text", x: "missing", y: 1, text: "a" }] },
+  ])
+    assert.throws(() => parseChart(spec), /chart_render/);
+});
