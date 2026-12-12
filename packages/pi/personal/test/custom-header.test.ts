@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 
 import type {
   ExtensionAPI,
@@ -16,7 +17,7 @@ import {
   TUI_KEYBINDINGS,
 } from "@earendil-works/pi-tui";
 
-import customHeader, { renderHeader } from "../src/custom-header.ts";
+import customHeader, { HEADER_COMMANDS, renderHeader } from "../src/custom-header.ts";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 type HeaderFactory = Parameters<ExtensionContext["ui"]["setHeader"]>[0];
@@ -49,16 +50,27 @@ function countingTheme(): { theme: Theme; calls: () => number } {
       calls += 1;
       return sgr("1", "22", text);
     },
+    getColorMode: () => "truecolor",
+    getThinkingBorderColor: (level: string) => (text: string) => {
+      calls += 1;
+      return sgr(`38;5;${colorCode(`thinking-${level}`)}`, "39", text);
+    },
   };
   return { theme: theme as unknown as Theme, calls: () => calls };
 }
 
-/** Pi's key bindings, reduced to the one the header shows. */
+/** Pi's key bindings, reduced to the ones the header shows. */
 function keybindings(thinkingKey: KeyId): KeybindingsManager {
   return new KeybindingsManager({
     ...TUI_KEYBINDINGS,
+    "app.interrupt": { defaultKeys: "escape", description: "Interrupt" },
     "app.thinking.cycle": { defaultKeys: thinkingKey, description: "Cycle thinking level" },
   });
+}
+
+/** Removes escape codes, so assertions can read the header as plain text. */
+function plain(lines: readonly string[]): string {
+  return stripVTControlCharacters(lines.join("\n"));
 }
 
 const crowModel = { provider: "crow", id: "gpt-6.2-sol", reasoning: true } as Model;
@@ -79,7 +91,9 @@ function createHost(theme: Theme): FakeHeaderHost {
   const host: FakeHeaderHost = {
     model: crowModel,
     thinking: "high",
-    commands: [{ name: "resources", source: "extension" } as SlashCommandInfo],
+    commands: ["resources", "btw", "help"].map(
+      (name) => ({ name, source: "extension" }) as SlashCommandInfo,
+    ),
     getCommandsCalls: 0,
     header: undefined,
     async startSession(mode = "tui") {
@@ -122,8 +136,12 @@ function expectedHeader(host: FakeHeaderHost, width: number, thinkingKey = "shif
     project: "agent-extensions",
     model: host.model,
     thinking: host.thinking,
+    interruptKey: "escape",
     thinkingKey,
-    resources: host.commands.some((command) => command.name === "resources"),
+    commands: HEADER_COMMANDS.filter((entry) =>
+      host.commands.some((command) => command.name === entry.name),
+    ),
+    showLogo: true,
   });
 }
 
@@ -162,7 +180,7 @@ describe("custom header", () => {
 
     const first = header.render(120);
     const callsForFirstRender = counter.calls();
-    assert.ok(callsForFirstRender > 20, `first render made ${callsForFirstRender} calls`);
+    assert.ok(callsForFirstRender > 10, `first render made ${callsForFirstRender} calls`);
     for (let frame = 0; frame < 50; frame++) {
       assert.deepEqual(header.render(120), first);
     }
@@ -219,6 +237,55 @@ describe("custom header", () => {
     await host.startSession();
     assert.ok(!installedHeader(host).render(120).join("\n").includes("/resources"));
     assert.equal(host.getCommandsCalls, 2);
+  });
+
+  test("shows the session and the available commands beside the key hints", async () => {
+    const host = createHost(countingTheme().theme);
+    host.commands = ["find", "resources", "help"].map(
+      (name) => ({ name, source: "extension" }) as SlashCommandInfo,
+    );
+    await host.startSession();
+    const lines = installedHeader(host)
+      .render(200)
+      .map((line) => plain([line]));
+
+    assert.ok(lines.some((line) => line.includes("Pi v")));
+    assert.ok(lines.some((line) => line.includes("agent-extensions")));
+    assert.ok(lines.some((line) => line.includes("crow/gpt-6.2-sol  ·  thinking high")));
+    assert.ok(
+      lines.some((line) => /\/resources {2}loaded resources {5}escape {5}interrupt/.test(line)),
+    );
+    assert.ok(
+      lines.some((line) => /\/find {7}search sessions {6}shift\+tab {2}thinking/.test(line)),
+    );
+    assert.ok(!lines.some((line) => line.includes("/btw") || line.includes("/help")));
+    // Every row of the card has the same width.
+    const cardRows = lines.filter((line) => line.length > 0);
+    assert.equal(new Set(cardRows.map((line) => line.length)).size, 1);
+  });
+
+  test("stacks the columns without a frame in a narrow pane", () => {
+    const lines = renderHeader({
+      theme: countingTheme().theme,
+      width: 36,
+      project: "agent-extensions",
+      model: crowModel,
+      thinking: "high",
+      interruptKey: "escape",
+      thinkingKey: "shift+tab",
+      commands: HEADER_COMMANDS,
+      showLogo: true,
+    });
+    const text = plain(lines);
+
+    for (const { name } of HEADER_COMMANDS) {
+      assert.ok(text.includes(`/${name}`), `/${name} is missing`);
+    }
+    assert.match(text, /shift\+tab/);
+    assert.doesNotMatch(text, /[╭│╰]/);
+    for (const line of lines) {
+      assert.ok(!plain([line]).includes("…"), `truncated: ${plain([line])}`);
+    }
   });
 
   test("sets no header outside the TUI", async () => {
