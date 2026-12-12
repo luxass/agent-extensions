@@ -10,9 +10,11 @@ pi install npm:@luxass/pi-personal
 
 ## What it does
 
-The custom header pairs an ASCII terminal-robot mascot with the project, model, and current thinking level. A rounded frame, vertical padding, and a separate shortcut row give it room on wide terminals. Narrow panes use a compact layout and drop shortcut hints before truncating them. The thinking shortcut follows your Pi keybindings.
+The custom header is a rounded card with Pi's logo, the version, the project, and the model with its thinking level in Pi's thinking colors. Below them, two aligned columns list extension commands with short descriptions (`/resources`, `/find`, and `/btw`) and key hints. Each command shows only when an installed package registers it. Narrow panes stack the two columns, and very narrow panes drop the frame. The key hints follow your Pi keybindings. Apple Terminal gets the "Pi" wordmark instead of the logo, as in Pi.
 
-The `/resources` dialog now lives in [`@luxass/pi-resources`](../resources/README.md). Install that package separately to keep the command. The header shows its shortcut only when the command is available.
+The header replaces Pi's own, so Pi's ctrl+o startup help and the logo animation are not available. To use Pi's header instead, exclude `src/custom-header.ts` in the package entry in settings.json.
+
+The `/resources` dialog lives in [`@luxass/pi-resources`](../resources/README.md). Install that package separately to keep the command.
 
 The dependency policy tells the model to reuse existing code, installed dependencies, and platform APIs first. It requires explicit user approval before adding, replacing, or upgrading dependencies. Routine installs of existing dependencies remain allowed through Socket Firewall. This is a model instruction, not an enforced approval gate.
 
