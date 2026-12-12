@@ -1,5 +1,11 @@
 # @luxass/pi-personal
 
+## 0.4.0
+
+### Minor Changes
+
+- [#100](https://github.com/luxass/agent-extensions/pull/100) [`9658ce9`](https://github.com/luxass/agent-extensions/commit/9658ce938c0805762a42e1fbd85b0b58d2476016) Thanks [@luxass](https://github.com/luxass)! - Replace the robot header with a card that shows Pi's logo, the version, the project, the model and thinking level, and two aligned columns of extension commands (`/resources`, `/find`, `/btw`) and key hints.
+
 ## 0.3.1
 
 ### Patch Changes
