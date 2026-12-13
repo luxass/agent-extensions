@@ -1,31 +1,175 @@
 diff --git a/src/api.ts b/src/api.ts
-index b7d1705..1064afc 100644
+index b7d1705..2d90334 100644
 --- a/src/api.ts
 +++ b/src/api.ts
-@@ -18,6 +18,7 @@ import type { FillStep } from './core/fillbetween.ts';
- import { fillPolygons } from './core/fillbetween.ts';
+@@ -19,4 +19,5 @@ import { fillPolygons } from './core/fillbetween.ts';
  import type { PieWedge } from './core/pie.ts';
  import { pieLabelPos, pieWedges, pyPercentFormat, pyStrFormat } from './core/pie.ts';
 +import { nonsingular } from './core/ticker.ts';
  import { scaleOf } from './core/ticks.ts';
  import { parseFmt, parseLinestyle, parseMarker } from './core/fmt.ts';
- import type { AxesAnnot } from './core/layout.ts';
-@@ -2677,7 +2678,7 @@ const isArtist = (v: unknown): v is Artist => {
-
- /** A ScalarMappable state for colorbar: imshow or numeric-c scatter. */
- const mappableOf = (a: Artist): Option<{ readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' }> => {
--  if (a.kind === 'image') return some({ cmapName: a.cmapName, vmin: a.vmin, vmax: a.vmax, normKind: a.normKind });
-+  if (a.kind === 'image') return some(a);
-   if (a.kind === 'scatter' && a.mappable.kind === 'some') return a.mappable;
-   return none;
+@@ -36,5 +37,5 @@ import { composeStyles } from './core/style.ts';
+ import { parseFontSize, parseLegendLoc, parseTheme, scatterPointsOf } from './core/theme.ts';
+ import type {
+-  AnnotationArrow, AxisLabelStyle,
++  AnnotationArrow, AxisLabelStyle, ColorScale,
+   Artist, Aspect, AxesMeta, AxesTitle, AxesTitles, DateLocatorSpec, SpinePosition, AxesRole, AxesSpec, AxisSpec, BarArtist, FillArtist, HAlign, TextArtist, TextCoords, VAlign, BarEdge, FigureSpec, AxesGrid, AxisGrid, GridLines, GridWhich, Label, LabelSpec, LegendSpec, Limits,
+   AxLineArtist, AxLineThrough, Decimate, DrawStyle, ErrorbarArtist, ErrorbarHandle, LineCoords, PolygonArtist, SegmentsArtist, StickyArtist, WedgeArtist,
+@@ -2019,16 +2020,5 @@ export class Axes {
+     const normKw = kw.read(['norm'], (v): Result<Option<unknown>> => ok(some(v)), (): Option<unknown> => none);
+     const normParsed = unwrap(parseNormKw({ vmin: vminO, vmax: vmaxO, norm: normKw }));
+-    let lo = vminO.kind === 'some' ? vminO.value : NaN;
+-    let hi = vmaxO.kind === 'some' ? vmaxO.value : NaN;
+-    // LogNorm autoscales a missing limit from the positive values only (LogNorm.autoscale_None)
+-    if (normParsed.kind === 'log') [lo, hi] = normLimits(normParsed, values);
+-    else if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+-      lo = Infinity; hi = -Infinity;
+-      for (let i = 0; i < values.length; i++) {
+-        const v = values[i]; if (!Number.isFinite(v)) continue;
+-        if (v < lo) lo = v; if (v > hi) hi = v;
+-      }
+-      if (!(lo <= hi)) { lo = 0; hi = 1; }
+-    }
++    const [lo, hi] = normLimits(normParsed, values);
+     const origin = kw.read(['origin'], (v): Result<'upper' | 'lower'> => (v === 'upper' || v === 'lower' ? ok(v) : err("origin must be 'upper' or 'lower'")), () => 'upper' as const);
+     const interp = kw.read(['interpolation'], (v): Result<ImageArtist['interpolation']> => {
+@@ -2105,18 +2095,8 @@ export class Axes {
+       if (arr.length !== 1 && arr.length !== n) throw new Error(`c has ${arr.length} values, expected 1 or ${n}`);
+       const norm = unwrap(parseNormKw({ vmin, vmax, norm: normKw }));
+-      if (norm.kind === 'log') normLimits(norm, arr);   // a LogNorm with no positive limit throws a RangeError before mapping
++      const [lo, hi] = normLimits(norm, arr);
+       colorList0 = scalarToPaints(cmap, norm, arr);
+-      let lo = vmin.kind === 'some' ? vmin.value : Infinity;
+-      let hi = vmax.kind === 'some' ? vmax.value : -Infinity;
+-      if (norm.kind === 'log') [lo, hi] = normLimits(norm, arr);
+-      else if (!(Number.isFinite(lo) && Number.isFinite(hi))) {
+-        lo = Infinity; hi = -Infinity;
+-        for (let i = 0; i < arr.length; i++) {
+-          const v = arr[i]; if (!Number.isFinite(v)) continue;
+-          if (v < lo) lo = v; if (v > hi) hi = v;
+-        }
+-        if (!(lo <= hi)) { lo = 0; hi = 1; }
+-      }
+-      mappable = some({ cmapName: cmap.name, vmin: lo, vmax: hi, normKind: norm.kind === 'log' ? 'log' as const : 'linear' as const });
++      const remap = norm.kind === 'linear' && lo === hi ? some({ values: arr.slice(), clip: norm.clip, alpha }) : none;
++      mappable = some({ cmapName: cmap.name, vmin: lo, vmax: hi, normKind: norm.kind === 'log' ? 'log' as const : 'linear' as const, remap });
+     } else if (cRaw.kind === 'some') {
+       colorList0 = unwrap(parsePaintOrList(cRaw.value));
+@@ -2134,6 +2114,7 @@ export class Axes {
+     const zorder = kw.read(['zorder'], num('zorder'), () => 1);
+     kw.done();
+-    const withAlpha = (p: Paint): Paint => (p.kind === 'solid' && alpha.kind === 'some' ? { kind: 'solid', color: { hex: p.color.hex, alpha: alpha.value } } : p);
+-    const collection = { sizesPt2: sizes, faces: colorList0.map(withAlpha), edges: edgecolorsList.map(withAlpha) };
++    const faces = scatterPaints(colorList0, alpha);
++    const edges = edgecolorsList === colorList0 ? faces : scatterPaints(edgecolorsList, alpha);
++    const collection = { sizesPt2: sizes, faces, edges };
+     const sc: ScatterArtist = { kind: 'scatter', x: xs, y: ys, shape: marker.kind === 'some' ? marker.value : 'o', edgeWidthPt: linewidths, label: lbl, clip, collection, zorder, mappable };
+     this.artists.push(sc);
+@@ -2676,10 +2657,27 @@ const isArtist = (v: unknown): v is Artist => {
  };
-@@ -3073,5 +3074,9 @@ export class Figure {
-       if (found.kind === 'none') throw new Error('colorbar: no mappable on Axes');
-       state = found.value;
+
+-/** A ScalarMappable state for colorbar: imshow or numeric-c scatter. */
+-const mappableOf = (a: Artist): Option<{ readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' }> => {
+-  if (a.kind === 'image') return some({ cmapName: a.cmapName, vmin: a.vmin, vmax: a.vmax, normKind: a.normKind });
+-  if (a.kind === 'scatter' && a.mappable.kind === 'some') return a.mappable;
+-  return none;
+-};
++function scatterPaints(paints: readonly Paint[], alpha: Option<number>): readonly Paint[] {
++  return paints.map((p): Paint => p.kind === 'solid' && alpha.kind === 'some'
++    ? { kind: 'solid', color: { hex: p.color.hex, alpha: alpha.value } } : p);
++}
++
++/** Colorbar._process_values expands the shared norm. Images map at draw time; scatter has already mapped its colours. */
++function prepareColorbarScale(a: Artist): Option<ColorScale> {
++  let scale: ColorScale;
++  if (a.kind === 'image') scale = a;
++  else if (a.kind === 'scatter' && a.mappable.kind === 'some') scale = a.mappable.value;
++  else return none;
++  if (scale.normKind !== 'linear' || scale.vmin !== scale.vmax) return some(scale);
++
++  [scale.vmin, scale.vmax] = nonsingular(scale.vmin, scale.vmax, 0.1, 1e-15, true);
++  if (a.kind === 'scatter' && a.mappable.kind === 'some' && a.mappable.value.remap.kind === 'some') {
++    const { values, clip, alpha } = a.mappable.value.remap.value;
++    const norm = { kind: 'linear', vmin: scale.vmin, vmax: scale.vmax, clip } as const;
++    const faces = scatterPaints(scalarToPaints(requireColormap(scale.cmapName), norm, values), alpha);
++    const prev = a.collection;
++    a.collection = { ...prev, faces, edges: prev.edges === prev.faces ? faces : prev.edges };
++  }
++  return some(scale);
++}
+
+ /** Colorbar.make_axes_gridspec for a given location: nest a GridSpec in the parent's cell. */
+@@ -2836,5 +2834,5 @@ export class Colorbar {
+   readonly ax: Axes;
+   readonly orientation: 'vertical' | 'horizontal';
+-  constructor(cax: Axes, m: { readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' },
++  constructor(cax: Axes, m: Readonly<ColorScale>,
+               orientation: 'vertical' | 'horizontal', cblabel: string,
+               extend: 'neither' | 'min' | 'max' | 'both' = 'neither') {
+@@ -3058,21 +3056,17 @@ export class Figure {
+       else cax.set_box_aspect(aspectMade / frac);
      }
-+    // Colorbar._process_values expands the shared norm so the image and the bar use the same limits.
-+    if (state.normKind === 'linear' && state.vmin === state.vmax) {
-+      [state.vmin, state.vmax] = nonsingular(state.vmin, state.vmax, 0.1, 1e-15, true);
-+    }
-     return new Colorbar(cax, state, orientation, cblabel, extend);
+-    let state: { cmapName: string; vmin: number; vmax: number; normKind: 'linear' | 'log' };
++    let scale: Option<ColorScale> = none;
+     if (isArtist(mappable)) {
+-      const mo = mappableOf(mappable);
+-      if (mo.kind === 'none') throw new Error('colorbar: mappable has no colormap state (imshow or scatter with numeric c)');
+-      state = mo.value;
++      scale = prepareColorbarScale(mappable);
++      if (scale.kind === 'none') throw new Error('colorbar: mappable has no colormap state (imshow or scatter with numeric c)');
+     } else {
+-      let found: Option<{ cmapName: string; vmin: number; vmax: number; normKind: 'linear' | 'log' }> = none;
+       for (const p of parents) {
+-        for (let i = p.artists.length - 1; i >= 0 && found.kind === 'none'; i--) {
+-          const mo = mappableOf(p.artists[i]);
+-          if (mo.kind === 'some') found = mo;
++        for (let i = p.artists.length - 1; i >= 0 && scale.kind === 'none'; i--) {
++          scale = prepareColorbarScale(p.artists[i]);
+         }
+       }
+-      if (found.kind === 'none') throw new Error('colorbar: no mappable on Axes');
+-      state = found.value;
++      if (scale.kind === 'none') throw new Error('colorbar: no mappable on Axes');
+     }
+-    return new Colorbar(cax, state, orientation, cblabel, extend);
++    return new Colorbar(cax, scale.value, orientation, cblabel, extend);
    }
+
+diff --git a/src/core/types.ts b/src/core/types.ts
+index 8b1a17a..e47128a 100644
+--- a/src/core/types.ts
++++ b/src/core/types.ts
+@@ -229,13 +229,18 @@ export type TextArtist = {
+   readonly rotation: number;
+ };
++/** Colorbar._process_values may expand the artist's normalization limits. */
++export type ColorScale = { readonly cmapName: string; vmin: number; vmax: number; readonly normKind: 'linear' | 'log' };
++
+ /** Scatter: a PathCollection of identical markers at (x, y), size in pt^2 (matplotlib semantics). */
+ export type ScatterArtist = {
+   readonly kind: 'scatter'; readonly x: Float64Array; readonly y: Float64Array;
+   readonly shape: MarkerName; readonly edgeWidthPt: number; readonly label: Label; readonly clip: boolean;
+-  readonly collection: ScatterCollection;
++  collection: ScatterCollection;
+   /** Collection.zorder: default 1; honoured when given. */
+   readonly zorder: number;
+-  /** ScalarMappable state when c is a numeric array; none for solid/list colours. */
+-  readonly mappable: Option<{ readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' }>;
++  /** Only a singular linear scale needs the original values again if a colorbar is added. */
++  readonly mappable: Option<ColorScale & {
++    readonly remap: Option<{ readonly values: Float64Array; readonly clip: boolean; readonly alpha: Option<number> }>;
++  }>;
+ };
+ /** Axes aspect: 'auto' (default) or a fixed data aspect ratio ('equal' → 1), with adjustable='box'. */
+@@ -311,10 +316,9 @@ export type SpanArtist = {
+ };
+ /** imshow: ScalarMappable raster over an extent in data coordinates. */
+-export type ImageArtist = {
++export type ImageArtist = ColorScale & {
+   readonly kind: 'image';
+   /** Scalar grid, or RGB(A) packed as Float64Array length rows*cols*channels with values in 0..1. */
+   readonly values: Float64Array; readonly rows: number; readonly cols: number;
+   readonly channels: 1 | 3 | 4;
+-  readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log';
+   readonly extent: readonly [number, number, number, number];
+   readonly origin: 'upper' | 'lower';

@@ -26,6 +26,18 @@ test("a missing area sample leaves both adjacent intervals unfilled", () => {
   assert.doesNotMatch(figure.toSVG(), /NaN|Infinity/);
 });
 
+test("an infinite x at an interpolated crossing starts a new subpath", () => {
+  const [figure, ax] = subplots();
+  ax.fill_between([0, 1, Infinity, 3, 4], [2, 2, -2, 2, 2], 0, {
+    interpolate: true,
+    facecolor: "#dd2211",
+  });
+  const svg = figure.toSVG();
+  assert.doesNotMatch(svg, /NaN|Infinity/);
+  const path = /<path d="([^"]+)" fill="#dd2211"/.exec(svg);
+  assert.equal(path?.[1]?.match(/M/g)?.length, 2);
+});
+
 test("fill_betweenx interpolates at a where crossing but stops steps at nonfinite samples", () => {
   const [, ax] = subplots();
   const fill = ax.fill_betweenx(
