@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-charts",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Draw inline charts and dashboards from declarative marks in Pi codemode.",
   "keywords": [
     "charts",
