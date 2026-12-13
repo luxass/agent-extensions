@@ -1,5 +1,11 @@
 # @luxass/pi-charts
 
+## 0.2.0
+
+### Minor Changes
+
+- [#105](https://github.com/luxass/agent-extensions/pull/105) [`5db71f3`](https://github.com/luxass/agent-extensions/commit/5db71f3b7be113d77d179b526437807699f1a49c) Thanks [@luxass](https://github.com/luxass)! - Let other Pi extensions render charts and dashboards through the optional `luxass:charts:v1` event, without a model call or a dependency on Pi Charts.
+
 ## 0.1.0
 
 ### Minor Changes
