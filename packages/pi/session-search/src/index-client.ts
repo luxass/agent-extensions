@@ -38,12 +38,14 @@ export interface IndexLocation {
 export function indexWorkerLoaderSource(
   sourceFolder: URL = new URL("./", import.meta.url),
 ): string {
-  const sourceFolderUrl = sourceFolder.href;
   const workerUrl = new URL("./index-worker.ts", sourceFolder).href;
   return `"use strict";
-const { readFileSync } = require("node:fs");
+const { readFileSync, realpathSync } = require("node:fs");
 const { registerHooks, stripTypeScriptTypes } = require("node:module");
-const sourceFolderUrl = ${JSON.stringify(sourceFolderUrl)};
+const { pathToFileURL } = require("node:url");
+// Node resolves symlinks before calling the load hook. Use the same path for both URLs.
+const entry = pathToFileURL(realpathSync(new URL(${JSON.stringify(workerUrl)})));
+const sourceFolderUrl = new URL("./", entry).href;
 const emitWarning = process.emitWarning.bind(process);
 process.emitWarning = (warning, ...rest) => {
   const message = typeof warning === "string" ? warning : warning && warning.message;
@@ -61,7 +63,7 @@ registerHooks({
     return nextLoad(url, context);
   },
 });
-import(${JSON.stringify(workerUrl)}).catch((error) => {
+import(entry.href).catch((error) => {
   process.nextTick(() => {
     throw error;
   });

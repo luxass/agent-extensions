@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
@@ -253,7 +253,15 @@ describe("index worker reads one item in full", () => {
 });
 
 describe("index worker loader", () => {
-  it("starts the worker from a copy installed under node_modules", async () => {
+  const packageSource = fileURLToPath(new URL("../src/", import.meta.url));
+
+  it("starts the worker from a copy installed under node_modules", () =>
+    checkInstalledWorker("direct"));
+
+  it("starts the worker through a symlink to the installed source folder", () =>
+    checkInstalledWorker("symlink"));
+
+  async function checkInstalledWorker(via: "direct" | "symlink") {
     const temp = makeTempDir();
     try {
       // Node refuses to strip types under node_modules, so this only passes
@@ -265,11 +273,15 @@ describe("index worker loader", () => {
         "pi-session-search",
         "src",
       );
-      cpSync(fileURLToPath(new URL("../src/", import.meta.url)), installedSource, {
-        recursive: true,
-      });
+      cpSync(packageSource, installedSource, { recursive: true });
+
+      let source = installedSource;
+      if (via === "symlink") {
+        source = join(temp.path, "linked-src");
+        symlinkSync(installedSource, source, "junction");
+      }
       const signals = new SharedArrayBuffer(SIGNAL_SLOTS * Int32Array.BYTES_PER_ELEMENT);
-      const worker = new Worker(indexWorkerLoaderSource(pathToFileURL(`${installedSource}/`)), {
+      const worker = new Worker(indexWorkerLoaderSource(pathToFileURL(`${source}/`)), {
         eval: true,
         workerData: {
           databasePath: join(temp.path, "index.sqlite"),
@@ -298,5 +310,5 @@ describe("index worker loader", () => {
     } finally {
       temp.remove();
     }
-  });
+  }
 });
