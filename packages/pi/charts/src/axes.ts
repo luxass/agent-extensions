@@ -1,34 +1,34 @@
-import { dateValue, type Panel } from "./spec.ts";
-import { dateTicks } from "./vendor/mpl/core/dates.js";
+import { type Axis, dateValue, isSeries, type Panel } from "./spec.ts";
 import { autoTicks } from "./vendor/mpl/core/ticker.js";
-import { type Axes, DayLocator } from "./vendor/mpl/index.js";
+import {
+  AutoDateLocator,
+  type Axes,
+  ConciseDateFormatter,
+  DateFormatter,
+  DayLocator,
+} from "./vendor/mpl/index.js";
 
-type Axis = NonNullable<Panel["xAxis"]>;
-const day = 86_400_000;
+const msPerDay = 86_400_000;
+
+function numberFormat(options: Intl.NumberFormatOptions) {
+  const numbers = new Intl.NumberFormat("en-US", options);
+  return (value: number) => numbers.format(value);
+}
 
 /** Formatting runs in Node, not the codemode sandbox, so agents do not need Intl. */
-export function formatter(axis: Axis) {
-  const options: Intl.NumberFormatOptions = { maximumSignificantDigits: 17 };
-  switch (axis.format) {
+export function formatter({ format, currency = "USD" }: Axis) {
+  switch (format) {
     case "date":
-    case "time": {
-      const date = new Intl.DateTimeFormat(
-        "en-US",
-        axis.format === "date"
-          ? { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }
-          : { timeZone: "UTC", hourCycle: "h23", hour: "2-digit", minute: "2-digit" },
-      );
-      return (value: number) => date.format(value);
-    }
+      return (ms: number) =>
+        new Date(ms).toLocaleDateString("en-US", { timeZone: "UTC", dateStyle: "medium" });
+    case "time":
+      return (ms: number) =>
+        new Date(ms).toISOString().slice(11, ms % 1000 ? 23 : ms % 60_000 ? 19 : 16);
     case "duration":
       return (seconds: number) => {
-        const [divisor, suffix] =
-          Math.abs(seconds) >= 3600
-            ? [3600, "h"]
-            : Math.abs(seconds) >= 60
-              ? [60, "min"]
-              : [1, "s"];
-        return `${Number((seconds / divisor).toPrecision(4))} ${suffix}`;
+        if (Math.abs(seconds) >= 3600) return `${Number((seconds / 3600).toPrecision(4))} h`;
+        if (Math.abs(seconds) >= 60) return `${Number((seconds / 60).toPrecision(4))} min`;
+        return `${Number(seconds.toPrecision(4))} s`;
       };
     case "bytes":
       return (value: number) => {
@@ -40,28 +40,17 @@ export function formatter(axis: Axis) {
       };
     case "milliseconds":
       return (value: number) => `${value} ms`;
-    case "currency": {
-      const money = new Intl.NumberFormat("en-US", {
-        style: "currency",
-        currency: axis.currency ?? "USD",
-        maximumFractionDigits: 20,
-      });
-      return (value: number) => money.format(value);
-    }
+    case "currency":
+      return numberFormat({ style: "currency", currency, maximumFractionDigits: 20 });
+    case "integer":
+      return numberFormat({ maximumFractionDigits: 0 });
     case "percent":
-      options.style = "percent";
-      break;
+      return numberFormat({ style: "percent", maximumSignificantDigits: 17 });
     case "compact":
-      options.notation = "compact";
-      options.maximumSignificantDigits = 3;
-      break;
-    case "integer": {
-      const integers = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
-      return (value: number) => integers.format(value);
-    }
+      return numberFormat({ notation: "compact", maximumSignificantDigits: 3 });
+    default:
+      return numberFormat({ maximumSignificantDigits: 17 });
   }
-  const numbers = new Intl.NumberFormat("en-US", options);
-  return (value: number) => numbers.format(value);
 }
 
 // A compact unit is useful only while the labels still distinguish the values.
@@ -73,67 +62,64 @@ function numericLabels(values: number[], axis: Axis) {
   return values.map(formatter({ format: "number" }));
 }
 
-function dateLabels(values: number[], axis: Axis) {
-  const labels = values.map(formatter(axis));
-  const instants = values.map((value) => new Date(value).toISOString());
-  const dates = instants.map((instant) => instant.slice(0, 10));
-  if (axis.format === "date" && new Set(labels).size === new Set(values).size) return labels;
-  const showDate = axis.format === "date" || new Set(dates).size > 1;
-  const end = values.some((value) => value % 1000)
-    ? 23
-    : values.some((value) => value % 60000)
-      ? 19
-      : 16;
-  return instants.map((instant, i) => (showDate ? `${dates[i]} ` : "") + instant.slice(11, end));
+// Bars use equal spacing even when their labels are dates or numeric identifiers.
+function categoryLabels(values: number[] | string[], axis?: Axis) {
+  if (!axis?.format || (axis.format === "integer" && values.every(Number.isInteger)))
+    return values.map(String);
+  if (axis.format !== "date" && axis.format !== "time")
+    return numericLabels(values.map(Number), axis);
+  const dates = values.map((value) => dateValue(String(value)));
+  const labels = dates.map(formatter(axis));
+  if (axis.format === "date" && new Set(labels).size === new Set(dates).size) return labels;
+  const days = dates.map((ms) => new Date(ms).toISOString().slice(0, 10));
+  if (axis.format === "time" && new Set(days).size === 1) return labels;
+  const time = formatter({ format: "time" });
+  return dates.map((ms, i) => `${days[i]} ${time(ms)}`);
 }
 
-/** Map the data domain to positions shared by all series, references and annotations. */
-export function coordinates(panel: Panel) {
-  const first = panel.marks.find(
-    (m): m is Extract<Panel["marks"][number], { type: "line" | "area" | "bar" | "point" }> =>
-      m.type === "line" || m.type === "area" || m.type === "bar" || m.type === "point",
-  );
+/** Resolve shared x values, categories and UTC days before drawing any marks. */
+export function prepareChartPanel(panel: Panel) {
+  const first = panel.marks.find(isSeries);
   const values = first?.x ?? panel.x;
-  const dates = panel.xAxis?.format === "date" || panel.xAxis?.format === "time";
-  const bars = panel.marks.some((m) => m.type === "bar");
+  const format = panel.xAxis?.format;
+  const dates = format === "date" || format === "time";
+  const bars = panel.marks.some((mark) => mark.type === "bar");
   const categorical = bars || (!dates && typeof values?.[0] === "string");
   const categories = categorical ? (values ?? first?.y.map((_, i) => i)) : undefined;
-  const dateRange = dates && !categorical ? { min: Infinity, max: -Infinity } : undefined;
-  function position(value: number | string) {
-    if (!categories) {
-      const x = typeof value === "number" ? value : dateValue(value);
-      if (!Number.isFinite(x)) throw new Error(`Unknown x coordinate: ${value}`);
-      if (dateRange) {
-        dateRange.min = Math.min(dateRange.min, x);
-        dateRange.max = Math.max(dateRange.max, x);
-      }
-      return x;
+  let min = Infinity;
+  let max = -Infinity;
+
+  function position(value: string | number) {
+    if (categories) return categories.findIndex((item) => item === value);
+    if (typeof value === "number") return value;
+    // Use the same mpl units for series, rules, text and limits, including missing endpoints.
+    const days = dateValue(value) / msPerDay;
+    min = Math.min(min, days);
+    max = Math.max(max, days);
+    return days;
+  }
+  const marks = panel.marks.map((mark) => {
+    if (isSeries(mark)) {
+      const xs = mark.x ?? panel.x;
+      const x = categories || !xs ? mark.y.map((_, i) => i) : xs.map(position);
+      return { ...mark, x };
     }
-    const index = categories.findIndex((item) => item === value);
-    if (index < 0) throw new Error(`Unknown x category: ${value}`);
-    return index;
-  }
-  let labels = categories?.map(String);
-  if (categories && panel.xAxis?.format) {
-    if (dates)
-      labels = dateLabels(
-        categories.map((value) => dateValue(String(value))),
-        panel.xAxis,
-      );
-    else if (panel.xAxis.format !== "integer" || !categories.every(Number.isInteger))
-      labels = numericLabels(categories.map(Number), panel.xAxis);
-  }
+    if (mark.type === "text") return { ...mark, x: position(mark.x) };
+    if (mark.type === "rule" && mark.x !== undefined) return { ...mark, x: position(mark.x) };
+    return mark;
+  });
   return {
-    labels,
+    ...panel,
+    marks,
+    labels: categories && categoryLabels(categories, panel.xAxis),
     named: !!values && !dates && categorical,
-    dateRange,
-    position,
-    series(x: (string | number)[] | undefined, length: number) {
-      const xs = x ?? panel.x;
-      if (categorical || !xs) return Array.from({ length }, (_, i) => i);
-      return xs.map(position);
-    },
+    calendar: Number.isFinite(min) ? { min, max } : undefined,
   };
+}
+
+// Allow roughly eight pixels per character at the default tick font size.
+function crowded(labels: string[], width: number) {
+  return labels.some((label) => label.length * 8 > width / labels.length);
 }
 
 /** Retain named categories. Only thin ticks on an ordinal or calendar scale. */
@@ -144,8 +130,7 @@ export function categoryTicks(
   width: number,
   named = true,
 ) {
-  const longest = labels.reduce((len, text) => Math.max(len, text.length), 0);
-  const rotate = !vertical && longest * labels.length * 8 > width;
+  const rotate = !vertical && crowded(labels, width);
   const count = vertical ? 15 : Math.max(2, Math.floor(width / (rotate ? 52 : 35)));
   const step = named ? 1 : Math.ceil(labels.length / count);
   const ticks = labels.map((_, i) => i).filter((i) => i % step === 0);
@@ -159,71 +144,71 @@ export function categoryTicks(
     );
 }
 
-// mpl locators work in UTC days. Keep marks, rules and text in epoch milliseconds.
-function calendarTicks(ax: Axes, axis: Axis, min: number, max: number, width: number) {
-  if (!Number.isFinite(min)) return;
-  if (min === max) {
-    const pad = axis.format === "date" ? day : day / 24;
-    ax.set_xlim(min - pad, min + pad);
-    ax.set_xticks([min], dateLabels([min], axis));
+/** Tell mpl about the calendar even when the only marks are text annotations. */
+export function calendarAxis(ax: Axes, panel: ReturnType<typeof prepareChartPanel>, width: number) {
+  if (!panel.calendar || !panel.xAxis) return;
+  ax.xaxis.units = { kind: "datetime" };
+  const { min, max } = panel.calendar;
+  const span = max - min;
+  const date = panel.xAxis.format === "date";
+  if (span === 0) {
+    // mpl otherwise gives a single observation a four-year window.
+    const pad = date ? 1 : 1 / 24;
+    ax.set_xlim(min - pad, max + pad);
+    ax.set_xticks([min], [formatter(panel.xAxis)(Math.round(min * msPerDay))]);
     return;
   }
-  const span = max - min;
-  // With only one finite y value, mpl autoscales a single epoch timestamp by
-  // several years. Use the full requested domain, including the missing days.
   ax.set_xlim(min - span * 0.05, max + span * 0.05);
-  const locator =
-    axis.format === "date" && span >= day && span < 5 * day
-      ? new DayLocator().spec
-      : ({ kind: "auto" } as const);
-  const { locs } = dateTicks(locator, [min / day, max / day]);
-  const ticks = [...new Set(locs.map((value) => Math.round(value * day)))].filter(
-    (value) => value >= min && value <= max,
-  );
-  const step = Math.max(1, Math.ceil(ticks.length / Math.max(2, Math.floor(width / 75))));
-  const visible = ticks.filter((_, i) => i % step === 0);
-  ax.set_xticks(visible, dateLabels(visible, axis), { rotation: 30, ha: "right" });
+  // Use daily ticks instead of hours if the range contains at least two midnights.
+  const daily = date && span < 5 && Math.floor(max) > Math.ceil(min);
+  const locator = daily ? new DayLocator() : new AutoDateLocator();
+  const concise = new ConciseDateFormatter(locator);
+  ax.xaxis.set_major_locator(locator);
+  ax.xaxis.set_major_formatter(daily ? new DateFormatter("%b %d, %Y") : concise);
+
+  const ticks = ax.get_xticklabels();
+  const labels = ticks.map((tick) => tick.get_text());
+  if (!crowded(labels, width)) return;
+  if (daily) {
+    ax.xaxis.set_major_formatter(concise);
+  } else {
+    for (const tick of ticks) tick.set({ rotation: 45, ha: "right" });
+  }
 }
 
-/** Apply labels and numeric formatting after mpl has established each axis's limits. */
-export function decorateAxes(
-  ax: Axes,
-  panel: Panel,
-  domain: ReturnType<typeof coordinates>,
-  width: number,
-) {
+/** Apply logical x/y labels after orientation and leave unformatted ticks to mpl. */
+export function decorateAxes(ax: Axes, panel: ReturnType<typeof prepareChartPanel>, width: number) {
   const flip = !!panel.horizontal;
-  const { labels, named, dateRange } = domain;
-  if (labels) categoryTicks(ax, labels, flip, width, named);
   if (flip) {
     ax.invert_yaxis();
     ax.grid(false);
     ax.grid(true, { axis: "x" });
   }
-  if (dateRange && panel.xAxis) calendarTicks(ax, panel.xAxis, dateRange.min, dateRange.max, width);
-  const [left, right, bottom, top] = ax.axis();
-  function decorate(axis: Axis | undefined, vertical: boolean, categories: boolean) {
+  if (panel.labels) categoryTicks(ax, panel.labels, flip, width, panel.named);
+
+  function decorate(axis: Axis | undefined, vertical: boolean, categories = false) {
     if (!axis) return;
     if (axis.label) {
       if (vertical) ax.set_ylabel(axis.label);
       else ax.set_xlabel(axis.label);
     }
     if (categories || !axis.format || axis.format === "date" || axis.format === "time") return;
+    const [left, right, bottom, top] = ax.axis();
     const [min, max] = vertical ? [bottom, top] : [left, right];
     const ticks = autoTicks(min, max, vertical ? 6 : 5).filter(
       (tick) => tick >= min && tick <= max && (axis.format !== "integer" || Number.isInteger(tick)),
     );
     if (!ticks.length) return;
-    // Remove floating-point noise from regular ticks, not significant digits from observations.
+    // Round only the floating-point noise in regular tick spacing, never the source data.
     const spacing = ticks.length > 1 ? ticks[1]! - ticks[0]! : 1;
     const digits = Math.min(100, Math.max(0, 1 - Math.floor(Math.log10(spacing))));
-    const values = numericLabels(
+    const labels = numericLabels(
       ticks.map((tick) => Number(tick.toFixed(digits))),
       axis,
     );
-    if (vertical) ax.set_yticks(ticks, values);
-    else ax.set_xticks(ticks, values);
+    if (vertical) ax.set_yticks(ticks, labels);
+    else ax.set_xticks(ticks, labels);
   }
-  decorate(panel.xAxis, flip, !!labels);
-  decorate(panel.yAxis, !flip, false);
+  decorate(panel.xAxis, flip, !!panel.labels);
+  decorate(panel.yAxis, !flip);
 }

@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
 
-import { coordinates, formatter } from "../src/axes.ts";
+import { formatter } from "../src/axes.ts";
 import { layoutChart } from "../src/render.ts";
 import { dateValue, parseChart, type Panel } from "../src/spec.ts";
 
@@ -20,8 +20,14 @@ const bars: Panel = {
 };
 
 test("numeric-looking category names keep their order and orientation is explicit", () => {
-  assert.deepEqual(coordinates(bars).labels, ["2025", "2026"]);
-  assert.equal(coordinates(bars).position("2026"), 1);
+  const ax = layoutChart({ ...bars, marks: [...bars.marks, { type: "rule", x: "2026" }] }).axes[0]!;
+  assert.deepEqual(
+    ax.get_xticklabels().map((label) => label.get_text()),
+    ["2025", "2026"],
+  );
+  const rule = ax.artists.at(-1);
+  assert.ok(rule?.kind === "line");
+  assert.equal(rule.x[0], 1);
   const grouped = svg(bars);
   const stacked = svg({ ...bars, barMode: "stack" });
   const horizontal = svg({ ...bars, horizontal: true, barMode: "stack" });
@@ -29,6 +35,28 @@ test("numeric-looking category names keep their order and orientation is explici
   assert.notEqual(horizontal, stacked);
   for (const text of ["Input", "Output", "2025", "2026"]) assert.ok(horizontal.includes(text));
   assert.match(stacked, />6<\/text>/);
+});
+
+test("stacked bars accumulate each sign separately even with a rule between series", () => {
+  for (const horizontal of [false, true]) {
+    const figure = layoutChart({
+      horizontal,
+      barMode: "stack",
+      marks: [
+        { type: "bar", y: [3, -2] },
+        { type: "rule", y: 0 },
+        { type: "bar", y: [-1, 4] },
+        { type: "bar", y: [2, -3] },
+      ],
+    });
+    const bars = figure.axes[0]!.artists.filter((artist) => artist.kind === "bar");
+    const baselines = bars.map((bar) => Array.from(horizontal ? bar.x : bar.y));
+    assert.deepEqual(baselines, [
+      [0, 0],
+      [0, 0],
+      [3, -2],
+    ]);
+  }
 });
 
 test("a panel can combine marks, label a reference, override numeric x and leave a line gap", () => {

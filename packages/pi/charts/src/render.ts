@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 
-import { categoryTicks, coordinates, decorateAxes, formatter } from "./axes.ts";
-import { markColor, type Panel, type parseChart } from "./spec.ts";
+import { calendarAxis, categoryTicks, decorateAxes, formatter, prepareChartPanel } from "./axes.ts";
+import { markColor, type parseChart } from "./spec.ts";
 import { themeSettings } from "./theme.ts";
 import { allFonts } from "./vendor/mpl/fonts/all.js";
 import { type Axes, Figure, registerFonts } from "./vendor/mpl/index.js";
@@ -9,6 +9,7 @@ import { type Axes, Figure, registerFonts } from "./vendor/mpl/index.js";
 registerFonts(...allFonts);
 
 type Palette = ReturnType<typeof themeSettings>;
+type PreparedPanel = ReturnType<typeof prepareChartPanel>;
 
 type Annotation = { x: number; y: number; text: string; color: string };
 
@@ -32,22 +33,37 @@ function drawAnnotations(ax: Axes, annotations: Annotation[]) {
   }
 }
 
-function drawPanel(
-  ax: Axes,
-  panel: Panel,
-  palette: Palette,
-  width: number,
-  axis: ReturnType<typeof coordinates>,
-) {
-  const { marks, horizontal, barMode } = panel;
+// Each bar series occupies one slot in a group, or starts at the cumulative
+// total on its side of zero. mpl accepts the same positions in either direction.
+function layoutBars(panel: PreparedPanel) {
+  const count = panel.marks.filter((mark) => mark.type === "bar").length;
+  const positive: number[] = [];
+  const negative: number[] = [];
+  let slot = 0;
+  return panel.marks.map((mark) => {
+    if (mark.type !== "bar") return mark;
+    if (panel.barMode !== "stack") {
+      const thickness = 0.8 / count;
+      const offset = (slot++ - (count - 1) / 2) * thickness;
+      return { ...mark, x: mark.x.map((i) => i + offset), thickness, baseline: 0 };
+    }
+    const baseline = mark.y.map((value, i) => {
+      const totals = value < 0 ? negative : positive;
+      const start = totals[i] ?? 0;
+      totals[i] = start + value;
+      return start;
+    });
+    return { ...mark, thickness: 0.8, baseline };
+  });
+}
+
+function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: number) {
+  const { horizontal } = panel;
   const annotations: Annotation[] = [];
-  const barCount = marks.filter((m) => m.type === "bar").length;
-  const sums: [number[], number[]] = [[], []];
-  let barIndex = 0;
-  let legend = false;
+  calendarAxis(ax, panel, width);
   if (panel.title || panel.subtitle)
     ax.set_title([panel.title, panel.subtitle].filter(Boolean).join("\n"), { loc: "left" });
-  for (const [index, mark] of marks.entries()) {
+  for (const [index, mark] of layoutBars(panel).entries()) {
     if (mark.type === "pie") {
       const radius = mark.innerRadius ?? 0;
       const pie = ax.pie(mark.values, {
@@ -72,19 +88,16 @@ function drawPanel(
     }
     const color = markColor(mark.color, palette["axes.prop_cycle"], index);
     if (mark.type === "text") {
-      annotations.push({ x: axis.position(mark.x), y: mark.y, text: mark.text, color });
+      annotations.push({ ...mark, color });
       continue;
     }
-    const style = {
-      color,
-      ...(mark.opacity !== undefined && { alpha: mark.opacity }),
-      ...(mark.label && { label: mark.label }),
-    };
-    if (mark.label) legend = true;
+    const paint = { color, alpha: mark.opacity };
+    const style = { ...paint, label: mark.label };
     if (mark.type === "rule") {
       const options = { ...style, linestyle: mark.style ?? "dashed", linewidth: 1.3 };
-      const pos = mark.x === undefined ? mark.y! : axis.position(mark.x);
-      if ((mark.x !== undefined) !== !!horizontal) ax.axvline(pos, options);
+      const pos = mark.x ?? mark.y;
+      const vertical = horizontal ? mark.y !== undefined : mark.x !== undefined;
+      if (vertical) ax.axvline(pos, options);
       else ax.axhline(pos, options);
       continue;
     }
@@ -92,75 +105,50 @@ function drawPanel(
       ax.hist(mark.x, { ...style, bins: mark.bins ?? 10 });
       continue;
     }
-    const x = axis.series(mark.x, mark.y.length);
-    const y = mark.y.map((value) => value ?? NaN);
-    // A one-observation run has neither a line segment nor a filled area.
-    // Draw only those observations as markers, without a second legend entry.
-    if (mark.type === "line" || mark.type === "area") {
-      const isolated: number[] = [];
-      for (let i = 0; i < y.length; i++) {
-        if (Number.isFinite(y[i]) && !Number.isFinite(y[i - 1]) && !Number.isFinite(y[i + 1]))
-          isolated.push(i);
-      }
-      if (isolated.length) {
-        ax.scatter(
-          isolated.map((i) => x[i]!),
-          isolated.map((i) => y[i]!),
-          {
-            color,
-            ...(mark.opacity !== undefined && { alpha: mark.opacity }),
-          },
-        );
-      }
+    const { x, y } = mark;
+    if (mark.type === "bar") {
+      if (horizontal) ax.barh(x, y, { ...style, height: mark.thickness, left: mark.baseline });
+      else ax.bar(x, y, { ...style, width: mark.thickness, bottom: mark.baseline });
+      continue;
     }
-    switch (mark.type) {
-      case "line":
-        ax.plot(x, y, style);
-        break;
-      case "point":
-        ax.scatter(x, y, style);
-        break;
-      case "area":
-        ax.fill_between(x, y, 0, { alpha: 0.25, ...style });
-        break;
-      case "bar": {
-        const stacked = barMode === "stack";
-        const width = stacked ? 0.8 : 0.8 / barCount;
-        const centers = stacked ? x : x.map((i) => i + (barIndex - (barCount - 1) / 2) * width);
-        const baseline = stacked
-          ? y.map((value, i) => {
-              const stack = sums[value < 0 ? 0 : 1];
-              const start = stack[i] ?? 0;
-              stack[i] = start + value;
-              return start;
-            })
-          : 0;
-        if (horizontal) ax.barh(centers, y, { ...style, height: width, left: baseline });
-        else ax.bar(centers, y, { ...style, width, bottom: baseline });
-        barIndex++;
-      }
+    if (mark.type === "point") {
+      ax.scatter(x, y, style);
+      continue;
     }
+    // A lone observation has no segment or area. Mark it without adding a legend entry.
+    const isolated: number[] = [];
+    for (let i = 0; i < y.length; i++) {
+      if (y[i] != null && y[i - 1] == null && y[i + 1] == null) isolated.push(i);
+    }
+    if (isolated.length)
+      ax.scatter(
+        isolated.map((i) => x[i]!),
+        isolated.map((i) => y[i]!),
+        paint,
+      );
+    if (mark.type === "line") ax.plot(x, y, style);
+    else ax.fill_between(x, y, 0, { ...style, alpha: mark.opacity ?? 0.25 });
   }
   drawAnnotations(ax, annotations);
-  decorateAxes(ax, panel, axis, width);
-  if (legend) ax.legend({ loc: "best", fontsize: 9 });
+  decorateAxes(ax, panel, width);
+  ax.legend({ loc: "best", fontsize: 9 });
 }
 
 /** Place marks, labels and metrics on the same figure for single charts and dashboards. */
 export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme) {
   const palette = themeSettings(theme);
   const dashboard = "panels" in chart;
-  const panels = dashboard ? chart.panels : [chart];
+  const panels = (
+    dashboard ? chart.panels : [{ ...chart, title: undefined, subtitle: undefined }]
+  ).map(prepareChartPanel);
   const metrics = dashboard ? (chart.metrics ?? []) : [];
   const cols = dashboard ? Math.min(chart.columns ?? 2, panels.length) : 1;
   const rows = Math.ceil(panels.length / cols);
-  const domains = panels.map(coordinates);
   const widths = Array<number>(cols).fill(cols === 1 ? 820 : 540);
   const heights = Array<number>(rows).fill(dashboard ? 355 : 410);
   for (const [i, panel] of panels.entries()) {
-    const domain = domains[i]!;
     const heatmap = panel.marks.find((mark) => mark.type === "heatmap");
-    const names = domain.named ? domain.labels : undefined;
+    const names = panel.named ? panel.labels : undefined;
     const x = heatmap?.x ?? (panel.horizontal ? undefined : names);
     const y = heatmap?.y ?? (panel.horizontal ? names : undefined);
     const row = Math.floor(i / cols);
@@ -216,14 +204,7 @@ export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme)
   for (const [index, ax] of axes.entries()) {
     const panel = panels[index];
     if (!panel) ax.set_axis_off();
-    else
-      drawPanel(
-        ax,
-        dashboard ? panel : { ...panel, title: undefined, subtitle: undefined },
-        palette,
-        widths[index % cols]! - 90,
-        domains[index]!,
-      );
+    else drawPanel(ax, panel, palette, widths[index % cols]! - 90);
   }
   figure.tight_layout({
     rect: [0.01, 0, 0.99, 1 - header / height],

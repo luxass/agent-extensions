@@ -62,15 +62,18 @@ test("dashboard metrics only abbreviate when requested", () => {
     assert.ok(svg.includes(`>${value}</text>`), value);
 });
 
+function milliseconds(days: number) {
+  return Math.round(days * 86_400_000);
+}
+
 function calendar(x: string[], format: "date" | "time") {
-  const ax = axes({ x, xAxis: { format }, marks: [{ type: "line", y: x.map((_, i) => i) }] });
-  const ticks = ax.spec().x.ticks;
-  assert.equal(ticks.kind, "fixed");
-  return {
-    ticks: Array.from(ticks.locs),
-    labels: ax.get_xticklabels().map((label) => label.get_text()),
-    limits: ax.axis(),
-  };
+  const figure = layoutChart(
+    parseChart({ x, xAxis: { format }, marks: [{ type: "line", y: x.map((_, i) => i) }] }),
+  );
+  // Read the ticks mpl actually laid out, not the locator configuration.
+  figure.toSVG();
+  const { ticks, labels, lim, offset } = figure.meta[0]!.x;
+  return { ticks: ticks.map(milliseconds), labels, offset, span: milliseconds(lim[1] - lim[0]) };
 }
 
 test("short date ranges use UTC midnights and include the last day", () => {
@@ -80,24 +83,81 @@ test("short date ranges use UTC midnights and include the last day", () => {
     ticks,
     dates.map((value) => Date.parse(value)),
   );
-  assert.deepEqual(labels, ["Apr 1, 2026", "Apr 2, 2026", "Apr 3, 2026"]);
+  assert.deepEqual(labels, ["Apr 01, 2026", "Apr 02, 2026", "Apr 03, 2026"]);
   assert.deepEqual(calendar(dates.slice(0, 2), "date").labels, labels.slice(0, 2));
 });
 
 test("multi-day time ticks use whole UTC hours and show the date", () => {
-  const { ticks, labels } = calendar(["2026-01-01T01:00+01:00", "2026-01-03T00:00Z"], "time");
+  const { ticks, labels, offset } = calendar(
+    ["2026-01-01T01:00+01:00", "2026-01-03T00:00Z"],
+    "time",
+  );
   assert.ok(ticks.length > 2);
   assert.ok(ticks.every((tick) => tick % 3_600_000 === 0));
-  assert.equal(labels[0], "2026-01-01 00:00");
-  assert.equal(labels.at(-1), "2026-01-03 00:00");
+  assert.equal(ticks[0], Date.UTC(2026, 0, 1));
+  assert.equal(ticks.at(-1), Date.UTC(2026, 0, 3));
+  assert.equal(labels[0], "Jan-01");
+  assert.equal(labels.at(-1), "Jan-03");
+  assert.match(offset, /2026/);
 });
 
 test("one timestamp does not expand the axis by years", () => {
   for (const format of ["date", "time"] as const) {
-    const { ticks, limits } = calendar(["2026-01-01T11:00"], format);
+    const { ticks, span } = calendar(["2026-01-01T11:00"], format);
     assert.deepEqual(ticks, [Date.UTC(2026, 0, 1, 11)]);
-    assert.equal(limits[1] - limits[0], format === "date" ? 172800000 : 7200000);
+    assert.equal(span, format === "date" ? 172800000 : 7200000);
   }
+});
+
+test("time labels retain seconds and milliseconds on single observations and bars", () => {
+  const x = ["2026-03-01T10:12:34Z", "2026-03-01T10:15:56Z"];
+  const ax = axes({ x, xAxis: { format: "time" }, marks: [{ type: "bar", y: [3, 5] }] });
+  assert.deepEqual(
+    ax.get_xticklabels().map((label) => label.get_text()),
+    ["10:12:34", "10:15:56"],
+  );
+  const { labels } = calendar(["2026-03-01T10:01:23.456Z"], "time");
+  assert.deepEqual(labels, ["10:01:23.456"]);
+});
+
+test("text alone establishes a calendar axis", () => {
+  const figure = layoutChart(
+    parseChart({
+      xAxis: { format: "date" },
+      marks: [
+        { type: "text", x: "2026-03-01", y: 1, text: "Start" },
+        { type: "text", x: "2026-03-03", y: 2, text: "End" },
+      ],
+    }),
+  );
+  figure.toSVG();
+  assert.deepEqual(figure.meta[0]!.x.labels, ["Mar 01, 2026", "Mar 02, 2026", "Mar 03, 2026"]);
+});
+
+test("narrow calendar panels share the year instead of repeating it at every tick", () => {
+  const panel: Panel = {
+    xAxis: { format: "date" },
+    x: ["2026-04-01T01:00Z", "2026-04-05T23:00Z"],
+    marks: [{ type: "line", y: [1, 2] }],
+  };
+  const figure = layoutChart({ panels: [panel, panel] });
+  figure.toSVG();
+  for (const { x } of figure.meta) {
+    assert.match(x.offset, /2026/);
+    assert.ok(x.labels.every((label) => !label.includes("2026")));
+  }
+});
+
+test("dense time ticks rotate in narrow panels without hiding day boundaries", () => {
+  const panel: Panel = {
+    xAxis: { format: "time" },
+    yAxis: { format: "currency" },
+    x: ["2026-03-01", "2026-03-02T16:00"],
+    marks: [{ type: "line", y: [152000, 154000] }],
+  };
+  const svg = layoutChart({ panels: [panel, panel] }).toSVG();
+  assert.match(svg, /<text [^>]*rotate\([^)]+\)[^>]*>Mar-02<\/text>/);
+  assert.match(svg, /<text [^>]*rotate\([^)]+\)[^>]*>04:00<\/text>/);
 });
 
 test("calendar limits retain missing days around a single observation", () => {
@@ -108,9 +168,26 @@ test("calendar limits retain missing days around a single observation", () => {
       xAxis: { format: "date" },
     });
     const [left, right] = ax.axis();
-    assert.ok(left <= Date.UTC(2026, 2, 1) && right >= Date.UTC(2026, 2, 3));
-    assert.ok(right - left < 3 * 86_400_000);
+    assert.ok(milliseconds(left) <= Date.UTC(2026, 2, 1));
+    assert.ok(milliseconds(right) >= Date.UTC(2026, 2, 3));
+    assert.ok(right - left < 3);
   }
+});
+
+test("timestamps align across data, rules and annotations in any time zone", () => {
+  const ax = axes({
+    xAxis: { format: "date" },
+    marks: [
+      { type: "text", x: "2026-03-01T22:00:00.005-02:00", y: 3, text: "Release" },
+      { type: "rule", x: "2026-03-02T00:00:00.005" },
+      { type: "line", x: ["2026-03-01", "2026-03-02T00:00:00.005Z"], y: [1, 2] },
+    ],
+  });
+  const [rule, line, text] = ax.artists;
+  assert.ok(rule?.kind === "line" && line?.kind === "line" && text?.kind === "text");
+  assert.equal(rule.x[0], line.x[1]);
+  assert.equal(text.x, line.x[1]);
+  assert.equal(milliseconds(text.x), Date.UTC(2026, 2, 2) + 5);
 });
 
 test("named bar categories keep every label and grow their dashboard row", () => {

@@ -18,7 +18,7 @@ export const chartParameters = Type.Object({
   metrics: optional,
 });
 
-const formats = [
+const numericFormats = [
   "number",
   "integer",
   "compact",
@@ -27,27 +27,36 @@ const formats = [
   "bytes",
   "milliseconds",
   "duration",
-  "date",
-  "time",
 ] as const;
+const formats = [...numericFormats, "date", "time"] as const;
 const colorNames = ["blue", "purple", "green", "orange", "red", "teal", "yellow", "pink"] as const;
 const series = ["line", "area", "point", "bar"] as const;
 const markTypes = [...series, "rule", "text", "histogram", "pie", "heatmap"] as const;
-type Axis = { label?: string; format?: (typeof formats)[number]; currency?: string };
+/** Date and time formats are only valid on the logical x axis. */
+export type Axis = { label?: string; format?: (typeof formats)[number]; currency?: string };
 type X = number[] | string[];
 type Style = { color?: string; label?: string; opacity?: number };
+type Series = Style & { x?: X } & (
+    | { type: "line" | "area" | "point"; y: (number | null)[] }
+    | { type: "bar"; y: number[] }
+  );
+type Rule = Style & { type: "rule"; style?: "solid" | "dashed" | "dotted" } & (
+    | { x: number | string; y?: never }
+    | { y: number; x?: never }
+  );
 type Mark =
-  | (Style & { type: (typeof series)[number]; x?: X; y: (number | null)[] })
-  | (Style & {
-      type: "rule";
-      x?: number | string;
-      y?: number;
-      style?: "solid" | "dashed" | "dotted";
-    })
+  | Series
+  | Rule
   | { type: "text"; x: number | string; y: number; text: string; color?: string }
   | (Style & { type: "histogram"; x: number[]; bins?: number })
   | { type: "pie"; values: number[]; labels: string[]; innerRadius?: number; format?: "percent" }
   | { type: "heatmap"; values: number[][]; x?: string[]; y?: string[] };
+
+/** Only series can inherit a panel's shared x coordinates. */
+export function isSeries(mark: Mark): mark is Series {
+  return series.some((type) => type === mark.type);
+}
+
 /** Coordinates are logical: x remains the category axis when bars are horizontal. */
 export interface Panel {
   title?: string;
@@ -142,7 +151,7 @@ export function parseChart(input: unknown): Panel | Dashboard {
     return data;
   }
   function format(obj: Record<string, unknown>, path: string, allowDates: boolean) {
-    choice(obj.format, `${path}.format`, allowDates ? formats : formats.slice(0, -2));
+    choice(obj.format, `${path}.format`, allowDates ? formats : numericFormats);
     if (
       obj.currency !== undefined &&
       (obj.format !== "currency" ||
