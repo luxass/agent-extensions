@@ -46,7 +46,17 @@ A Pi session branches when you go back to an earlier message and continue from t
 
 Mouse input works in fullscreen mode only.
 
+### Optional dashboard
+
+Run `/cost chart` for a snapshot of all session branches. Press Esc or `q` to close it. Run the command again to refresh the snapshot.
+
+The total and metrics cover the entire session. With two or more prompts, the dashboard shows costs for up to 16 recent prompts by number, without their text. It shows the six most expensive models and groups the rest under “Other”. As in the Models tab, records without a model use the source name.
+
+For a single model, the dashboard shows costs by token type if they add up to the session total. Otherwise, it shows the model total because the provider can charge a different amount from the catalog estimate.
+
+The dashboard needs [Pi Charts](https://www.npmjs.com/package/@luxass/pi-charts) with the `luxass:charts:v1` API and a terminal that supports inline images. It makes no model call. If either requirement is missing or the session cost is zero, `/cost chart` opens the regular text dialog.
+
 ### Limits
 
-- Costs come from the prices in Pi's model configuration. If a model has no price, its requests show $0 and the Overview shows a warning.
+- Pi uses the billed total when the provider reports it. Otherwise, Pi estimates costs from its model prices. A $0 request can mean a missing price or a confirmed zero charge.
 - The **≈ Calling** column in Tools is an estimate. One request can call several tools, so it splits the request's cost evenly between them. The **Nested** column is exact: it is usage that a tool reports for its own model calls, for example subagents.

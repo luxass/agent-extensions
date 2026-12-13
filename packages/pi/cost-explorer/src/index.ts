@@ -1,16 +1,29 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { analyze } from "./analysis.ts";
+import { showCostChart } from "./chart.ts";
 import { CostDialog } from "./dialog.ts";
 
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("cost", {
-    description: "Explore this session's cost by model, prompt, tool, and request",
-    handler: async (_args, ctx) => {
+    description: "Explore session costs, or use /cost chart for a dashboard",
+    getArgumentCompletions: (prefix) =>
+      "chart".startsWith(prefix)
+        ? [{ value: "chart", label: "chart", description: "Show session costs with Pi Charts" }]
+        : null,
+    handler: async (args, ctx) => {
       if (ctx.mode !== "tui") {
         ctx.ui.notify("/cost needs Pi's terminal interface.", "error");
         return;
       }
+
+      const load = (onlyCurrentBranch = false) => {
+        const branch = ctx.sessionManager.getBranch();
+        const branchIds = new Set(branch.map((entry) => entry.id));
+        const entries = onlyCurrentBranch ? branch : ctx.sessionManager.getEntries();
+        return analyze(entries, branchIds);
+      };
+      if (args.trim() === "chart" && (await showCostChart(pi, ctx, load))) return;
 
       // These listeners belong to this dialog. They are removed when it closes.
       const unsubscribe: Array<() => void> = [];
@@ -22,12 +35,7 @@ export default function (pi: ExtensionAPI) {
               tui,
               theme,
               keybindings,
-              load: (onlyCurrentBranch) => {
-                const branch = ctx.sessionManager.getBranch();
-                const branchIds = new Set(branch.map((entry) => entry.id));
-                const entries = onlyCurrentBranch ? branch : ctx.sessionManager.getEntries();
-                return analyze(entries, branchIds);
-              },
+              load,
               done,
             });
 
