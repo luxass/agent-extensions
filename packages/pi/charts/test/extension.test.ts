@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type {
-  ExtensionAPI,
-  ExtensionToolContext,
-  ToolDefinition,
+import {
+  createEventBus,
+  type EventBus,
+  type ExtensionAPI,
+  type ExtensionToolContext,
+  type Theme,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
 
+import type { ChartsApi } from "../src/api.ts";
 import charts from "../src/index.ts";
 import type { chartParameters } from "../src/spec.ts";
 
-function register() {
+function register(events: EventBus = createEventBus()) {
   const tools: ToolDefinition<typeof chartParameters>[] = [];
   charts({
+    events,
     registerTool: (tool: ToolDefinition<typeof chartParameters>) => tools.push(tool),
   } as unknown as ExtensionAPI);
   assert.equal(tools.length, 1);
@@ -21,7 +26,52 @@ function register() {
 }
 
 const ctx = { mode: "print" } as ExtensionToolContext;
-const input = { title: "Commits", x: ["Monday", "Tuesday"], marks: [{ type: "bar", y: [3, 5] }] };
+const input = {
+  title: "Commits",
+  x: ["Monday", "Tuesday"],
+  marks: [{ type: "bar" as const, y: [3, 5] }],
+};
+
+function discover(events: EventBus) {
+  const replies: ChartsApi[] = [];
+  events.emit("luxass:charts:v1", (api: ChartsApi) => replies.push(api));
+  return replies;
+}
+
+test("extensions discover one renderer on demand, including after reload", () => {
+  const events = createEventBus();
+  assert.deepEqual(discover(events), []);
+  register(events);
+  assert.equal(discover(events).length, 1);
+  assert.equal(discover(createEventBus()).length, 0);
+  events.clear();
+  assert.deepEqual(discover(events), []);
+  register(events);
+  assert.equal(discover(events).length, 1);
+});
+
+test("extension and codemode render identical dashboards with the caller's theme", async () => {
+  const events = createEventBus();
+  const tool = register(events);
+  const [api] = discover(events);
+  assert.ok(api);
+  const theme = { appearance: "light", colors: {} } as Theme;
+  const tui = { mode: "tui", ui: { theme } } as ExtensionToolContext;
+  const spec = { panels: [input], metrics: [{ label: "Total", value: 8 }] };
+  const rendered = await api.render(spec, { theme });
+  const result = await tool.execute("test", spec, undefined, undefined, tui);
+  assert.deepEqual(rendered, result.structuredContent);
+  assert.notEqual((await api.render(spec)).data, rendered.data);
+});
+
+test("extension callers receive validation and cancellation errors directly", async () => {
+  const events = createEventBus();
+  register(events);
+  const [api] = discover(events);
+  assert.ok(api);
+  await assert.rejects(api.render({ ...input, x: ["Monday"] }), /marks\[0\]\.y/);
+  await assert.rejects(api.render(input, { signal: AbortSignal.abort() }), { name: "AbortError" });
+});
 
 test("one codemode tool returns a direct PNG image, not a wrapper or paths", async () => {
   const tool = register();

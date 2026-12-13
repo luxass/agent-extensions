@@ -1,8 +1,10 @@
 # @luxass/pi-charts
 
-Draw charts and dashboards inline in [Pi](https://pi.dev) with one codemode tool. JavaScript prepares the data. A list of marks describes what to draw. The renderer handles layout, labels, and theme colors.
+Draw charts and dashboards in [Pi](https://pi.dev) from codemode or another extension. JavaScript prepares the data. A list of marks describes what to draw. The renderer handles layout, labels, and theme colors.
 
 ## Install
+
+Run `pi install npm:@luxass/pi-charts`. Start Pi with `pi --tools +codemode`. To enable codemode for future sessions, add `"+codemode"` to `defaultTools` in your Pi settings. Other extensions can use the renderer without codemode.
 
 For local development, install the workspace dependencies first. From the repository root, build the renderer and start Pi with codemode enabled:
 
@@ -12,8 +14,6 @@ pi -e ./packages/pi/charts --tools +codemode
 ```
 
 To test without other extensions, use `pi -ne -e builtin:codemode -e ./packages/pi/charts --tools +codemode`. This also disables providers from other extensions.
-
-After the first npm release, run `pi install npm:@luxass/pi-charts`. Start Pi with `pi --tools +codemode`. To enable codemode for future sessions, add `"+codemode"` to `defaultTools` in your Pi settings.
 
 ## Use
 
@@ -83,6 +83,52 @@ By default, bars appear side by side. Set `barMode: "stack"` on the panel to sta
 An invalid specification rejects the call with paths such as `panels[1].marks[0].y`. Fix the reported options together and render again. For expensive queries, use `store()` in a separate successful script and `load()` when rendering. Codemode discards writes from failed scripts.
 
 The tool returns a PNG image block. Pi's `image()` displays it and saves a temporary copy. The extension does not write chart files.
+
+## Render from another Pi extension
+
+Ask for the renderer inside a command or UI handler, after Pi loads the extensions. You do not need to import Pi Charts or add it as a dependency.
+
+```ts
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+
+interface Charts {
+  render(
+    spec: unknown,
+    options?: { theme?: Theme; signal?: AbortSignal },
+  ): Promise<{ type: "image"; mimeType: "image/png"; data: string }>;
+}
+
+function getCharts(pi: ExtensionAPI) {
+  let charts: Charts | undefined;
+  pi.events.emit("luxass:charts:v1", (api: Charts) => {
+    charts = api;
+  });
+  return charts;
+}
+```
+
+Pi delivers the callback before `emit` returns. If Pi Charts is missing or predates this API, `getCharts` returns `undefined`. Look it up on each invocation rather than caching the result across reloads.
+
+```ts
+// Inside a command handler:
+const charts = getCharts(pi);
+if (!charts) return ctx.ui.notify("Mon: 3 commits · Tue: 5 commits");
+
+const image = await charts.render(
+  { x: ["Mon", "Tue"], marks: [{ type: "bar", y: [3, 5] }] },
+  { theme: ctx.ui.theme },
+);
+```
+
+`render` accepts the same charts and dashboards as `chart_render`. It returns a PNG image block with base64 data. The caller decides how to display it. Rendering does not write a file, add a session message, or call a model. Pass the current theme for terminal colors or omit it for the default dark palette. Invalid input rejects with the same field paths as the tool. Pass an `AbortSignal` to cancel before rasterization starts.
+
+The standalone [session chart example](https://github.com/luxass/agent-extensions/blob/main/packages/pi/charts/examples/session-chart.ts) shows output tokens and tool calls for the last 60 assistant replies on the current branch. From a built checkout, run:
+
+```sh
+pi -ne -e ./packages/pi/charts -e ./packages/pi/charts/examples/session-chart.ts
+```
+
+After a reply, run `/session-chart`. Press Esc to close. Omit `-e ./packages/pi/charts` to try the text summary. Terminals without inline images also get the summary.
 
 ## Renderer
 
