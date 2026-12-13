@@ -1,5 +1,11 @@
 # @luxass/pi-session-search
 
+## 0.1.3
+
+### Patch Changes
+
+- [#103](https://github.com/luxass/agent-extensions/pull/103) [`5923ebc`](https://github.com/luxass/agent-extensions/commit/5923ebcbc358e04ff6399cf205671dae03465eca) Thanks [@luxass](https://github.com/luxass)! - Fix `/find-all` failing to start its worker when the extension path contains a symlink.
+
 ## 0.1.2
 
 ### Patch Changes
