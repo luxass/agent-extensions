@@ -13,7 +13,7 @@ pi -e ./packages/pi/charts --tools +codemode
 
 To test without other extensions, use `pi -ne -e builtin:codemode -e ./packages/pi/charts --tools +codemode`. This also disables providers from other extensions.
 
-After the first npm release, install it with `pi install npm:@luxass/pi-charts`.
+After the first npm release, run `pi install npm:@luxass/pi-charts`. Start Pi with `pi --tools +codemode`. To enable codemode for future sessions, add `"+codemode"` to `defaultTools` in your Pi settings.
 
 ## Use
 
@@ -34,9 +34,9 @@ image(
 
 Run `return await describeNamespace("charts")` for the supported options. A mark is one visual element, such as a line, a set of bars, or a reference line. Pass arrays, not field names. Use JavaScript to filter, group, and sort rows before rendering.
 
-- `line`, `area`, `point`, `bar`: pass numeric `y` values. Share `x` across marks or set it on each mark. Without `x`, positions start at zero. Use `null` for a gap in a line, area, or point series. Bars require numbers.
+- `line`, `area`, `point`, `bar`: pass numeric `y` values. Share `x` across marks or set it on each mark. Without `x`, positions start at zero. Use `null` for a gap in a line, area, or point series. A dot marks an isolated observation. Bars require numbers.
 - `rule`: give either `x` or `y` as a single coordinate. `text` takes `x`, `y`, and `text`.
-- `histogram`: pass numeric samples in the mark's `x` and optionally set `bins`.
+- `histogram`: pass numeric samples in the mark's `x` and optionally set `bins`. Other series in the same panel must use numeric coordinates.
 - `pie`: pass `labels` and `values`. Set `innerRadius` between 0 and 1 for a donut. Set `format: "percent"` for percentages.
 - `heatmap`: pass a rectangular matrix in `values`. Optional `x` and `y` arrays label the columns and rows. Use a pie or heatmap alone in its panel.
 
@@ -74,6 +74,8 @@ image(
 );
 ```
 
+The chart grows to fit named categories. If the labels need more space than one image allows, split the data across images.
+
 By default, bars appear side by side. Set `barMode: "stack"` on the panel to stack them. For horizontal bars, set `horizontal: true`. Keep categories in `x` and quantities in `y`, including the axis options.
 
 ### Errors and retries
@@ -84,4 +86,4 @@ The tool returns a PNG image block. Pi's `image()` displays it and saves a tempo
 
 ## Renderer
 
-The [vendor/mpl Git submodule](https://github.com/luxass/agent-extensions/tree/main/vendor/mpl) pins [Ivar Vong's mpl](https://github.com/ivarvong/mpl). The first local build initializes the submodule. The npm package includes the unmodified `dist/browser` output, the ISC license, and third-party notices under `src/vendor/mpl`. Installing from npm requires no build, Python, or browser.
+The [vendor/mpl Git submodule](https://github.com/luxass/agent-extensions/tree/main/vendor/mpl) pins [Ivar Vong's mpl](https://github.com/ivarvong/mpl). The first local build initializes the submodule. The build applies [local mpl fixes](https://github.com/luxass/agent-extensions/tree/main/patches/mpl) to a temporary copy. The npm package includes the resulting browser modules, the ISC license, and third-party notices under `src/vendor/mpl`. Installing from npm requires no build, Python, or browser.

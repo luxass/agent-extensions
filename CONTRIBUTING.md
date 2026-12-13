@@ -13,11 +13,14 @@ Agent-specific rules live in [AGENTS.md](AGENTS.md).
 
 Before running individual checks or loading Pi Charts locally, run `pnpm build` from the repository root.
 The first build initializes the [mpl](https://github.com/ivarvong/mpl) Git submodule at `vendor/mpl`.
-It runs the upstream build with the workspace TypeScript compiler. It does not install dependencies in the submodule.
+It applies [local mpl patches](patches/mpl/README.md) to a temporary copy and runs the upstream build with the workspace TypeScript compiler.
+It does not change the submodule or install dependencies in it.
 Git ignores the generated files in `packages/pi/charts/src/vendor/mpl`. The npm package includes them.
 
 After pulling a change to the pinned revision, run `git submodule update --init -- vendor/mpl` and rebuild.
 To upgrade mpl, check out the desired commit in `vendor/mpl` and stage the submodule pointer with `git add vendor/mpl`.
+Review changes to the upstream build scripts before updating their SHA-256 digests in `scripts/build-mpl.ts`. The release job runs those scripts with publishing permissions.
+Remove patches that the new revision already includes.
 Run `pnpm check` and inspect the packed charts package before committing. Do not stage the generated files.
 
 ## Checks and fixes

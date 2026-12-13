@@ -1,0 +1,53 @@
+diff --git a/src/api.ts b/src/api.ts
+index b7d1705..d8df36c 100644
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -15,6 +15,6 @@ import { BIN_ESTIMATORS, histTops, npSum } from './core/histogram.ts';
+ import type { Whis } from './core/boxplot.ts';
+ import { boxplotStats, parseWhis, reshapeBoxplotData } from './core/boxplot.ts';
+ import type { FillStep } from './core/fillbetween.ts';
+-import { fillPolygons } from './core/fillbetween.ts';
++import { fillDataMask, fillPolygons } from './core/fillbetween.ts';
+ import type { PieWedge } from './core/pie.ts';
+ import { pieLabelPos, pieWedges, pyPercentFormat, pyStrFormat } from './core/pie.ts';
+@@ -1829,8 +1829,7 @@ export class Axes {
+     const f1 = typeof f1Raw === 'number' ? new Float64Array(n).fill(f1Raw) : fAxis.convert(unwrap(parseSeries(f1Raw, `${fDir}1`)));
+     const f2 = typeof f2Raw === 'number' ? new Float64Array(n).fill(f2Raw) : fAxis.convert(unwrap(parseSeries(f2Raw, `${fDir}2`)));
+     if (f1.length !== n || f2.length !== n) throw new RangeError(`${fn}: ${tDir}, ${fDir}1 and ${fDir}2 must have the same length, got ${n}, ${f1.length}, ${f2.length}`);
+-    // _get_data_mask: np.asarray(where, dtype=bool), the same size as t
+-    const where: readonly boolean[] = whereRaw.kind === 'none' ? Array.from({ length: n }, () => true) : parseWhere(whereRaw.value, n, fn, tDir);
++    const where = fillDataMask(t, f1, f2, whereRaw.kind === 'none' ? none : some(parseWhere(whereRaw.value, n, fn, tDir)));
+     const optPaint = (v: unknown): Result<Option<Paint>> => { const p = this.paint(v); return p.ok ? ok(some(p.value)) : err(p.error); };
+     const color = kw.read(['color'], optPaint, (): Option<Paint> => none);
+     const facecolor = kw.read(['facecolor', 'fc', 'facecolors'], optPaint, (): Option<Paint> => none);
+diff --git a/src/core/fillbetween.ts b/src/core/fillbetween.ts
+index 9951369..681e2f1 100644
+--- a/src/core/fillbetween.ts
++++ b/src/core/fillbetween.ts
+@@ -8,6 +8,13 @@ import { stepped } from './steps.ts';
+ export type FillStep = 'pre' | 'post' | 'mid';
+ export type FillPolygon = { readonly x: Float64Array; readonly y: Float64Array };
+
++const finiteSample = (t: number, f1: number, f2: number): boolean => Number.isFinite(t) && Number.isFinite(f1) && Number.isFinite(f2);
++
++/** _get_data_mask: intersect `where` with the unmasked samples for both data limits and polygons. */
++export function fillDataMask(t: Float64Array, f1: Float64Array, f2: Float64Array, where: Option<readonly boolean[]>): readonly boolean[] {
++  return Array.from({ length: t.length }, (_, i) => (where.kind === 'none' || where.value[i]) && finiteSample(t[i], f1[i], f2[i]));
++}
++
+ /** cbook.contiguous_regions: [start, end) index pairs of the runs of true in `mask`. */
+ export function contiguousRegions(mask: readonly boolean[]): readonly (readonly [number, number])[] {
+   const out: [number, number][] = [];
+@@ -48,7 +55,11 @@ const order = (v: readonly number[]): readonly number[] => (v.length === 2 && v[
+ function crossing(t: Float64Array, f1: Float64Array, f2: Float64Array, idx: number): readonly [number, number] {
+   const im1 = Math.max(idx - 1, 0);
+   const ts: number[] = [], diff: number[] = [], f1s: number[] = [];
+-  for (let i = im1; i <= idx && i < t.length; i++) { ts.push(t[i]); diff.push(f1[i] - f2[i]); f1s.push(f1[i]); }
++  for (let i = im1; i <= idx && i < t.length; i++) {
++    // A finite neighbour excluded by `where` can give a crossing. A masked one ends the curve at the last valid sample.
++    if (!finiteSample(t[i], f1[i], f2[i])) continue;
++    ts.push(t[i]); diff.push(f1[i] - f2[i]); f1s.push(f1[i]);
++  }
+   const o1 = order(diff);
+   const rootT = npInterp(0, o1.map((i) => diff[i]), o1.map((i) => ts[i]));
+   const o2 = order(ts);

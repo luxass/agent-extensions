@@ -10,9 +10,37 @@ registerFonts(...allFonts);
 
 type Palette = ReturnType<typeof themeSettings>;
 
-function drawPanel(ax: Axes, panel: Panel, palette: Palette, width: number) {
+type Annotation = { x: number; y: number; text: string; color: string };
+
+// mpl does not include text in autoscaling. Reserve space after plotting all data,
+// then align labels at the left and right edges toward the plot interior.
+function drawAnnotations(ax: Axes, annotations: Annotation[]) {
+  if (!annotations.length) return;
+  const [left, right, bottom, top] = ax.axis();
+  const xmin = Math.min(left, ...annotations.map((a) => a.x));
+  const xmax = Math.max(right, ...annotations.map((a) => a.x));
+  const ymin = Math.min(bottom, ...annotations.map((a) => a.y));
+  const ymax = Math.max(top, ...annotations.map((a) => a.y));
+  const padding = (ymax - ymin) * 0.12;
+  const limit = Math.max(top, ...annotations.map((a) => a.y + padding * a.text.split("\n").length));
+  if (xmin !== left || xmax !== right) ax.set_xlim(xmin, xmax);
+  if (ymin !== bottom || limit !== top) ax.set_ylim(ymin, limit);
+  for (const { x, y, text, color } of annotations) {
+    const fraction = (x - xmin) / (xmax - xmin);
+    const ha = fraction < 0.25 ? "left" : fraction > 0.75 ? "right" : "center";
+    ax.text(x, y, text, { color, ha, va: "bottom" });
+  }
+}
+
+function drawPanel(
+  ax: Axes,
+  panel: Panel,
+  palette: Palette,
+  width: number,
+  axis: ReturnType<typeof coordinates>,
+) {
   const { marks, horizontal, barMode } = panel;
-  const axis = coordinates(panel);
+  const annotations: Annotation[] = [];
   const barCount = marks.filter((m) => m.type === "bar").length;
   const sums: [number[], number[]] = [[], []];
   let barIndex = 0;
@@ -44,7 +72,7 @@ function drawPanel(ax: Axes, panel: Panel, palette: Palette, width: number) {
     }
     const color = markColor(mark.color, palette["axes.prop_cycle"], index);
     if (mark.type === "text") {
-      ax.text(axis.position(mark.x), mark.y, mark.text, { color, ha: "center", va: "bottom" });
+      annotations.push({ x: axis.position(mark.x), y: mark.y, text: mark.text, color });
       continue;
     }
     const style = {
@@ -66,9 +94,28 @@ function drawPanel(ax: Axes, panel: Panel, palette: Palette, width: number) {
     }
     const x = axis.series(mark.x, mark.y.length);
     const y = mark.y.map((value) => value ?? NaN);
+    // A one-observation run has neither a line segment nor a filled area.
+    // Draw only those observations as markers, without a second legend entry.
+    if (mark.type === "line" || mark.type === "area") {
+      const isolated: number[] = [];
+      for (let i = 0; i < y.length; i++) {
+        if (Number.isFinite(y[i]) && !Number.isFinite(y[i - 1]) && !Number.isFinite(y[i + 1]))
+          isolated.push(i);
+      }
+      if (isolated.length) {
+        ax.scatter(
+          isolated.map((i) => x[i]!),
+          isolated.map((i) => y[i]!),
+          {
+            color,
+            ...(mark.opacity !== undefined && { alpha: mark.opacity }),
+          },
+        );
+      }
+    }
     switch (mark.type) {
       case "line":
-        ax.plot(x, y, { ...style, ...(x.length === 1 && { marker: "o" }) });
+        ax.plot(x, y, style);
         break;
       case "point":
         ax.scatter(x, y, style);
@@ -94,7 +141,8 @@ function drawPanel(ax: Axes, panel: Panel, palette: Palette, width: number) {
       }
     }
   }
-  decorateAxes(ax, panel, axis.labels, width);
+  drawAnnotations(ax, annotations);
+  decorateAxes(ax, panel, axis, width);
   if (legend) ax.legend({ loc: "best", fontsize: 9 });
 }
 
@@ -106,10 +154,30 @@ export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme)
   const metrics = dashboard ? (chart.metrics ?? []) : [];
   const cols = dashboard ? Math.min(chart.columns ?? 2, panels.length) : 1;
   const rows = Math.ceil(panels.length / cols);
-  const width = cols === 1 ? 820 : 540 * cols;
+  const domains = panels.map(coordinates);
+  const widths = Array<number>(cols).fill(cols === 1 ? 820 : 540);
+  const heights = Array<number>(rows).fill(dashboard ? 355 : 410);
+  for (const [i, panel] of panels.entries()) {
+    const domain = domains[i]!;
+    const heatmap = panel.marks.find((mark) => mark.type === "heatmap");
+    const names = domain.named ? domain.labels : undefined;
+    const x = heatmap?.x ?? (panel.horizontal ? undefined : names);
+    const y = heatmap?.y ?? (panel.horizontal ? names : undefined);
+    const row = Math.floor(i / cols);
+    const col = i % cols;
+    // Allow one line of text per named row or rotated column, plus room for axes.
+    widths[col] = Math.max(widths[col]!, 150 + (x?.length ?? 0) * 21);
+    heights[row] = Math.max(heights[row]!, 160 + (y?.length ?? 0) * 22);
+  }
+  const width = widths.reduce((a, b) => a + b, 0);
   const heading = (chart.title ? 36 : 0) + (chart.subtitle ? 26 : 0);
   const header = heading + (metrics.length ? 76 : 0);
-  const height = header + rows * (dashboard ? 355 : 410) + 22;
+  const height = header + heights.reduce((a, b) => a + b, 0) + 22;
+  if (width > 12_000 || height > 12_000 || width * height > 10_000_000) {
+    throw new Error(
+      "chart_render: too many named categories for one image. Split the chart into smaller panels or separate images.",
+    );
+  }
   const figure = new Figure({ rc: palette, figsize: [width / 100, height / 100], dpi: 100 });
   if (chart.title)
     figure.text(0.035, 1 - 20 / height, chart.title, {
@@ -140,7 +208,11 @@ export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme)
       va: "top",
     });
   }
-  const axes = figure.subplots(rows, cols).flat();
+  const axes = figure
+    .subplots(rows, cols, {
+      gridspec_kw: { width_ratios: widths, height_ratios: heights },
+    })
+    .flat();
   for (const [index, ax] of axes.entries()) {
     const panel = panels[index];
     if (!panel) ax.set_axis_off();
@@ -149,7 +221,8 @@ export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme)
         ax,
         dashboard ? panel : { ...panel, title: undefined, subtitle: undefined },
         palette,
-        width / cols - 90,
+        widths[index % cols]! - 90,
+        domains[index]!,
       );
   }
   figure.tight_layout({

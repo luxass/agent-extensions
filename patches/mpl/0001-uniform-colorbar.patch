@@ -1,0 +1,31 @@
+diff --git a/src/api.ts b/src/api.ts
+index b7d1705..1064afc 100644
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -18,6 +18,7 @@ import type { FillStep } from './core/fillbetween.ts';
+ import { fillPolygons } from './core/fillbetween.ts';
+ import type { PieWedge } from './core/pie.ts';
+ import { pieLabelPos, pieWedges, pyPercentFormat, pyStrFormat } from './core/pie.ts';
++import { nonsingular } from './core/ticker.ts';
+ import { scaleOf } from './core/ticks.ts';
+ import { parseFmt, parseLinestyle, parseMarker } from './core/fmt.ts';
+ import type { AxesAnnot } from './core/layout.ts';
+@@ -2677,7 +2678,7 @@ const isArtist = (v: unknown): v is Artist => {
+
+ /** A ScalarMappable state for colorbar: imshow or numeric-c scatter. */
+ const mappableOf = (a: Artist): Option<{ readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' }> => {
+-  if (a.kind === 'image') return some({ cmapName: a.cmapName, vmin: a.vmin, vmax: a.vmax, normKind: a.normKind });
++  if (a.kind === 'image') return some(a);
+   if (a.kind === 'scatter' && a.mappable.kind === 'some') return a.mappable;
+   return none;
+ };
+@@ -3073,5 +3074,9 @@ export class Figure {
+       if (found.kind === 'none') throw new Error('colorbar: no mappable on Axes');
+       state = found.value;
+     }
++    // Colorbar._process_values expands the shared norm so the image and the bar use the same limits.
++    if (state.normKind === 'linear' && state.vmin === state.vmax) {
++      [state.vmin, state.vmax] = nonsingular(state.vmin, state.vmax, 0.1, 1e-15, true);
++    }
+     return new Colorbar(cax, state, orientation, cblabel, extend);
+   }

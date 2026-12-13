@@ -183,6 +183,7 @@ export function parseChart(input: unknown): Panel | Dashboard {
     const dates = xFormat === "date" || xFormat === "time";
     const marks = list(obj.marks, `${path}.marks`, 32);
     const bars = marks.some((m) => isRecord(m) && m.type === "bar");
+    const histograms = marks.some((m) => isRecord(m) && m.type === "histogram");
     if (!bars && (obj.horizontal !== undefined || obj.barMode !== undefined))
       problem(path, "horizontal and barMode require bars.");
     let domain: unknown[] | undefined;
@@ -194,6 +195,8 @@ export function parseChart(input: unknown): Panel | Dashboard {
         problem(location, "expected ISO date strings for date or time ticks.");
       else if (!data.every(isNumber) && !data.every(isLabel))
         problem(location, "use all numbers or all labels.");
+      else if (histograms && typeof data[0] === "string")
+        problem(location, "histograms require numeric x coordinates on every overlaid series.");
       else if (typeof data[0] === "string" && xFormat && !dates)
         problem(location, "numeric formatting requires numeric x values.");
       if (

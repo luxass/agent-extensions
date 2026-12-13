@@ -48,6 +48,52 @@ test("a panel can combine marks, label a reference, override numeric x and leave
     assert.ok(chart.includes(text), text);
 });
 
+function redPixels(panel: Panel) {
+  const { w, h, px } = layoutChart(parseChart(panel)).toRGBA();
+  const pixels: { x: number; y: number }[] = [];
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i]! > 220 && px[i + 1]! < 80 && px[i + 2]! < 80)
+      pixels.push({ x: (i / 4) % w, y: Math.floor(i / 4 / w) });
+  }
+  return { w, h, pixels };
+}
+
+test("isolated line and area observations are visible without connecting across a gap", () => {
+  for (const type of ["line", "area"] as const) {
+    const { w, pixels } = redPixels({ marks: [{ type, y: [50, null, 80], color: "#ff0000" }] });
+    assert.ok(
+      pixels.some((p) => p.x < w / 3),
+      type,
+    );
+    assert.ok(
+      pixels.some((p) => p.x > (2 * w) / 3),
+      type,
+    );
+    assert.ok(!pixels.some((p) => Math.abs(p.x - w / 2) < w / 8), type);
+    const single = redPixels({ marks: [{ type, y: [null, 50, null], color: "#ff0000" }] });
+    assert.ok(single.pixels.length > 10, type);
+    const legend = svg({ marks: [{ type, y: [1, 2, null, 4], label: "Mixed", color: "#ff0000" }] });
+    assert.equal(legend.split(">Mixed</text>").length, 2);
+  }
+});
+
+test("text above or outside a series stays inside the raster regardless of mark order", () => {
+  const text = { type: "text", x: 2, y: 4, text: "Peak", color: "#ff0000" } as const;
+  const bar = { type: "bar" as const, y: [1, 2, 3] };
+  for (const marks of [
+    [text, bar],
+    [bar, text],
+    [
+      { type: "line" as const, y: [1, 2, 3] },
+      { ...text, x: 12, y: -3 },
+    ],
+  ]) {
+    const { w, h, pixels } = redPixels({ marks });
+    assert.ok(pixels.length > 10);
+    assert.ok(pixels.every((p) => p.x > 0 && p.x < w - 1 && p.y > 0 && p.y < h - 1));
+  }
+});
+
 test("dashboard metrics and panels share a canvas and currency formatting", () => {
   const chart = svg({
     title: "Usage",
