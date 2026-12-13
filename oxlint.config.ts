@@ -1,6 +1,8 @@
 import { defineConfig } from "oxlint";
 
 export default defineConfig({
+  // Leave the mpl submodule and its generated browser distribution untouched.
+  ignorePatterns: ["vendor/mpl/**", "packages/pi/charts/src/vendor/mpl/**"],
   options: {
     typeAware: true,
     typeCheck: false,

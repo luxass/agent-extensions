@@ -1,0 +1,3 @@
+[submodule "vendor/mpl"]
+	path = vendor/mpl
+	url = https://github.com/ivarvong/mpl.git

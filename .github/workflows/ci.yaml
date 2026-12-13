@@ -15,7 +15,7 @@ jobs:
     uses: luxass/shared-workflows/.github/workflows/reusable-ci.yaml@411fe8f8a0a53eab5153356ac5e0f174cd245eb2 # v0.17.1
     with:
       node-version: "24"
-      build: false
+      build: true
       lint: true
       lint-script: "lint"
       typecheck: true
@@ -34,6 +34,19 @@ jobs:
         uses: luxass/shared-workflows/actions/setup@8e84402c426badbcb2e7db5a88fd69eb41b5313f # actions/setup/v0.1.6
         with:
           node-version: "24"
+
+      - name: Build the chart renderer
+        run: pnpm build
+
+      - name: Verify the packed chart renderer and notices
+        working-directory: packages/pi/charts
+        run: |
+          output=$(mktemp -d)
+          pnpm pack --pack-destination "$output"
+          tar -xzf "$output"/*.tgz -C "$output"
+          diff -qr src/vendor/mpl "$output/package/src/vendor/mpl"
+          cmp ../../../vendor/mpl/LICENSE "$output/package/src/vendor/mpl/LICENSE"
+          cmp ../../../vendor/mpl/THIRD_PARTY_NOTICES.md "$output/package/src/vendor/mpl/THIRD_PARTY_NOTICES.md"
 
       - name: Run tests
         run: pnpm test
