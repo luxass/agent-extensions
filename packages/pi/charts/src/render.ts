@@ -3,10 +3,15 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { calendarAxis, categoryTicks, decorateAxes, formatter, prepareChartPanel } from "./axes.ts";
 import { markColor, type parseChart } from "./spec.ts";
 import { themeSettings } from "./theme.ts";
+import { resolveFace } from "./vendor/mpl/core/fonts.js";
+import { measure } from "./vendor/mpl/core/text.js";
 import { allFonts } from "./vendor/mpl/fonts/all.js";
 import { type Axes, Figure, registerFonts } from "./vendor/mpl/index.js";
 
 registerFonts(...allFonts);
+
+const dpi = 100;
+const legendFontSize = 9;
 
 type Palette = ReturnType<typeof themeSettings>;
 type PreparedPanel = ReturnType<typeof prepareChartPanel>;
@@ -131,7 +136,7 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
   }
   drawAnnotations(ax, annotations);
   decorateAxes(ax, panel, width);
-  ax.legend({ loc: "best", fontsize: 9 });
+  ax.legend({ loc: "upper left", bbox_to_anchor: [1, 1], fontsize: legendFontSize });
 }
 
 /** Place marks, labels and metrics on the same figure for single charts and dashboards. */
@@ -151,9 +156,17 @@ export function layoutChart(
   const widths = Array<number>(cols).fill(
     embedded ? Math.max(300, Math.floor(embedded.width / cols)) : cols === 1 ? 820 : 540,
   );
-  const heights = Array<number>(rows).fill(
-    embedded ? Math.max(180, Math.floor(embedded.height / rows)) : dashboard ? 355 : 410,
-  );
+  const rowPadding = 160;
+  const minHeight = embedded
+    ? Math.max(180, Math.floor(embedded.height / rows))
+    : dashboard
+      ? 355
+      : 410;
+  const heights = Array<number>(rows).fill(minHeight);
+  const families = palette["font.family"].map((name) => [name]);
+  const legendFace = resolveFace(families, 400);
+  const legendWidths = Array<number>(cols).fill(0);
+  let tallestLegend = 0;
   for (const [i, panel] of panels.entries()) {
     const heatmap = panel.marks.find((mark) => mark.type === "heatmap");
     const names = panel.named ? panel.labels : undefined;
@@ -161,24 +174,38 @@ export function layoutChart(
     const y = heatmap?.y ?? (panel.horizontal ? names : undefined);
     const row = Math.floor(i / cols);
     const col = i % cols;
+    // At 100 DPI the 9 pt legend needs about 52 px for its handle and padding,
+    // plus 7 px between entries. Ignore hidden labels just as mpl does.
+    let legendHeight = 0;
+    for (const mark of panel.marks) {
+      if (!("label" in mark) || !mark.label || mark.label.startsWith("_")) continue;
+      const label = measure(mark.label, legendFontSize, dpi, legendFace);
+      legendWidths[col] = Math.max(legendWidths[col]!, 52 + Math.ceil(label.width));
+      legendHeight += Math.ceil(label.height) + 7;
+    }
+    tallestLegend = Math.max(tallestLegend, legendHeight);
     // Allow one line of text per named row or rotated column, plus room for axes.
     widths[col] = Math.max(widths[col]!, 150 + (x?.length ?? 0) * 21);
-    heights[row] = Math.max(heights[row]!, 160 + (y?.length ?? 0) * 22);
+    const plotHeight = Math.max((y?.length ?? 0) * 22, legendHeight);
+    heights[row] = Math.max(heights[row]!, rowPadding + plotHeight);
   }
   if (embedded?.focused !== undefined) {
     const panel = panels[embedded.focused];
     if (panel) panel.title = "› " + (panel.title ?? "Chart");
   }
-  const width = widths.reduce((a, b) => a + b, 0);
+  // tight_layout uses one gap between all columns and a separate right margin.
+  // Grow the canvas, not the subplot ratios, to preserve the space for ticks.
+  const gap = Math.max(0, ...legendWidths.slice(0, -1));
+  const width = widths.reduce((a, b) => a + b, 0) + gap * (cols - 1) + legendWidths[cols - 1]!;
   const heading = (chart.title ? 36 : 0) + (chart.subtitle ? 26 : 0);
   const header = heading + (metrics.length ? 76 : 0);
   const height = header + heights.reduce((a, b) => a + b, 0) + 22;
   if (width > 12_000 || height > 12_000 || width * height > 10_000_000) {
     throw new Error(
-      "chart_render: too many named categories for one image. Split the chart into smaller panels or separate images.",
+      "chart_render: too many named categories or legend entries for one image. Split the chart into smaller panels or separate images.",
     );
   }
-  const figure = new Figure({ rc: palette, figsize: [width / 100, height / 100], dpi: 100 });
+  const figure = new Figure({ rc: palette, figsize: [width / dpi, height / dpi], dpi });
   if (chart.title)
     figure.text(0.035, 1 - 20 / height, chart.title, {
       fontsize: 17,
@@ -208,9 +235,15 @@ export function layoutChart(
       va: "top",
     });
   }
+  // A tall legend needs its full height after tight_layout subtracts titles and ticks.
+  // In that case divide the remaining space in proportion to plot heights alone.
+  // A short embedded row has less than rowPadding to give, so never take more than half of it.
+  const decorations = Math.min(rowPadding, minHeight / 2);
+  const heightRatios =
+    tallestLegend + decorations > minHeight ? heights.map((h) => h - decorations) : heights;
   const axes = figure
     .subplots(rows, cols, {
-      gridspec_kw: { width_ratios: widths, height_ratios: heights },
+      gridspec_kw: { width_ratios: widths, height_ratios: heightRatios },
     })
     .flat();
   for (const [index, ax] of axes.entries()) {
