@@ -6,6 +6,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { formatter } from "../src/axes.ts";
 import { layoutChart } from "../src/render.ts";
 import { dateValue, parseChart, type Panel } from "../src/spec.ts";
+import { themeSettings } from "../src/theme.ts";
 
 function svg(spec: unknown, theme?: Theme) {
   return layoutChart(parseChart(spec), theme).toSVG();
@@ -170,14 +171,39 @@ test("heatmaps and donut charts can share a dashboard", () => {
   assert.match(chart, /75%/);
 });
 
-test("theme colors are resolved on each request", () => {
+test("message backgrounds never tint the chart, even without terminal colors", () => {
   const light = {
     appearance: "light",
-    colors: { accent: { kind: "rgb", r: 12, g: 34, b: 56 } },
+    colors: {
+      accent: { kind: "rgb", r: 12, g: 34, b: 56 },
+      userMessageBg: { kind: "rgb", r: 30, g: 52, b: 102 },
+    },
   } as unknown as Theme;
-  assert.match(svg(bars, light), /#0c2238/);
-  assert.match(svg(bars, light), /#eff1f5/);
-  assert.match(svg(bars), /#24273a/);
+  const chart = svg(bars, light);
+  assert.match(chart, /#0c2238/);
+  assert.doesNotMatch(chart, /#1e3466/);
+  assert.match(chart, /fill="#ffffff"/);
+  assert.match(svg(bars), /fill="#000000"/);
+});
+
+test("the figure and axes follow Pi's cached terminal background on each render", async (t) => {
+  // Pi does not export the terminal cache setter from its public entry point.
+  const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+  const module = new URL("./modes/interactive/theme/theme.js", sdk);
+  const { getThemeByName, setTerminalColors } = (await import(module.href)) as {
+    getThemeByName: (name: string) => Theme | undefined;
+    setTerminalColors: (colors: { background?: { r: number; g: number; b: number } }) => void;
+  };
+  t.after(() => setTerminalColors({}));
+  const dark = getThemeByName("dark");
+  assert.ok(dark);
+  assert.equal(themeSettings(dark)["figure.facecolor"], "#000000");
+  assert.equal(themeSettings(getThemeByName("light"))["figure.facecolor"], "#ffffff");
+
+  setTerminalColors({ background: { r: 5, g: 10, b: 15 } });
+  const settings = themeSettings(dark);
+  assert.equal(settings["figure.facecolor"], "#050a0f");
+  assert.equal(settings["axes.facecolor"], "#050a0f");
 });
 
 test("dates without a zone are UTC and number formatting runs outside the sandbox", () => {

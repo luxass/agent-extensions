@@ -19,6 +19,8 @@ To test without other extensions, use `pi -ne -e builtin:codemode -e ./packages/
 
 Ask Pi to chart data, or call `tools.chart_render` in codemode. Pass the result directly to `image()`. Do not log or return the image data as text.
 
+Charts use the terminal background and Pi's theme colors for labels and marks. If the terminal does not report its background, Pi Charts uses black for dark themes and white for light themes.
+
 ```js
 image(
   await tools.chart_render({
