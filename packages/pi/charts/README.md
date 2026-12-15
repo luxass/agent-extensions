@@ -35,12 +35,29 @@ image(
 Run `return await describeNamespace("charts")` for the supported options. A mark is one visual element, such as a line, a set of bars, or a reference line. Pass arrays, not field names. Use JavaScript to filter, group, and sort rows before rendering.
 
 - `line`, `area`, `point`, `bar`: pass numeric `y` values. Share `x` across marks or set it on each mark. Without `x`, positions start at zero. Use `null` for a gap in a line, area, or point series. A dot marks an isolated observation. Bars require numbers.
+- `interval`: draw one bar per category from `start` to `end` instead of from zero. Use one interval mark alone in its panel, without `barMode`. Optional fields are `x`, `color`, `label`, and `opacity`.
 - `rule`: give either `x` or `y` as a single coordinate. `text` takes `x`, `y`, and `text`.
 - `histogram`: pass numeric samples in the mark's `x` and optionally set `bins`. Other series in the same panel must use numeric coordinates.
 - `pie`: pass `labels` and `values`. Set `innerRadius` between 0 and 1 for a donut. Set `format: "percent"` for percentages.
 - `heatmap`: pass a rectangular matrix in `values`. Optional `x` and `y` arrays label the columns and rows. Use a pie or heatmap alone in its panel.
 
 Set `xAxis` or `yAxis` to an object with `label` and/or `format`. Formats are `number`, `compact`, `integer`, `percent` (fractions), `bytes`, `milliseconds`, `duration` (seconds), and `currency` (default USD). Use `currency: "EUR"` to change the currency. The x axis also accepts `date` and `time` for ISO date strings in UTC.
+
+For intervals, pass `start` and `end` as arrays of 1–500 finite numbers. Each `end` must be at least its `start`. Negative offsets are valid. Equal endpoints keep the category but draw no length. Set `x` on the panel or mark to label the categories. All arrays must have the same length. Without `x`, categories start at zero.
+
+Intervals are vertical by default. For horizontal rows, set `horizontal: true`. In either orientation, `yAxis` formats the offsets. In this example, run B starts at 1.5 seconds and ends at 2 seconds.
+
+```js
+image(
+  await tools.chart_render({
+    title: "Runs",
+    horizontal: true,
+    x: ["A", "B"],
+    yAxis: { format: "duration" },
+    marks: [{ type: "interval", start: [0, 1.5], end: [3, 2], color: "teal" }],
+  }),
+);
+```
 
 ### Dashboards
 

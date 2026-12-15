@@ -30,15 +30,17 @@ const numericFormats = [
 ] as const;
 const formats = [...numericFormats, "date", "time"] as const;
 const colorNames = ["blue", "purple", "green", "orange", "red", "teal", "yellow", "pink"] as const;
-const series = ["line", "area", "point", "bar"] as const;
+const series = ["line", "area", "point", "bar", "interval"] as const;
 const markTypes = [...series, "rule", "text", "histogram", "pie", "heatmap"] as const;
 /** Date and time formats are only valid on the logical x axis. */
 export type Axis = { label?: string; format?: (typeof formats)[number]; currency?: string };
 type X = number[] | string[];
 type Style = { color?: string; label?: string; opacity?: number };
-type Series = Style & { x?: X } & (
+/** Series share x coordinates. Intervals use two endpoints instead of a single y value. */
+export type Series = Style & { x?: X } & (
     | { type: "line" | "area" | "point"; y: (number | null)[] }
     | { type: "bar"; y: number[] }
+    | { type: "interval"; start: number[]; end: number[] }
   );
 type Rule = Style & { type: "rule"; style?: "solid" | "dashed" | "dotted" } & (
     | { x: number | string; y?: never }
@@ -192,15 +194,22 @@ export function parseChart(input: unknown): Panel | Dashboard {
     const dates = xFormat === "date" || xFormat === "time";
     const marks = list(obj.marks, `${path}.marks`, 32);
     const bars = marks.some((m) => isRecord(m) && m.type === "bar");
+    const intervals = marks.some((m) => isRecord(m) && m.type === "interval");
     const histograms = marks.some((m) => isRecord(m) && m.type === "histogram");
-    if (!bars && (obj.horizontal !== undefined || obj.barMode !== undefined))
-      problem(path, "horizontal and barMode require bars.");
+    const maxPoints = bars || intervals ? 500 : 100_000;
+    if (!bars && obj.barMode !== undefined) problem(`${path}.barMode`, "use only with bar marks.");
+    if (!bars && !intervals && obj.horizontal !== undefined)
+      problem(`${path}.horizontal`, "use only with bar or interval marks.");
     let domain: unknown[] | undefined;
     const references: { path: string; value: unknown }[] = [];
     function coords(value: unknown, location: string) {
-      const data = list(value, location, bars ? 500 : 100_000);
+      const data = list(value, location, maxPoints);
       if (!data.length) return data;
-      if (dates && data.some((v) => !isLabel(v) || !Number.isFinite(dateValue(v))))
+      // Unlike every() and some(), findIndex() visits empty slots in a sparse array.
+      const missing = intervals ? data.findIndex((v) => v === undefined) : -1;
+      if (missing !== -1)
+        problem(`${location}[${missing}]`, "provide a category for each interval.");
+      else if (dates && data.some((v) => !isLabel(v) || !Number.isFinite(dateValue(v))))
         problem(location, "expected ISO date strings for date or time ticks.");
       else if (!data.every(isNumber) && !data.every(isLabel))
         problem(location, "use all numbers or all labels.");
@@ -210,7 +219,9 @@ export function parseChart(input: unknown): Panel | Dashboard {
         problem(location, "numeric formatting requires numeric x values.");
       if (
         domain &&
-        (bars || (!dates && (typeof domain[0] === "string" || typeof data[0] === "string"))) &&
+        (bars ||
+          intervals ||
+          (!dates && (typeof domain[0] === "string" || typeof data[0] === "string"))) &&
         (domain.length !== data.length || domain.some((v, i) => v !== data[i]))
       )
         problem(location, "categories must match across marks.");
@@ -246,7 +257,7 @@ export function parseChart(input: unknown): Panel | Dashboard {
         case "bar": {
           fields(mark, at, [...style, "x", "y"]);
           const xs = x === undefined ? shared : coords(x, `${at}.x`);
-          const ys = numbers(y, `${at}.y`, xs?.length, type !== "bar", bars ? 500 : 100_000);
+          const ys = numbers(y, `${at}.y`, xs?.length, type !== "bar", maxPoints);
           if (!xs) {
             if (dates) problem(`${at}.x`, "provide ISO dates.");
             else if (ys.length)
@@ -257,6 +268,30 @@ export function parseChart(input: unknown): Panel | Dashboard {
           }
           if (obj.horizontal && type !== "bar")
             problem(at, "horizontal bars support only bars and rules.");
+          break;
+        }
+        case "interval": {
+          fields(mark, at, [...style, "x", "start", "end"]);
+          if (marks.length !== 1) problem(at, "use one interval mark alone in its panel.");
+          const xs = x === undefined ? shared : coords(x, `${at}.x`);
+          if (!xs && dates) problem(`${at}.x`, "provide ISO dates.");
+          const count = xs?.length || undefined;
+          const starts = numbers(mark.start, `${at}.start`, count, false, maxPoints);
+          const ends = numbers(
+            mark.end,
+            `${at}.end`,
+            count || starts.length || undefined,
+            false,
+            maxPoints,
+          );
+          for (const [i, end] of ends.entries()) {
+            const start = starts[i];
+            if (!isNumber(start) || !isNumber(end)) continue;
+            if (end < start)
+              problem(`${at}.end[${i}]`, `must be greater than or equal to start[${i}].`);
+            else if (!Number.isFinite(end - start))
+              problem(`${at}.end[${i}]`, `the difference from start[${i}] must be finite.`);
+          }
           break;
         }
         case "rule":
