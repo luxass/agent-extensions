@@ -3,6 +3,7 @@ import { Type } from "typebox";
 
 import { registerChartsApi, renderChartImage } from "./api.ts";
 import { chartParameters } from "./spec.ts";
+import { showChart } from "./viewer.ts";
 
 const instructions = `Display the result directly with image(). Do not return or log the base64 data.
 image(await tools.chart_render({title:"Activity", x:["Mon","Tue"], marks:[{type:"bar",y:[8,13]}]}));
@@ -26,6 +27,37 @@ image(await tools.chart_render({columns:2,panels:[{title:"Changes",x:weeks,marks
 /** Share one renderer with Pi extensions and the codemode-only chart tool. */
 export default function charts(pi: ExtensionAPI) {
   registerChartsApi(pi);
+
+  let latest: unknown;
+  let branch = new AbortController();
+  function clearChart() {
+    latest = undefined;
+    branch.abort();
+    branch = new AbortController();
+  }
+  pi.on("session_shutdown", clearChart);
+  pi.on("session_tree", clearChart);
+  pi.registerCommand("chart", {
+    description: "Reopen the last chart from codemode",
+    async handler(_args, ctx) {
+      const chart = latest;
+      if (!chart) return ctx.ui.notify("Run chart_render in codemode on this branch first.");
+      const { signal } = branch;
+      try {
+        const shown = await showChart(
+          pi,
+          ctx,
+          (lifetime) => renderChartImage(chart, { theme: ctx.ui.theme, signal: lifetime }),
+          signal,
+        );
+        if (!shown) ctx.ui.notify("/chart needs a terminal with inline images.");
+      } catch (error) {
+        if (!signal.aborted)
+          ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+      }
+    },
+  });
+
   pi.registerTool({
     name: "chart_render",
     label: "Draw chart",
@@ -40,10 +72,13 @@ export default function charts(pi: ExtensionAPI) {
       data: Type.String(),
     }),
     async execute(_id, input, signal, _update, ctx) {
+      const current = branch;
       const image = await renderChartImage(input, {
         theme: ctx.mode === "tui" ? ctx.ui.theme : undefined,
         signal,
       });
+      // A render started on the previous branch must not repopulate this one.
+      if (ctx.mode === "tui" && current === branch) latest = structuredClone(input);
       return { content: [image], structuredContent: image, details: {} };
     },
   });
