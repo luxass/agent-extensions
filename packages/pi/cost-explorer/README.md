@@ -75,3 +75,13 @@ Above 240 requests, the chart samples the branch in groups. It keeps both ends o
 Run `/trace events` to browse all requests and compactions, or `/trace events 42` to inspect request 42. Select an event to see its details and step backward or forward. For a compaction, compare the prompt sizes of the surrounding requests. Browsing does not move your session.
 
 Pi cannot scroll to a message through its public API. To continue from an earlier completed reply or compaction, select `Move session here…` and confirm. Pi changes the active branch without a summary. Later entries remain in `/tree`.
+
+## Compare two sessions
+
+Run `/compare` in Pi. Press Enter to use the current session from memory, then select a saved session from this project. To compare two saved sessions, select a saved session in each list. Press Esc in either list to cancel.
+
+This is a historical comparison, not a benchmark. Both sides include all session branches. Recorded costs and tokens use the same sources as `/cost`. The token counts separate input, output, cache reads, and cache writes. A request with tokens and zero reported cost can mean a missing price or a confirmed zero charge. Model requests count assistant replies only. Tool attempts count requested calls. Error results count only the results that Pi marked as errors.
+
+The span runs from the first message entry to the last and includes idle time. Request time and tool time each sum the durations that Pi recorded. Parallel tools can overlap. A missing duration makes that sum unavailable. The table shows `n/a` for unavailable values. The dashboard omits them.
+
+`/compare` lists local sessions only when you run it. It does not change sessions or call a model. With a compatible [Pi Charts](../charts/README.md) viewer and terminal image support, it shows a dashboard. The chart uses the list numbers and totals, not names, paths, or message text. Otherwise, Pi shows a text table.

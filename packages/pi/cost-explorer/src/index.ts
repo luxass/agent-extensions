@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { analyze } from "./analysis.ts";
 import { CostDialog } from "./dialog.ts";
 import { registerInsights } from "./insights.ts";
+import { registerCompare } from "./session-compare.ts";
 import { registerTrace } from "./trace.ts";
 
 export default function (pi: ExtensionAPI) {
@@ -60,4 +61,5 @@ export default function (pi: ExtensionAPI) {
   });
   registerTrace(pi);
   registerInsights(pi);
+  registerCompare(pi);
 }
