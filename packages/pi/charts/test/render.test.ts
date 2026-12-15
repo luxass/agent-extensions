@@ -170,14 +170,19 @@ test("heatmaps and donut charts can share a dashboard", () => {
   assert.match(chart, /75%/);
 });
 
-test("theme colors are resolved on each request", () => {
+test("message backgrounds never tint the chart, even without terminal colors", () => {
   const light = {
     appearance: "light",
-    colors: { accent: { kind: "rgb", r: 12, g: 34, b: 56 } },
+    colors: {
+      accent: { kind: "rgb", r: 12, g: 34, b: 56 },
+      userMessageBg: { kind: "rgb", r: 30, g: 52, b: 102 },
+    },
   } as unknown as Theme;
-  assert.match(svg(bars, light), /#0c2238/);
-  assert.match(svg(bars, light), /#eff1f5/);
-  assert.match(svg(bars), /#24273a/);
+  const chart = svg(bars, light);
+  assert.match(chart, /#0c2238/);
+  assert.doesNotMatch(chart, /#1e3466/);
+  assert.match(chart, /#ffffff/);
+  assert.match(svg(bars), /#000000/);
 });
 
 test("dates without a zone are UTC and number formatting runs outside the sandbox", () => {

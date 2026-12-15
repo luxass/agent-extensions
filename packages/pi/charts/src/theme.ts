@@ -1,16 +1,17 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import { Theme, type ThemeToken } from "@earendil-works/pi-coding-agent";
+import { colorToHex } from "@earendil-works/pi-tui";
 
 // The fallback palettes also work outside Pi, for example when a tool runs in print mode.
 const palettes = {
   "catppuccin-latte": {
-    paper: "#eff1f5",
+    paper: "#ffffff",
     ink: "#4c4f69",
     secondary: "#5c5f77",
     rule: "#ccd0da",
     cycle: ["#1e66f5", "#8839ef", "#40a02b", "#fe640b", "#d20f39", "#179299", "#df8e1d", "#ea76cb"],
   },
   "catppuccin-macchiato": {
-    paper: "#24273a",
+    paper: "#000000",
     ink: "#cad3f5",
     secondary: "#a5adcb",
     rule: "#494d64",
@@ -18,16 +19,28 @@ const palettes = {
   },
 };
 
+// Pi exposes panel colors, not the terminal background itself. A theme with empty
+// tokens resolves to Pi's existing terminal defaults without another terminal query.
+function terminalBackground(theme: Theme | undefined, fallback: string) {
+  if (!theme?.getColorMode) return fallback;
+  const defaults = Object.fromEntries(
+    Object.keys(theme.colors).map((token) => [token, ""]),
+  ) as Record<ThemeToken, string>;
+  const terminal = new Theme(defaults, defaults, theme.getColorMode(), {
+    appearance: theme.appearance,
+  });
+  return colorToHex(terminal.colors.selectedBg);
+}
+
 /** Translate Pi's active colors to plotting defaults, with a fallback outside the TUI. */
 export function themeSettings(theme?: Theme) {
   const base = theme?.appearance === "light" ? "catppuccin-latte" : "catppuccin-macchiato";
   const { paper, ink, secondary, rule, cycle } = palettes[base];
   function pick(key: keyof Theme["colors"], fallback: string) {
     const color = theme?.colors[key];
-    if (color?.kind !== "rgb") return fallback;
-    return "#" + [color.r, color.g, color.b].map((n) => n.toString(16).padStart(2, "0")).join("");
+    return color?.kind === "rgb" ? colorToHex(color) : fallback;
   }
-  const background = pick("userMessageBg", paper);
+  const background = terminalBackground(theme, paper);
   const text = pick("text", ink);
   const tick = pick("muted", secondary);
   const grid = pick("borderMuted", rule);
