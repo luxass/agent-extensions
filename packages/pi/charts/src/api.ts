@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 
+import { showChart } from "./inspector.ts";
 import { parseChart } from "./spec.ts";
 import { type ChartView, openChart } from "./viewer.ts";
 
@@ -53,13 +54,7 @@ export function registerChartsApi(pi: ExtensionAPI) {
     reply({
       render: renderChartImage,
       open,
-      async show(ctx, spec, options) {
-        const view = await open(ctx, spec, options);
-        if (!view) return false;
-        await view.closed;
-        options?.signal?.throwIfAborted();
-        return true;
-      },
+      show: (ctx, spec, options) => showChart(pi, ctx, spec, options?.signal),
     });
   });
 }

@@ -88,19 +88,19 @@ The tool returns a PNG image block. Pi's `image()` displays it and saves a tempo
 
 ### Inspect the last chart
 
-Run `/chart` in Pi's terminal after a successful `chart_render` call. The inspector uses the original values and the current theme. It does not call the model. Without inline images it shows the data as text.
+After a successful `chart_render` call, run `/chart` in Pi's terminal. Use the arrow keys to move the highlight. On a bar chart, the other bars in the panel dim. A tooltip shows the selected value, for example `Parser · 5 seconds` for a duration axis. Press `d` for the original values. Without inline images, the inspector starts in this table. It does not call the model.
 
 | Key                    | Action                                                             |
 | ---------------------- | ------------------------------------------------------------------ |
 | Left, Right, Home, End | Select an observation.                                             |
-| Up, Down               | Switch marks.                                                      |
+| Up, Down               | Switch marks. Keep the same category if the next series has it.    |
 | Tab, Shift+Tab         | Switch panels.                                                     |
 | Enter                  | Expand the selected panel or return to the dashboard.              |
 | `d`                    | Toggle between the image and a table.                              |
 | `s`                    | Save the current chart or expanded panel as a new PNG or SVG file. |
 | Esc, `q`               | Close.                                                             |
 
-Save asks for a filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. Existing files are never overwritten.
+Save asks for a filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the original chart without the highlight or tooltip. Pi Charts never overwrites an existing file.
 
 Only the latest successful interactive tool call stays in memory. A failed call does not replace it. Changing branches through Pi's session tree, switching sessions, or reloading clears it. Charts from other extensions do not enter this history.
 
@@ -149,7 +149,7 @@ if (!(await getCharts(pi)?.show?.(ctx, spec))) {
 }
 ```
 
-`show` uses Pi's theme and displays the chart in place of the editor. It resolves to `true` after Esc, `q`, or session shutdown. Outside the terminal UI or without inline images, it returns `false` without rendering. Check for the method because Pi Charts 0.2 only provides `render`. Invalid charts reject. Pass `{ signal }` as the third argument to cancel rendering or close the viewer. Cancellation rejects with the abort reason.
+`show` uses Pi's theme and displays the chart in place of the editor. It supports the same keyboard controls as `/chart`, except for saving files. It does not replace the chart in `/chart`. It resolves to `true` after Esc, `q`, or session shutdown. Outside the terminal UI or without inline images, it returns `false` without rendering. Check for the method because Pi Charts 0.2 only provides `render`. Invalid charts reject. Pass `{ signal }` as the third argument to cancel rendering or close the viewer. Cancellation rejects with the abort reason.
 
 If you already have a UI, use `const image = await charts.render(spec, { theme: ctx.ui.theme })` instead.
 

@@ -115,13 +115,16 @@ test("the inspector navigates a snapshot of the last successful interactive char
   const frames = await inspect(["\u001b[C", "\u001b[B", "\t", "\r", "d", "q"]);
   assert.deepEqual(notices, []);
   assert.match(frames[0]!, /Changes/);
-  assert.match(frames[1]!, /"x":"B","y":null/);
-  assert.match(frames[2]!, /"x":"A","y":5/);
+  assert.match(frames[1]!, /B · No data/);
+  assert.match(frames[2]!, /B · 6/);
+  assert.doesNotMatch(frames[2]!, /"x":|"y":/);
+  assert.notEqual(frames[0]!.split("\n")[0], frames[1]!.split("\n")[0]);
+  assert.notEqual(frames[1]!.split("\n")[0], frames[2]!.split("\n")[0]);
   assert.match(frames[3]!, /Panel 2\/2/);
   assert.match(frames[4]!, /expanded/);
   assert.ok(frames[4]!.includes("\u001b_G"));
   assert.ok(!frames[5]!.includes("\u001b_G"));
-  assert.match(frames[5]!, /"label":"Y","value":3/);
+  assert.match(frames[5]!, /Y · 3 \(25%\)/);
 });
 
 test("data-only inspection escapes labels, preserves heatmap coordinates and clears on navigation", async (t) => {
@@ -141,7 +144,7 @@ test("data-only inspection escapes labels, preserves heatmap coordinates and cle
     ],
   });
   const [rows] = await inspect(["\u001b"]);
-  assert.match(rows!, /"x":"B","y":"bottom","value":4/);
+  assert.match(rows!, /B · bottom · 4/);
   await draw({ marks: [{ type: "bar", x: ["line\n\u001b[31m"], y: [4] }] });
   const [escaped] = await inspect(["shutdown"]);
   assert.ok(!escaped!.includes("\u001b[31m"));
@@ -152,6 +155,33 @@ test("data-only inspection escapes labels, preserves heatmap coordinates and cle
   handlers.get("session_tree")!();
   await pending;
   assert.deepEqual(await inspect(["q"]), []);
+});
+
+test("switching series follows x even when the new series has different samples", async (t) => {
+  const { draw, inspect } = setup(t);
+  await draw({
+    marks: [
+      { type: "line", x: [1, 3, 5], y: [3, 5, 6] },
+      { type: "point", x: [3, 4], y: [9, 8] },
+    ],
+  });
+  const frames = await inspect(["\u001b[C", "\u001b[B", "\u001b[A", "q"]);
+  assert.match(frames[1]!, /2\/3  3 · 5/);
+  assert.match(frames[2]!, /1\/2  3 · 9/);
+  assert.match(frames[3]!, /2\/3  3 · 5/);
+});
+
+test("the tooltip rounds reported costs, but the table retains each original value", async (t) => {
+  const { draw, inspect } = setup(t);
+  await draw({
+    x: ["build"],
+    yAxis: { format: "currency" },
+    marks: [{ type: "bar", y: [0.44881400000000005] }],
+  });
+  const frames = await inspect(["d", "d", "q"]);
+  assert.match(frames[0]!, /build · \$0\.448814\n/);
+  assert.match(frames[1]!, /build · 0\.44881400000000005\n/);
+  assert.equal(frames[2]!, frames[0]!);
 });
 
 test("save requires an explicit new PNG or SVG and respects panel expansion", async (t) => {
@@ -167,7 +197,7 @@ test("save requires an explicit new PNG or SVG and respects panel expansion", as
   await inspect(["s"], "existing.png");
   assert.equal(await readFile(join(cwd, "existing.png"), "utf8"), "keep");
   assert.match(notices.at(-1)!, /EEXIST/);
-  await inspect(["s"], "dashboard.png");
+  await inspect(["\u001b[C", "\u001b[B", "s"], "dashboard.png");
   assert.deepEqual(
     await readFile(join(cwd, "dashboard.png")),
     Buffer.from(layoutChart(parseChart(spec), theme).toPNGSync({ scale: 1.5 })),

@@ -11,6 +11,7 @@ import {
 import { getCapabilities, setCapabilities, type Component, type TUI } from "@earendil-works/pi-tui";
 
 import { registerChartsApi, type ChartsApi } from "../src/api.ts";
+import { inspectionPng, inspectionScene } from "../src/inspector-frame.ts";
 
 const spec = { marks: [{ type: "bar" as const, y: [1, 3] }] };
 
@@ -50,9 +51,14 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
         assert.ok(interact, "Unexpected chart dialog");
         const terminal = { rows: 35 };
         let closed = false;
-        const view = await factory({ terminal } as TUI, theme, keys as KeybindingsManager, () => {
-          closed = true;
-        });
+        const view = await factory(
+          { terminal, requestRender() {} } as unknown as TUI,
+          theme,
+          keys as KeybindingsManager,
+          () => {
+            closed = true;
+          },
+        );
         interact(view, terminal);
         assert.ok(closed);
         view.dispose?.();
@@ -78,14 +84,44 @@ test("show uses the host theme and resizes one temporary image until cancel or q
       assert.ok(lines.length <= rows);
       assert.ok(lines[0]?.includes("\u001b_G"));
       assert.ok(lines[0]?.includes(prefix));
-      assert.match(lines.at(-1)!, /Esc or q/);
+      assert.match(lines.at(-1)!, /Esc close/);
+      assert.doesNotMatch(lines.at(-1)!, /s save/);
     }
     view.handleInput?.(key);
   });
-  prefix = (await api.render(spec, { theme: ctx.ui.theme })).data.slice(0, 256);
+  const scene = inspectionScene(spec, ctx.ui.theme)(0, 0, 0, { label: "0", value: "1" });
+  prefix = inspectionPng(scene).slice(0, 256);
   assert.equal(await api.show(ctx, spec), true);
   key = "q";
   assert.equal(await api.show(ctx, spec), true);
+});
+
+test("show moves the highlight between bars and keeps the category on series changes", async (t) => {
+  const { api, ctx } = setup(t, (view) => {
+    const read = () => view.render(116);
+    const first = read();
+    assert.match(first.at(-2)!, /Reader · 3 seconds/);
+    view.handleInput?.("\u001b[C");
+    const parser = read();
+    assert.match(parser.at(-2)!, /Parser · 5 seconds/);
+    assert.notEqual(first[0], parser[0]);
+    view.handleInput?.("\u001b[B");
+    const current = read();
+    assert.match(current.at(-2)!, /Parser · 1 second/);
+    assert.notEqual(parser[0], current[0]);
+    view.handleInput?.("d");
+    assert.ok(!read().join("").includes("\u001b_G"));
+    view.handleInput?.("q");
+  });
+  const shown = await api.show(ctx, {
+    x: ["Reader", "Parser"],
+    yAxis: { format: "duration" },
+    marks: [
+      { type: "bar", y: [3, 5] },
+      { type: "bar", y: [2, 1] },
+    ],
+  });
+  assert.equal(shown, true);
 });
 
 test("show skips rendering outside image terminals and rejects invalid charts in the TUI", async (t) => {
