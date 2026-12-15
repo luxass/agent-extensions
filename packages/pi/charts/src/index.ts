@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import { registerChartsApi, renderChartImage } from "./api.ts";
+import { registerChartInspector } from "./inspector.ts";
 import { chartParameters } from "./spec.ts";
 
 const instructions = `Display the result directly with image(). Do not return or log the base64 data.
@@ -26,6 +27,7 @@ image(await tools.chart_render({columns:2,panels:[{title:"Changes",x:weeks,marks
 /** Share one renderer with Pi extensions and the codemode-only chart tool. */
 export default function charts(pi: ExtensionAPI) {
   registerChartsApi(pi);
+  const inspector = registerChartInspector(pi);
   pi.registerTool({
     name: "chart_render",
     label: "Draw chart",
@@ -40,10 +42,12 @@ export default function charts(pi: ExtensionAPI) {
       data: Type.String(),
     }),
     async execute(_id, input, signal, _update, ctx) {
+      const remember = ctx.mode === "tui" ? inspector.capture(input) : undefined;
       const image = await renderChartImage(input, {
         theme: ctx.mode === "tui" ? ctx.ui.theme : undefined,
         signal,
       });
+      remember?.();
       return { content: [image], structuredContent: image, details: {} };
     },
   });

@@ -82,7 +82,25 @@ By default, bars appear side by side. Set `barMode: "stack"` on the panel to sta
 
 An invalid specification rejects the call with paths such as `panels[1].marks[0].y`. Fix the reported options together and render again. For expensive queries, use `store()` in a separate successful script and `load()` when rendering. Codemode discards writes from failed scripts.
 
-The tool returns a PNG image block. Pi's `image()` displays it and saves a temporary copy. The extension does not write chart files.
+The tool returns a PNG image block. Pi's `image()` displays it and saves a temporary copy. The tool does not write chart files.
+
+### Inspect the last chart
+
+Run `/chart` in Pi's terminal after a successful `chart_render` call. The inspector uses the original values and the current theme. It does not call the model. Without inline images it shows the data as text.
+
+| Key                    | Action                                                             |
+| ---------------------- | ------------------------------------------------------------------ |
+| Left, Right, Home, End | Select an observation.                                             |
+| Up, Down               | Switch marks.                                                      |
+| Tab, Shift+Tab         | Switch panels.                                                     |
+| Enter                  | Expand the selected panel or return to the dashboard.              |
+| `d`                    | Toggle between the image and a table.                              |
+| `s`                    | Save the current chart or expanded panel as a new PNG or SVG file. |
+| Esc, `q`               | Close.                                                             |
+
+Save asks for a filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. Existing files are never overwritten.
+
+Only the latest successful interactive tool call stays in memory. A failed call does not replace it. Changing branches through Pi's session tree, switching sessions, or reloading clears it. Charts from other extensions do not enter this history.
 
 ## Render from another Pi extension
 

@@ -1,6 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
   getCapabilities,
   Image,
@@ -17,6 +17,29 @@ export interface ChartView {
   closed: Promise<void>;
   close(): void;
   update(spec: Chart): Promise<boolean>;
+}
+
+/** Keep the terminal image ID across frame changes and height-only resizes. */
+export function chartPicture(theme: Theme) {
+  let picture: Image | undefined;
+  let height = 0;
+  let source: string | undefined;
+  return {
+    render(data: string, width: number, rows: number) {
+      if (!picture || height !== rows || data !== source) {
+        height = rows;
+        source = data;
+        picture = new Image(
+          data,
+          "image/png",
+          { fallbackColor: (text) => theme.fg("muted", text) },
+          { maxWidthCells: 136, maxHeightCells: Math.max(1, rows), imageId: picture?.getImageId() },
+        );
+      }
+      return picture.render(width);
+    },
+    invalidate: () => picture?.invalidate(),
+  };
 }
 
 /** A single editor-slot view. Only its most recently requested frame may replace the image. */
@@ -48,30 +71,16 @@ export async function openChart(
         const dismiss = () => done();
         if (lifetime.aborted) dismiss();
         else lifetime.addEventListener("abort", dismiss, { once: true });
-        let picture: Image | undefined;
-        let height = 0;
-        refresh = () => {
-          height = 0;
-          tui.requestRender();
-        };
+        const picture = chartPicture(theme);
+        refresh = () => tui.requestRender();
         return {
           render(width) {
-            const rows = Math.max(1, tui.terminal.rows - 6);
-            if (!picture || height !== rows) {
-              height = rows;
-              picture = new Image(
-                png.data,
-                png.mimeType,
-                { fallbackColor: (text) => theme.fg("muted", text) },
-                { maxWidthCells: 136, maxHeightCells: rows, imageId: picture?.getImageId() },
-              );
-            }
             return [
-              ...picture.render(width),
+              ...picture.render(png.data, width, tui.terminal.rows - 6),
               truncateToWidth(theme.fg("dim", "Esc or q to close"), width),
             ];
           },
-          invalidate: () => picture?.invalidate(),
+          invalidate: picture.invalidate,
           handleInput(data) {
             if (isKeyRelease(data)) return;
             if (keys.matches(data, "tui.select.cancel") || matchesKey(data, "q")) close();

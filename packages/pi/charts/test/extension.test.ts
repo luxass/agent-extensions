@@ -19,6 +19,8 @@ function register(events: EventBus = createEventBus()) {
   const tools: ToolDefinition<typeof chartParameters>[] = [];
   charts({
     events,
+    on: () => () => {},
+    registerCommand() {},
     registerTool: (tool: ToolDefinition<typeof chartParameters>) => tools.push(tool),
   } as unknown as ExtensionAPI);
   assert.equal(tools.length, 1);
