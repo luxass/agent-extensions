@@ -23,6 +23,7 @@ test("the example discovers Charts at command time and falls back without it or 
     events,
     registerCommand: (name: string, command: RegisteredCommand) => commands.set(name, command),
     registerTool() {},
+    on: () => () => {},
   } as unknown as ExtensionAPI;
   sessionChart(pi);
   const command = commands.get("session-chart");
@@ -55,6 +56,17 @@ test("the example discovers Charts at command time and falls back without it or 
   await command.handler("", ctx);
   const summary = "Replies: 2 · Output tokens: 38 · Tool calls: 1";
   assert.deepEqual(summaries, [summary]);
+  const remove = events.on("luxass:charts:v1", (receive) => {
+    const reply = receive as (api: unknown) => void;
+    reply({
+      render() {
+        assert.fail("This example needs a viewer, not a PNG");
+      },
+    });
+  });
+  await command.handler("", ctx);
+  assert.equal(summaries.pop(), summary);
+  remove();
   charts(pi);
   // An unbounded bar series would exceed the 500-bar limit.
   for (let i = 0; i < 501; i++) branch.push(branch[1]!);
