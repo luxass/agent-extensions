@@ -166,11 +166,17 @@ function setup(t: TestContext) {
   return {
     provide: (
       render: (spec: unknown, options: { theme: unknown; signal: AbortSignal }) => unknown,
+      show?: (
+        ctx: ExtensionCommandContext,
+        spec: unknown,
+        options: { signal: AbortSignal },
+      ) => Promise<boolean>,
     ) =>
       events.on("luxass:charts:v1", (receive) => {
         const reply = receive as (api: unknown) => void;
-        reply({ render });
+        reply({ render, show });
       }),
+    ctx,
     listeners,
     session,
     messages,
@@ -179,6 +185,57 @@ function setup(t: TestContext) {
     run: (args: string) => command.handler(args, ctx),
   };
 }
+
+test("/cost chart prefers the Pi Charts viewer over a local image", async (t) => {
+  const { provide, ctx, listeners, session, views, messages, run } = setup(t);
+  const render = t.mock.fn();
+  const shown: unknown[] = [];
+  provide(render, async (context, spec, { signal }) => {
+    assert.equal(context, ctx);
+    assert.equal(signal.aborted, false);
+    shown.push(spec);
+    return true;
+  });
+  await run("chart");
+  assert.deepEqual(shown, [costDashboard(analyze(session.entries, session.branchIds))]);
+  assert.equal(render.mock.callCount(), 0);
+  assert.deepEqual(views, []);
+  assert.deepEqual(messages, []);
+  assert.equal(listeners.size, 0);
+});
+
+test("an unsupported or failed Pi Charts viewer opens the regular dialog", async (t) => {
+  const { provide, listeners, views, messages, run } = setup(t);
+  const render = t.mock.fn();
+  const remove = provide(render, async () => false);
+  await run("chart");
+  remove();
+  provide(render, async () => {
+    throw new Error("viewer failed");
+  });
+  await run("chart");
+  assert.match(messages.at(-1)!, /viewer failed/);
+  assert.deepEqual(views, ["text", "text"]);
+  assert.equal(render.mock.callCount(), 0);
+  assert.equal(listeners.size, 0);
+});
+
+test("shutdown cancels the Pi Charts viewer without opening a fallback", async (t) => {
+  const { provide, listeners, views, messages, run } = setup(t);
+  const render = t.mock.fn();
+  let aborted = false;
+  provide(render, async (_ctx, _spec, { signal }) => {
+    listeners.get("session_shutdown")!();
+    aborted = signal.aborted;
+    return false;
+  });
+  await run("chart");
+  assert.equal(aborted, true);
+  assert.equal(render.mock.callCount(), 0);
+  assert.deepEqual(views, []);
+  assert.deepEqual(messages, []);
+  assert.equal(listeners.size, 0);
+});
 
 test("plain /cost stays text and /cost chart requests a themed snapshot only on demand", async (t) => {
   const { provide, listeners, session, views, messages, theme, run } = setup(t);

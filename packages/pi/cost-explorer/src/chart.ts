@@ -1,6 +1,11 @@
 import { stripVTControlCharacters } from "node:util";
 
-import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+  ExtensionContext,
+  Theme,
+} from "@earendil-works/pi-coding-agent";
 import {
   getCapabilities,
   Image,
@@ -96,6 +101,11 @@ export function costDashboard(analysis: Analysis) {
 }
 
 interface Charts {
+  show?(
+    ctx: ExtensionContext,
+    spec: ReturnType<typeof costDashboard>,
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean>;
   render(
     spec: ReturnType<typeof costDashboard>,
     options: { theme: Theme; signal: AbortSignal },
@@ -135,7 +145,13 @@ export async function showCostChart(
   const { signal } = controller;
   const stop = pi.on("session_shutdown", () => controller.abort());
   try {
-    const image = await charts.render(costDashboard(analysis), { theme: ctx.ui.theme, signal });
+    const spec = costDashboard(analysis);
+    if (charts.show) {
+      const shown = await charts.show(ctx, spec, { signal });
+      return signal.aborted || shown;
+    }
+
+    const image = await charts.render(spec, { theme: ctx.ui.theme, signal });
     if (signal.aborted) return true;
     // Pi overlays can slice terminal image sequences. Use the editor slot instead.
     await ctx.ui.custom<void>((tui, theme, keys, done) => {

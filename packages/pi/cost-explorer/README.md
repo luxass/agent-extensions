@@ -48,13 +48,13 @@ Mouse input works in fullscreen mode only.
 
 ### Optional dashboard
 
-Run `/cost chart` for a snapshot of all session branches. Press Esc or `q` to close it. Run the command again to refresh the snapshot.
+Run `/cost chart` for a snapshot of all session branches. If Pi Charts provides a viewer, use the keyboard to select bars and inspect their values. Older versions that only render images still show a static snapshot. Press Esc or `q` to close it. Run the command again to refresh the snapshot.
 
 The total and metrics cover the entire session. With two or more prompts, the dashboard shows costs for up to 16 recent prompts by number, without their text. It shows the six most expensive models and groups the rest under “Other”. As in the Models tab, records without a model use the source name.
 
 For a single model, the dashboard shows costs by token type if they add up to the session total. Otherwise, it shows the model total because the provider can charge a different amount from the catalog estimate.
 
-The dashboard needs [Pi Charts](https://www.npmjs.com/package/@luxass/pi-charts) with the `luxass:charts:v1` API and a terminal that supports inline images. It makes no model call. If either requirement is missing or the session cost is zero, `/cost chart` opens the regular text dialog.
+The dashboard needs [Pi Charts](https://www.npmjs.com/package/@luxass/pi-charts) with the `luxass:charts:v1` API and a terminal that supports inline images. It makes no model call. If either requirement is missing, the chart cannot open, or the session cost is zero, `/cost chart` opens the regular text dialog.
 
 ### Limits
 
