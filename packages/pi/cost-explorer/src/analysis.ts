@@ -153,7 +153,8 @@ function promptText(message: UserMessage): string {
   return collapsed || "(empty prompt)";
 }
 
-function isPriced(usage: Usage): boolean {
+/** Treat records with tokens and zero cost as unpriced, even if the provider charged nothing. */
+export function isPriced(usage: Usage): boolean {
   const tokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
   return tokens === 0 || usage.cost.total > 0;
 }
@@ -180,6 +181,66 @@ interface SubagentUsageEntryData {
   provider: string;
   model: string;
   usage: Usage;
+}
+
+/** Read one usage record without building a prompt, branch or tool index. */
+export function usageRecordForEntry(
+  entry: SessionEntry,
+  turnId?: string,
+  onBranch = true,
+): UsageRecord | undefined {
+  const timestamp = parseTimestamp(entry.timestamp);
+  const base = { entryId: entry.id, timestamp, turnId, toolCalls: [], onBranch };
+  if (entry.type === "usage") {
+    const isSubagent = entry.kind === SUBAGENT_USAGE_KIND;
+    return {
+      ...base,
+      source: isSubagent ? "agent" : "usage",
+      label: isSubagent ? (entry.note ?? entry.kind) : entry.kind,
+      provider: entry.provider,
+      model: entry.model,
+      usage: entry.usage,
+    };
+  }
+  if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
+    return { ...base, source: entry.type, label: entry.type, usage: entry.usage };
+  }
+  if (entry.type === "custom" && entry.customType === SUBAGENT_USAGE_ENTRY_TYPE) {
+    const run = entry.data as SubagentUsageEntryData;
+    return {
+      ...base,
+      source: "agent",
+      label: run.name,
+      provider: run.provider,
+      model: run.model,
+      usage: run.usage,
+    };
+  }
+  if (entry.type !== "message") return undefined;
+  const message = entry.message;
+  if (message.role === "assistant") {
+    return {
+      ...base,
+      source: "assistant",
+      label: message.model,
+      provider: message.provider,
+      model: message.model,
+      timestamp: message.timestamp || timestamp,
+      usage: message.usage,
+      toolCalls: toolCallNames(message),
+      stopReason: message.stopReason,
+    };
+  }
+  if (message.role === "toolResult" && message.usage) {
+    return {
+      ...base,
+      source: "tool",
+      label: message.toolName,
+      timestamp: message.timestamp || timestamp,
+      usage: message.usage,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -255,46 +316,14 @@ export function analyze(
 
   for (const entry of entries) {
     const parentTurn = entry.parentId ? turnOf.get(entry.parentId) : undefined;
-    const timestamp = parseTimestamp(entry.timestamp);
     const onBranch = branchIds.has(entry.id);
-
-    if (entry.type !== "message") {
-      turnOf.set(entry.id, parentTurn);
-      const base = { entryId: entry.id, timestamp, turnId: parentTurn, toolCalls: [], onBranch };
-      if (entry.type === "usage") {
-        const isSubagent = entry.kind === SUBAGENT_USAGE_KIND;
-        addRecord({
-          ...base,
-          source: isSubagent ? "agent" : "usage",
-          label: isSubagent ? (entry.note ?? entry.kind) : entry.kind,
-          provider: entry.provider,
-          model: entry.model,
-          usage: entry.usage,
-        });
-      } else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
-        addRecord({ ...base, source: entry.type, label: entry.type, usage: entry.usage });
-      } else if (entry.type === "custom" && entry.customType === SUBAGENT_USAGE_ENTRY_TYPE) {
-        const run = entry.data as SubagentUsageEntryData;
-        addRecord({
-          ...base,
-          source: "agent",
-          label: run.name,
-          provider: run.provider,
-          model: run.model,
-          usage: run.usage,
-        });
-      }
-      continue;
-    }
-
-    const message = entry.message;
-    if (message.role === "user") {
+    if (entry.type === "message" && entry.message.role === "user") {
       turnOf.set(entry.id, entry.id);
       turns.set(entry.id, {
         id: entry.id,
         index: turns.size + 1,
-        prompt: promptText(message),
-        timestamp,
+        prompt: promptText(entry.message),
+        timestamp: parseTimestamp(entry.timestamp),
         records: [],
         totals: createUsageTotals(),
         toolCalls: 0,
@@ -305,48 +334,26 @@ export function analyze(
 
     turnOf.set(entry.id, parentTurn);
 
-    if (message.role === "assistant") {
-      const calls = toolCallNames(message);
-      addRecord({
-        entryId: entry.id,
-        source: "assistant",
-        label: message.model,
-        provider: message.provider,
-        model: message.model,
-        timestamp: message.timestamp || timestamp,
-        usage: message.usage,
-        turnId: parentTurn,
-        toolCalls: calls,
-        stopReason: message.stopReason,
-        onBranch,
-      });
-      if (message.stopReason === "error" || message.stopReason === "aborted") {
-        failedCost += message.usage.cost.total;
+    const record = usageRecordForEntry(entry, parentTurn, onBranch);
+    if (record) addRecord(record);
+    if (record?.source === "assistant") {
+      if (record.stopReason === "error" || record.stopReason === "aborted") {
+        failedCost += record.usage.cost.total;
         failedCount += 1;
       }
-      const share = calls.length > 0 ? message.usage.cost.total / calls.length : 0;
+      const calls = record.toolCalls;
+      const share = calls.length > 0 ? record.usage.cost.total / calls.length : 0;
       for (const name of calls) {
         const stat = toolStat(name);
         stat.calls += 1;
         stat.share += share;
       }
-    } else if (message.role === "toolResult") {
+    } else if (entry.type === "message" && entry.message.role === "toolResult") {
+      const message = entry.message;
       const stat = toolStat(message.toolName);
       if (message.isError) stat.errors += 1;
       stat.durationMs += message.durationMs ?? 0;
-      if (message.usage) {
-        addUsage(stat.nested, message.usage);
-        addRecord({
-          entryId: entry.id,
-          source: "tool",
-          label: message.toolName,
-          timestamp: message.timestamp || timestamp,
-          usage: message.usage,
-          turnId: parentTurn,
-          toolCalls: [],
-          onBranch,
-        });
-      }
+      if (message.usage) addUsage(stat.nested, message.usage);
     }
   }
 
