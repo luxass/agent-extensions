@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 
 import { parseChart } from "./spec.ts";
-import { showChart } from "./viewer.ts";
+import { type ChartView, openChart } from "./viewer.ts";
 
 interface RenderOptions {
   theme?: Theme;
@@ -23,6 +23,11 @@ export interface ChartsApi {
     spec: ReturnType<typeof parseChart>,
     options?: { signal?: AbortSignal },
   ): Promise<boolean>;
+  open(
+    ctx: ExtensionContext,
+    spec: ReturnType<typeof parseChart>,
+    options?: { signal?: AbortSignal },
+  ): Promise<ChartView | undefined>;
 }
 
 /** Validate before loading mpl. Both the tool and extension callers get the same PNG block. */
@@ -43,15 +48,18 @@ export function registerChartsApi(pi: ExtensionAPI) {
   pi.events.on("luxass:charts:v1", (receive) => {
     if (typeof receive !== "function") return;
     const reply = receive as (api: ChartsApi) => void;
+    const open: ChartsApi["open"] = (ctx, spec, options) =>
+      openChart(pi, ctx, spec, renderChartImage, options?.signal);
     reply({
       render: renderChartImage,
-      show: (ctx, spec, options) =>
-        showChart(
-          pi,
-          ctx,
-          (signal) => renderChartImage(spec, { theme: ctx.ui.theme, signal }),
-          options?.signal,
-        ),
+      open,
+      async show(ctx, spec, options) {
+        const view = await open(ctx, spec, options);
+        if (!view) return false;
+        await view.closed;
+        options?.signal?.throwIfAborted();
+        return true;
+      },
     });
   });
 }

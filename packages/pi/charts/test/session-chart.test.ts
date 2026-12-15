@@ -47,7 +47,7 @@ test("the example discovers Charts at command time and falls back without it or 
     sessionManager: { getBranch: () => branch },
     ui: {
       notify: (message: string) => summaries.push(message),
-      custom() {
+      async custom() {
         chartsShown++;
       },
     },

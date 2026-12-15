@@ -91,7 +91,18 @@ Ask for the renderer inside a command or UI handler, after Pi loads the extensio
 ```ts
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 
+interface ChartView {
+  update(spec: unknown): Promise<boolean>;
+  close(): void;
+  closed: Promise<void>;
+}
+
 interface Charts {
+  open?(
+    ctx: ExtensionContext,
+    spec: unknown,
+    options?: { signal?: AbortSignal },
+  ): Promise<ChartView | undefined>;
   show?(ctx: ExtensionContext, spec: unknown, options?: { signal?: AbortSignal }): Promise<boolean>;
   render(
     spec: unknown,
@@ -131,6 +142,35 @@ pi -ne -e ./packages/pi/charts -e ./packages/pi/charts/examples/session-chart.ts
 ```
 
 After a reply, run `/session-chart`. Press Esc to close. Omit `-e ./packages/pi/charts` to try the text summary. Terminals without inline images also get the summary.
+
+### Update a chart in place
+
+For a live dashboard, use `open` instead of `show`. It returns a handle after the initial render, or `undefined` when images are unavailable. For example, count tool calls while a task runs:
+
+```ts
+let calls = 0;
+const snapshot = () => ({
+  title: "Tool calls since opening",
+  x: ["Calls"],
+  marks: [{ type: "bar", y: [calls] }],
+});
+const view = await getCharts(pi)?.open?.(ctx, snapshot());
+if (!view) return ctx.ui.notify("Live charts are unavailable.");
+
+const stop = pi.on("tool_execution_start", async () => {
+  calls++;
+  await view.update(snapshot());
+});
+try {
+  await view.closed;
+} finally {
+  stop();
+}
+```
+
+Each update supplies a complete chart. If several updates arrive together, only the latest can replace the image. An update returns `true` for a new frame and `false` if superseded or closed. A failed render rejects and leaves the previous frame visible. Rasterization is synchronous once started, so throttle frequent data sources.
+
+Call `view.close()` to dismiss the view yourself. Esc, `q`, session shutdown and an optional abort signal also close it. Use `view.closed` to stop your own listeners and timers.
 
 ## Renderer
 
