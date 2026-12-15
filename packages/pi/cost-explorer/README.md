@@ -50,3 +50,15 @@ Mouse input works in fullscreen mode only.
 
 - Costs come from the prices in Pi's model configuration. If a model has no price, its requests show $0 and the Overview shows a warning.
 - The **≈ Calling** column in Tools is an estimate. One request can call several tools, so it splits the request's cost evenly between them. The **Nested** column is exact: it is usage that a tool reports for its own model calls, for example subagents.
+
+## Trace the active branch
+
+Run `/trace` to see how prompt size, cache reuse, request cost, and output change across assistant requests. The dashboard uses [`@luxass/pi-charts`](../charts/README.md). If the viewer or terminal cannot show the image, Pi shows a text summary instead.
+
+Request numbers follow the active branch from the first reply. Prompt size includes input, cache reads, and cache writes. Cache reuse is the fraction of that prompt read from cache. Dashed lines mark compactions between requests. The trace uses only assistant usage, not the cost of summaries, agents, or tools. It sends no message or tool content to the viewer.
+
+Above 240 requests, the chart samples the branch in groups. It keeps both ends of each group, the largest prompt, highest cost, longest output, and lowest cache reuse. It marks the last 12 distinct compaction boundaries and keeps the requests on both sides of each line.
+
+Run `/trace events` to browse all requests and compactions, or `/trace events 42` to inspect request 42. Select an event to see its details and step backward or forward. For a compaction, compare the prompt sizes of the surrounding requests. Browsing does not move your session.
+
+Pi cannot scroll to a message through its public API. To continue from an earlier completed reply or compaction, select `Move session here…` and confirm. Pi changes the active branch without a summary. Later entries remain in `/tree`.

@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { analyze } from "./analysis.ts";
 import { CostDialog } from "./dialog.ts";
+import { registerTrace } from "./trace.ts";
 
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("cost", {
@@ -56,4 +57,5 @@ export default function (pi: ExtensionAPI) {
       }
     },
   });
+  registerTrace(pi);
 }
