@@ -156,7 +156,7 @@ export async function showGistViewer(
       const handleConfirm = (data: string) => {
         const confirm = view.confirm;
         if (!confirm) return;
-        const yes = data === "y" || keybindings.matches(data, "tui.select.confirm");
+        const yes = data === "y";
         const no = data === "n" || keybindings.matches(data, "tui.select.cancel");
         if (!yes && !no) return;
         view.confirm = undefined;

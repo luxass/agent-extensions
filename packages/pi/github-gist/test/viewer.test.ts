@@ -46,6 +46,22 @@ async function readingView() {
   };
 }
 
+for (const key of ["x", "d"]) {
+  test(`${key} requires y even when Enter is bound to confirm`, async () => {
+    const { view, press, writes } = await readingView();
+    press(key);
+    const pending = view.confirm;
+    assert.ok(pending);
+    press("\r");
+    assert.equal(view.confirm, pending);
+    assert.equal(writes().length, 0);
+    press("y");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(view.confirm, undefined);
+    assert.deepEqual(writes().map(methodOf), [key === "x" ? "DELETE" : "PATCH"]);
+  });
+}
+
 test("reading actions stay on the opened gist when it stops matching the search", async () => {
   const { explorer, view, press } = await readingView();
   explorer.setQuery("other");
