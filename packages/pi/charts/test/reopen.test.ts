@@ -68,17 +68,17 @@ function setup(t: TestContext, cwd = tmpdir()) {
         ui: ctx.ui,
         mode,
       } as ExtensionToolContext),
-    reopen: () => command.handler("", ctx),
-    save: async (name?: string) => {
+    reopen: (args = "") => command.handler(args, ctx),
+    save: async (name?: string, args = "") => {
       filename = name;
       shown.mock.mockImplementationOnce(() => true);
-      await command.handler("", ctx);
+      await command.handler(args, ctx);
     },
     emit: (name: string) => handlers.get(name)!.forEach((fn) => fn()),
   };
 }
 
-test("/chart retains only a snapshot of a successful interactive tool call", async (t) => {
+test("/chart retains snapshots only for successful interactive tool calls", async (t) => {
   const { api, ctx, notices, shown, draw, reopen } = setup(t);
   const spec = { marks: [{ type: "bar" as const, y: [3] }] };
   await api.show(ctx, spec);
@@ -96,10 +96,47 @@ test("/chart retains only a snapshot of a successful interactive tool call", asy
   assert.match(notices.pop()!, /inline images/);
 });
 
-test("changing branches and shutdown clear the snapshot, including renders in flight", async (t) => {
+test("/chart numbers successful renders newest first without reordering them on export", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-history-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { draw, reopen, save, api, ctx, notices } = setup(t, cwd);
+  const spec = { title: "First", marks: [{ type: "bar" as const, y: [3] }] };
+  await draw(spec);
+  spec.title = "Second";
+  await draw(spec);
+  await draw(spec, "print");
+  await api.show(ctx, spec);
+  await api.render(spec);
+  await assert.rejects(draw({ marks: [] }));
+  for (const [file, args, title] of [
+    ["previous.svg", " 2 ", "First"],
+    ["latest.svg", "", "Second"],
+    ["one.svg", "1", "Second"],
+  ] as const) {
+    await save(file, args);
+    assert.ok((await readFile(join(cwd, file), "utf8")).includes(title));
+  }
+  await reopen("3");
+  assert.match(notices.at(-1)!, /Only 2 charts/);
+});
+
+test("invalid history numbers do not open a different chart", async (t) => {
+  const { draw, reopen, notices, shown } = setup(t);
+  await draw({ marks: [{ type: "bar", y: [1] }] });
+  for (const args of ["0", "-1", "1.5", "1e0", "1 2", "last"]) {
+    await reopen(args);
+    assert.match(notices.pop()!, /Usage: \/chart/);
+  }
+  await reopen("2");
+  assert.match(notices.pop()!, /Only 1 chart/);
+  assert.equal(shown.mock.callCount(), 0);
+});
+
+test("changing branches and shutdown clear all history, including renders in flight", async (t) => {
   const { emit, draw, reopen, notices, shown } = setup(t);
   for (const event of ["session_tree", "session_shutdown"]) {
     const spec = { marks: [{ type: "bar", y: [1] }] };
+    await draw(spec);
     await draw(spec);
     const pending = draw(spec);
     emit(event);

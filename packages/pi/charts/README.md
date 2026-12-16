@@ -86,11 +86,11 @@ An invalid specification rejects the call with paths such as `panels[1].marks[0]
 
 The tool returns a PNG image block. Pi's `image()` displays it and saves a temporary copy. The tool itself does not write chart files.
 
-### Reopen the last chart
+### Reopen a recent chart
 
-Run `/chart` in a terminal with inline images. Pi redraws the last successful interactive `chart_render` result with the current theme, without a model call. Press Esc or `q` to close it.
+Run `/chart` or `/chart 1` for the newest chart, `/chart 2` for the previous one, and so on. Each successful interactive `chart_render` call counts separately. Reopening a chart does not change the order. Pi redraws it with the current theme in a terminal with inline images, without a model call. Press Esc or `q` to close it.
 
-Pi Charts keeps one chart in memory. Failed calls, print mode, and charts from other extensions do not replace it. Switching branches in the session tree, changing sessions, or reloading clears it.
+Pi Charts keeps up to 10 specifications in memory, newest first, with an 8 MiB total limit. It drops the oldest entries first. A chart larger than the limit still renders but does not enter history. Failed calls, print mode, and charts from other extensions do not enter history either. Switching branches in the session tree, changing sessions, or reloading clears the list.
 
 Press `s` in `/chart` and enter a new filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the entire chart. Pi Charts never overwrites an existing file. Temporary dashboards opened with `charts.show()` do not offer saving.
 

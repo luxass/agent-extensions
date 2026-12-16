@@ -1,7 +1,10 @@
+import { deserialize } from "node:v8";
+
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import { registerChartsApi, renderChartImage } from "./api.ts";
+import { rememberChart } from "./history.ts";
 import { chartParameters } from "./spec.ts";
 import { showChart } from "./viewer.ts";
 
@@ -28,23 +31,31 @@ image(await tools.chart_render({columns:2,panels:[{title:"Changes",x:weeks,marks
 export default function charts(pi: ExtensionAPI) {
   registerChartsApi(pi);
 
-  let latest: unknown;
+  const history: Buffer[] = [];
   let branch = new AbortController();
-  function clearChart() {
-    latest = undefined;
+  function clearHistory() {
+    history.length = 0;
     branch.abort();
     branch = new AbortController();
   }
-  pi.on("session_shutdown", clearChart);
-  pi.on("session_tree", clearChart);
+  pi.on("session_shutdown", clearHistory);
+  pi.on("session_tree", clearHistory);
   pi.registerCommand("chart", {
-    description: "Reopen the last chart from codemode or save it as PNG or SVG",
-    async handler(_args, ctx) {
-      const chart = latest;
-      if (!chart) return ctx.ui.notify("Run chart_render in codemode on this branch first.");
+    description: "Reopen a recent codemode chart. /chart 2 opens the previous one.",
+    async handler(args, ctx) {
+      const number = args.trim() || "1";
+      if (!/^[1-9]\d*$/.test(number))
+        return ctx.ui.notify("Usage: /chart [positive number]", "warning");
+      if (!history.length)
+        return ctx.ui.notify("Run chart_render in codemode on this branch first.");
+      const snapshot = history[Number(number) - 1];
+      if (!snapshot) {
+        const available = history.length === 1 ? "1 chart" : `${history.length} charts`;
+        return ctx.ui.notify(`Only ${available} in history. Use /chart for the newest.`, "warning");
+      }
       const { signal } = branch;
       try {
-        const shown = await showChart(pi, ctx, chart, signal, "command");
+        const shown = await showChart(pi, ctx, deserialize(snapshot), signal, "command");
         if (!shown) ctx.ui.notify("/chart needs a terminal with inline images.");
       } catch (error) {
         if (!signal.aborted)
@@ -73,7 +84,12 @@ export default function charts(pi: ExtensionAPI) {
         signal,
       });
       // A render started on the previous branch must not repopulate this one.
-      if (ctx.mode === "tui" && current === branch) latest = structuredClone(input);
+      if (ctx.mode === "tui" && current === branch && !rememberChart(history, input)) {
+        ctx.ui.notify(
+          "Chart rendered but exceeds the 8 MiB history limit. Previous charts kept.",
+          "warning",
+        );
+      }
       return { content: [image], structuredContent: image, details: {} };
     },
   });
