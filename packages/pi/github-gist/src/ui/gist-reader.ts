@@ -18,7 +18,7 @@ interface FileRow {
  * closes for a dialog, so the reader comes back where it was.
  */
 export class GistReader {
-  private gistId: string | undefined;
+  gistId: string | undefined;
   private readonly collapsed = new Set<string>();
   /** File name under the cursor. A rename moves the cursor to the new name. */
   private cursorName: string | undefined;

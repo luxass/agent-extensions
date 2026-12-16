@@ -96,7 +96,11 @@ export async function showGistViewer(
       const loadedSelection = ():
         | { gist: GistSummary; detail: GistDetail | undefined }
         | undefined => {
-        const gist = explorer.selected();
+        // A rename or unstar can change the panel selection while this gist is open.
+        const { gistId } = view.reader;
+        const gist =
+          explorer.owned?.find((item) => item.id === gistId) ??
+          explorer.starred?.find((item) => item.id === gistId);
         if (!gist) return undefined;
         const entry = explorer.detail(gist.id);
         return { gist, detail: entry.state === "loaded" ? entry.detail : undefined };
