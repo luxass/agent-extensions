@@ -84,6 +84,10 @@ export function statusLine(
       width,
     );
   }
+  // With no rows the empty panel already shows this error.
+  if (view.mode === "panel" && explorer.loadError && explorer.rows().length) {
+    return fitLine(theme.fg("error", `Reload failed: ${explorer.loadError}`), width);
+  }
   return undefined;
 }
 
