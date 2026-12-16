@@ -9,6 +9,35 @@ import { maxScrollTop, scrollWindow } from "./scroll-window.ts";
 import { cutPlainText, fitLine, lineEnds } from "./text-layout.ts";
 import type { ViewState } from "./view-state.ts";
 
+/** Delay uncached previews until the selection has settled. One timer per open panel. */
+export function createPreviewLoader(explorer: GistExplorer) {
+  let selected: string | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function cancel() {
+    clearTimeout(timer);
+    timer = undefined;
+    selected = undefined;
+  }
+
+  function preview(id: string) {
+    if (selected !== id) {
+      cancel();
+      selected = id;
+      if (!explorer.loadedDetail(id)) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          explorer.detail(id);
+        }, 120);
+      }
+    }
+    if (timer && !explorer.loadedDetail(id)) return undefined;
+    return explorer.detail(id);
+  }
+
+  return { preview, cancel };
+}
+
 /** What the panel draws from. */
 export interface PanelContext {
   theme: Theme;
@@ -16,6 +45,7 @@ export interface PanelContext {
   explorer: GistExplorer;
   view: ViewState;
   bodies: FileBodyCache;
+  previews: ReturnType<typeof createPreviewLoader>;
 }
 
 const FILTER_LABELS: Record<GistFilter, string> = {
@@ -200,8 +230,8 @@ function previewLines(context: PanelContext, gist: GistSummary, width: number): 
   }
   lines.push("");
 
-  const entry = explorer.detail(gist.id);
-  if (entry.state === "loading") lines.push(theme.fg("dim", "Loading files…"));
+  const entry = context.previews.preview(gist.id);
+  if (!entry || entry.state === "loading") lines.push(theme.fg("dim", "Loading files…"));
   else if (entry.state === "error")
     lines.push(theme.fg("error", `Could not load the gist: ${entry.message}`));
   else {
@@ -226,6 +256,7 @@ function renderPreview(
 ): string[] {
   const { theme, explorer, view } = context;
   if (!gist) {
+    context.previews.cancel();
     const text = emptyListText(explorer) ?? "";
     return [theme.fg(explorer.loadError ? "error" : "muted", text)];
   }

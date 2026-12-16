@@ -23,7 +23,7 @@ import {
 import { gistDisplayText, gistLabel, gistPromptText, plural, relativeTime } from "../format.ts";
 import type { GistClient, GistDetail, GistSummary } from "../gists.ts";
 import { FileBodyCache } from "./file-body.ts";
-import { hintLine, renderPanel, statusLine } from "./panel.ts";
+import { createPreviewLoader, hintLine, renderPanel, statusLine } from "./panel.ts";
 import { maxScrollTop, scrollWindow } from "./scroll-window.ts";
 import { fitLine, lineEnds } from "./text-layout.ts";
 import type { ViewerRequest, ViewerTask, ViewState } from "./view-state.ts";
@@ -63,6 +63,7 @@ export async function showGistViewer(
   return ctx.ui.custom<ViewerRequest | undefined>(
     (tui, theme, keybindings, done) => {
       const bodies = new FileBodyCache(theme);
+      const previews = createPreviewLoader(explorer);
       const redraw = () => tui.requestRender();
       const unsubscribe = explorer.subscribe(redraw);
       let closed = false;
@@ -70,6 +71,7 @@ export async function showGistViewer(
       const close = (request: ViewerRequest | undefined) => {
         if (closed) return;
         closed = true;
+        previews.cancel();
         done(request);
       };
 
@@ -223,6 +225,7 @@ export async function showGistViewer(
         else if (data === "r") void explorer.load();
         else if (keybindings.matches(data, "tui.select.confirm")) {
           if (!gist) return;
+          previews.cancel();
           view.reader.show(gist.id);
           view.mode = "reading";
           view.fullscreen = true;
@@ -508,7 +511,7 @@ export async function showGistViewer(
         render(width) {
           if (view.mode === "reading") return renderReading(width);
           if (view.mode === "review") return renderReview(width);
-          return renderPanel({ theme, tui, explorer, view, bodies }, width);
+          return renderPanel({ theme, tui, explorer, view, bodies, previews }, width);
         },
         handleInput,
         // Every mouse event is taken: one that is not goes to the chat behind the viewer.
@@ -525,6 +528,7 @@ export async function showGistViewer(
           bodies.clear();
         },
         dispose() {
+          previews.cancel();
           unsubscribe();
         },
       };
