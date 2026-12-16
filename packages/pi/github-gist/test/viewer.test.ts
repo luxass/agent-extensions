@@ -24,27 +24,61 @@ async function readingView() {
 
   const tui = { requestRender() {} };
   const keys = {
-    matches: (data: string, key: string) => data === "\r" && key === "tui.select.confirm",
+    matches: (data: string, key: string) =>
+      (data === "\r" && key === "tui.select.confirm") ||
+      (data === "esc" && key === "tui.select.cancel"),
   };
   type Factory = (
     host: typeof tui,
     theme: object,
     bindings: typeof keys,
+    done: () => void,
   ) => { handleInput(data: string): void };
   let component: ReturnType<Factory>;
+  let closed = false;
   const ui = {
     custom(factory: Factory) {
-      component = factory(tui, {}, keys);
+      component = factory(tui, {}, keys, () => {
+        closed = true;
+      });
     },
   };
   await showGistViewer({ ui } as unknown as ExtensionCommandContext, explorer, client, view);
   return {
     explorer,
     view,
+    closed: () => closed,
     press: (data: string) => component.handleInput(data),
     writes: () => gh.calls.filter((call) => methodOf(call) !== "GET"),
   };
 }
+
+async function reviewView(baseUpdatedAt: string) {
+  const viewer = await readingView();
+  viewer.view.mode = "review";
+  viewer.view.review = {
+    gistId: "open",
+    filename: "a.txt",
+    before: "a",
+    after: "edited",
+    baseUpdatedAt,
+    conflict: false,
+  };
+  return viewer;
+}
+
+test("Esc during a save keeps the edit and subsequent conflict in the viewer", async () => {
+  const { view, press, closed } = await reviewView("2025-01-01T00:00:00Z");
+  press("y");
+  assert.ok(view.busy);
+  press("esc");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closed(), false);
+  assert.equal(view.review?.after, "edited");
+  assert.equal(view.review?.conflict, true);
+  assert.equal(view.notice?.kind, "error");
+  assert.equal(view.busy, undefined);
+});
 
 for (const key of ["x", "d"]) {
   test(`${key} requires y even when Enter is bound to confirm`, async () => {

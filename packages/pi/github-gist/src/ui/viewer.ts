@@ -73,7 +73,9 @@ export async function showGistViewer(
         done(request);
       };
 
-      const runTask = async (task: ViewerTask) => {
+      let writing = false;
+      const runTask = async (task: ViewerTask & { readOnly?: boolean }) => {
+        writing = !task.readOnly;
         view.busy = task.label;
         redraw();
         try {
@@ -82,6 +84,7 @@ export async function showGistViewer(
         } catch (error) {
           view.notice = { kind: "error", text: errorText(error) };
         } finally {
+          writing = false;
           view.busy = undefined;
           redraw();
         }
@@ -124,6 +127,7 @@ export async function showGistViewer(
           });
         } else if (data === "o") {
           void runTask({
+            readOnly: true,
             label: "Opening the browser…",
             run: async () => {
               await client.openInBrowser(gist.id);
@@ -132,6 +136,7 @@ export async function showGistViewer(
           });
         } else if (data === "y") {
           void runTask({
+            readOnly: true,
             label: "Copying…",
             run: async () => {
               await copyToClipboard(gist.url);
@@ -265,6 +270,7 @@ export async function showGistViewer(
         else if (keybindings.matches(data, "app.tools.expand")) reader.toggleAll(detail);
         else if (data === "c" && file) {
           void runTask({
+            readOnly: true,
             label: "Copying…",
             run: async () => {
               await copyToClipboard(file.content);
@@ -347,9 +353,9 @@ export async function showGistViewer(
       };
 
       const handleInput = (data: string) => {
+        // A failed save or conflict needs the current review to stay open.
         if (view.busy) {
-          // The work goes on after the viewer closes, and its result shows when /gists opens.
-          if (keybindings.matches(data, "tui.select.cancel")) close(undefined);
+          if (!writing && keybindings.matches(data, "tui.select.cancel")) close(undefined);
           return;
         }
         view.notice = undefined;
