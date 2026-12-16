@@ -8,6 +8,7 @@ import { cutPlainText, fitLine } from "./text-layout.ts";
 
 /** The lines of one file in the laid-out gist: its header line and its last line. */
 interface FileRow {
+  filename: string;
   start: number;
   end: number;
 }
@@ -33,6 +34,8 @@ export class GistReader {
     this.gistId = gistId;
     this.collapsed.clear();
     this.cursorName = undefined;
+    this.fileRows = [];
+    this.lineCount = 0;
     this.scrollTop = 0;
   }
 
@@ -72,11 +75,21 @@ export class GistReader {
     const allCollapsed = detail.files.every((file) => this.collapsed.has(file.filename));
     this.collapsed.clear();
     if (!allCollapsed) for (const file of detail.files) this.collapsed.add(file.filename);
+    this.cursorName = detail.files[0]?.filename;
     this.scrollTop = 0;
+  }
+
+  private visible(row: FileRow): boolean {
+    return row.end > this.scrollTop && row.start < this.scrollTop + this.page;
   }
 
   scrollTo(top: number): void {
     this.scrollTop = Math.max(0, Math.min(maxScrollTop(this.lineCount, this.page), top));
+    // Keep an explicit selection while any of its lines are visible. Once it
+    // leaves the window, actions belong to the first file still in view.
+    const current = this.fileRows.find((row) => row.filename === this.cursorName);
+    if (current && this.visible(current)) return;
+    this.cursorName = this.fileRows.find((row) => row.end > this.scrollTop)?.filename;
   }
 
   scrollBy(delta: number): void {
@@ -123,13 +136,15 @@ export class GistReader {
           lines.push(`  ${line}`);
         }
       }
-      rows.push({ start, end: lines.length });
+      rows.push({ filename: file.filename, start, end: lines.length });
     }
     if (!lines.length) lines.push(theme.fg("dim", "This gist has no files."));
     this.fileRows = rows;
     this.lineCount = lines.length;
     this.page = Math.max(1, height);
-    this.scrollTo(this.scrollTop);
+    // A resize or file change can move the selected file outside the new layout.
+    const cursor = rows.find((row) => row.filename === this.cursorName);
+    this.scrollTo(cursor && !this.visible(cursor) ? cursor.start : this.scrollTop);
     return scrollWindow(lines, this.scrollTop, width, height, theme);
   }
 }
