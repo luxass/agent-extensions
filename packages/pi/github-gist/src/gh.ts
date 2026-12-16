@@ -52,7 +52,16 @@ export const runGh: GhRunner = (args, input) =>
           : error,
       );
     });
+    // gh can exit before reading the body. Prefer its diagnostic over a broken pipe.
+    let inputError: Error | undefined;
+    child.stdin.on("error", (error) => {
+      inputError = error;
+    });
     child.on("close", (code) => {
+      if (code === 0 && inputError) {
+        reject(inputError);
+        return;
+      }
       if (code === 0) {
         resolve(Buffer.concat(stdout).toString("utf8"));
         return;
