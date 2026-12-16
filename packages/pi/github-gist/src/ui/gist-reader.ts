@@ -67,7 +67,12 @@ export class GistReader {
     const name = this.selectedFile(detail)?.filename;
     if (name === undefined) return;
     if (this.collapsed.has(name)) this.collapsed.delete(name);
-    else this.collapsed.add(name);
+    else {
+      this.collapsed.add(name);
+      // The header stays at the same row when its body disappears.
+      const row = this.fileRows.find((item) => item.filename === name);
+      if (row && row.start < this.scrollTop) this.scrollTop = row.start;
+    }
   }
 
   /** Collapses every file, or expands every file when all are collapsed. */

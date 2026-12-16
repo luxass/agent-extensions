@@ -26,6 +26,16 @@ function openReader() {
   return { reader, detail, render };
 }
 
+test("folding from inside a long file anchors the viewport to its header", () => {
+  const { reader, detail, render } = openReader();
+  reader.scrollTo(60);
+  reader.toggleSelected(detail);
+  assert.equal(reader.scrollTop, 0);
+  assert.match(render()[0] ?? "", /› ▸ a.txt/);
+  reader.toggleSelected(detail);
+  assert.match(render()[0] ?? "", /› ▾ a.txt/);
+});
+
 test("scrolling retargets file actions before the next render", () => {
   const { reader, detail, render } = openReader();
   reader.scrollBy(250);
