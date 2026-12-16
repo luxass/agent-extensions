@@ -1,3 +1,4 @@
+import { gistLabel } from "./format.ts";
 import {
   summaryOf,
   type GistClient,
@@ -34,12 +35,12 @@ export class GistConflictError extends Error {
 
 /** The text of an unknown error, for a notice. */
 export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return gistLabel(error instanceof Error ? error.message : String(error));
 }
 
 /** The description of a gist, or its first file name when it has none. */
 export function gistTitle(gist: Pick<GistSummary, "description" | "files">): string {
-  return gist.description.trim() || gist.files[0]?.filename || "Untitled gist";
+  return gistLabel(gist.description.trim() || gist.files[0]?.filename || "Untitled gist");
 }
 
 /** Whether a gist matches a search: every word is in the description or a file name. */

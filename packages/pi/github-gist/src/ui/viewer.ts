@@ -20,7 +20,7 @@ import {
   GIST_FILTERS,
   type GistExplorer,
 } from "../explorer.ts";
-import { plural, relativeTime } from "../format.ts";
+import { gistDisplayText, gistLabel, plural, relativeTime } from "../format.ts";
 import type { GistClient, GistDetail, GistSummary } from "../gists.ts";
 import { FileBodyCache } from "./file-body.ts";
 import { hintLine, renderPanel, statusLine } from "./panel.ts";
@@ -45,7 +45,7 @@ function diffView(before: string, after: string): { lines: string[]; summary: st
   const raw = diff.split("\n");
   const added = raw.filter((line) => line.startsWith("+")).length;
   const removed = raw.filter((line) => line.startsWith("-")).length;
-  return { lines: renderDiff(diff).split("\n"), summary: `+${added} −${removed}` };
+  return { lines: renderDiff(gistDisplayText(diff)).split("\n"), summary: `+${added} −${removed}` };
 }
 
 /**
@@ -406,7 +406,7 @@ export async function showGistViewer(
           gist.public ? "public" : "secret",
           plural(gist.files.length, "file"),
           ...(detail ? [plural(detail.revisions, "revision")] : []),
-          ...(gist.owner && gist.owner !== explorer.login ? [`by ${gist.owner}`] : []),
+          ...(gist.owner && gist.owner !== explorer.login ? [`by ${gistLabel(gist.owner)}`] : []),
         ].join(` ${dot} `);
         const right = `${explorer.isStarred(gist.id) ? "★ " : ""}updated ${relativeTime(gist.updatedAt)}`;
         return lineEnds(facts, theme.fg("dim", right), width);
@@ -463,10 +463,14 @@ export async function showGistViewer(
               "warning",
               "Changed on GitHub meanwhile. The diff is against the newest version.",
             )
-          : lineEnds(theme.bold(review.filename), theme.fg("dim", summary), Math.max(1, width - 4));
+          : lineEnds(
+              theme.bold(gistLabel(review.filename)),
+              theme.fg("dim", summary),
+              Math.max(1, width - 4),
+            );
         return renderFrame(
           width,
-          ` Review changes · ${review.filename} `,
+          ` Review changes · ${gistLabel(review.filename)} `,
           header,
           (inner, height) => {
             view.reviewScroll = Math.min(view.reviewScroll, maxScrollTop(lines.length, height));

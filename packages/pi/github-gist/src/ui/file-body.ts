@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
+import { gistDisplayText } from "../format.ts";
 import type { GistFile } from "../gists.ts";
 
 // Pi's Markdown marks links with OSC sequences. Inside a framed pane they break the frame.
@@ -26,7 +27,7 @@ export function contentLines(content: string): string[] {
 
 /** Code with highlighting and a dim line-number gutter. Long lines wrap under the gutter. */
 function renderCode(file: GistFile, width: number, theme: Theme): string[] {
-  const text = file.content.replace(/\t/g, "  ");
+  const text = gistDisplayText(file.content).replace(/\t/g, "  ");
   const language = getLanguageFromPath(file.filename);
   const plain = contentLines(text);
   const highlighted = language ? highlightCode(plain.join("\n"), language) : plain;
@@ -49,7 +50,7 @@ export function renderFileBody(file: GistFile, width: number, theme: Theme): str
   let lines: string[];
   if (!file.content) lines = [theme.fg("dim", "(empty file)")];
   else if (isMarkdownFile(file)) {
-    lines = new Markdown(file.content, 0, 0, getMarkdownTheme())
+    lines = new Markdown(gistDisplayText(file.content), 0, 0, getMarkdownTheme())
       .render(width)
       .map((line) => line.replace(OSC_SEQUENCES, ""));
   } else lines = renderCode(file, width, theme);

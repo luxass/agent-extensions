@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { fileNameProblem, gistTitle, type GistExplorer } from "./explorer.ts";
+import { gistLabel, hasGistControls } from "./format.ts";
 import type { ViewerRequest, ViewState } from "./ui/view-state.ts";
 
 /** The dialogs a request uses. `ctx.ui` provides them in Pi. Tests pass a fake. */
@@ -46,7 +47,7 @@ export async function runViewerRequest(
     if (!filename) return;
     const problem = fileNameProblem(filename, undefined);
     if (problem) return error(problem);
-    const content = await dialogs.editor(`New gist: ${filename}`, "");
+    const content = await dialogs.editor(`New gist: ${gistLabel(filename)}`, "");
     if (content === undefined) return;
     if (!content.trim()) return error("Not created: GitHub does not accept an empty file.");
     view.task = {
@@ -70,6 +71,9 @@ export async function runViewerRequest(
   if (!detail) return error("The gist is not loaded. Press r in the list to reload.");
 
   if (request.kind === "edit-description") {
+    if (hasGistControls(detail.description)) {
+      return error("This description contains control characters. Edit it on GitHub.");
+    }
     const text = await dialogs.editor("Gist description", detail.description);
     if (text === undefined) return;
     const description = oneLine(text);
@@ -89,7 +93,7 @@ export async function runViewerRequest(
     if (!filename) return;
     const problem = fileNameProblem(filename, detail.files);
     if (problem) return error(problem);
-    const content = await dialogs.editor(`New file: ${filename}`, "");
+    const content = await dialogs.editor(`New file: ${gistLabel(filename)}`, "");
     if (content === undefined) return;
     if (!content.trim()) return error("Not added: GitHub does not accept an empty file.");
     view.task = {
@@ -107,7 +111,8 @@ export async function runViewerRequest(
   if (!file) return error(`${request.filename} is no longer in this gist.`);
 
   if (request.kind === "rename-file") {
-    const newName = (await dialogs.input(`New name for ${file.filename}`, file.filename))?.trim();
+    const label = gistLabel(file.filename);
+    const newName = (await dialogs.input(`New name for ${label}`, label))?.trim();
     if (!newName || newName === file.filename) return;
     const problem = fileNameProblem(newName, detail.files);
     if (problem) return error(problem);
@@ -131,7 +136,11 @@ export async function runViewerRequest(
       ? view.review
       : undefined;
   const before = pending?.before ?? file.content;
-  const edited = await dialogs.editor(`Edit ${file.filename}`, pending?.after ?? file.content);
+  const original = pending?.after ?? file.content;
+  if (hasGistControls(original)) {
+    return error("This file contains control characters. Edit it on GitHub.");
+  }
+  const edited = await dialogs.editor(`Edit ${gistLabel(file.filename)}`, original);
   // Cancelling the editor keeps an earlier pending edit, and leaves the file unchanged otherwise.
   if (edited === undefined) return;
   const after = keepFinalNewline(before, edited);

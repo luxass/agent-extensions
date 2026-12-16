@@ -1,3 +1,22 @@
+// oxlint-disable-next-line no-control-regex -- only tabs and line breaks are safe in file text.
+const GIST_CONTROLS = /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f]/g;
+
+/**
+ * Clean untrusted text before adding Pi's own terminal styling. Never use the
+ * display copy for GitHub requests or clipboard copies.
+ */
+export function gistDisplayText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(GIST_CONTROLS, "�");
+}
+
+export function hasGistControls(text: string): boolean {
+  return text.search(GIST_CONTROLS) !== -1;
+}
+
+export function gistLabel(text: string): string {
+  return gistDisplayText(text).replace(/[\n\t]/g, " ");
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

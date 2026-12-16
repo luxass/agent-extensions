@@ -2,7 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 import { GIST_FILTERS, gistTitle, type GistExplorer, type GistFilter } from "../explorer.ts";
-import { formatSize, plural, relativeTime } from "../format.ts";
+import { formatSize, gistLabel, plural, relativeTime } from "../format.ts";
 import type { GistSummary } from "../gists.ts";
 import type { FileBodyCache } from "./file-body.ts";
 import { maxScrollTop, scrollWindow } from "./scroll-window.ts";
@@ -70,17 +70,17 @@ export function statusLine(
   }
   if (confirm?.kind === "remove-file") {
     return fitLine(
-      theme.fg("warning", `Remove ${confirm.filename}? Older revisions keep it.`),
+      theme.fg("warning", `Remove ${gistLabel(confirm.filename)}? Older revisions keep it.`),
       width,
     );
   }
-  if (view.busy) return fitLine(theme.fg("accent", view.busy), width);
+  if (view.busy) return fitLine(theme.fg("accent", gistLabel(view.busy)), width);
   if (view.searching) {
     return fitLine(`${theme.fg("accent", "/")} ${explorer.query}${theme.fg("accent", "▏")}`, width);
   }
   if (view.notice) {
     return fitLine(
-      theme.fg(view.notice.kind === "error" ? "error" : "success", view.notice.text),
+      theme.fg(view.notice.kind === "error" ? "error" : "success", gistLabel(view.notice.text)),
       width,
     );
   }
@@ -172,7 +172,7 @@ function previewLines(context: PanelContext, gist: GistSummary, width: number): 
     plural(gist.files.length, "file"),
     `updated ${relativeTime(gist.updatedAt)}`,
     ...(explorer.isStarred(gist.id) ? ["★ starred"] : []),
-    ...(gist.owner && gist.owner !== explorer.login ? [`by ${gist.owner}`] : []),
+    ...(gist.owner && gist.owner !== explorer.login ? [`by ${gistLabel(gist.owner)}`] : []),
   ].join(" · ");
   const lines = [
     fitLine(theme.bold(gistTitle(gist)), width),
@@ -181,9 +181,14 @@ function previewLines(context: PanelContext, gist: GistSummary, width: number): 
   ];
 
   for (const file of gist.files.slice(0, PREVIEW_FILE_LIMIT)) {
-    const details = [file.language, formatSize(file.size)].filter(Boolean).join(" · ");
+    const details = [gistLabel(file.language ?? ""), formatSize(file.size)]
+      .filter(Boolean)
+      .join(" · ");
     lines.push(
-      fitLine(`${theme.fg("accent", "•")} ${file.filename}  ${theme.fg("dim", details)}`, width),
+      fitLine(
+        `${theme.fg("accent", "•")} ${gistLabel(file.filename)}  ${theme.fg("dim", details)}`,
+        width,
+      ),
     );
   }
   if (gist.files.length > PREVIEW_FILE_LIMIT) {
@@ -198,7 +203,7 @@ function previewLines(context: PanelContext, gist: GistSummary, width: number): 
   else {
     const file = entry.detail.files[0];
     if (file) {
-      const label = ` ${file.filename} `;
+      const label = ` ${gistLabel(file.filename)} `;
       lines.push(
         theme.fg("dim", `──${label}${"─".repeat(Math.max(0, width - visibleWidth(label) - 2))}`),
       );
@@ -268,7 +273,10 @@ export function renderPanel(context: PanelContext, width: number): string[] {
   const counts = explorer.counts();
   const title =
     theme.fg("accent", theme.bold("Gists")) +
-    theme.fg("dim", explorer.login ? `   ${plural(counts.all, "gist")} · ${explorer.login}` : "");
+    theme.fg(
+      "dim",
+      explorer.login ? `   ${plural(counts.all, "gist")} · ${gistLabel(explorer.login)}` : "",
+    );
   const expand = theme.fg("dim", view.fullscreen ? "f Restore" : "f Fullscreen");
 
   let body: string[];

@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 
-import { formatSize, plural } from "../format.ts";
+import { formatSize, gistLabel, plural } from "../format.ts";
 import type { GistDetail, GistFile } from "../gists.ts";
 import { contentLines, type FileBodyCache } from "./file-body.ts";
 import { maxScrollTop, scrollWindow } from "./scroll-window.ts";
@@ -87,12 +87,12 @@ export class GistReader {
     const arrow = this.collapsed.has(file.filename) ? "▸" : "▾";
     const marker = selected ? theme.fg("accent", "› ") : "  ";
     const facts = [
-      file.language,
+      gistLabel(file.language ?? ""),
       formatSize(file.size),
       plural(contentLines(file.content).length, "line"),
     ].filter(Boolean);
     // The name is cut before it is colored, so the selection background reaches the line's end.
-    const name = cutPlainText(file.filename, Math.max(1, width - 4));
+    const name = cutPlainText(gistLabel(file.filename), Math.max(1, width - 4));
     const line = fitLine(
       `${marker}${theme.fg("accent", arrow)} ${theme.bold(name)}${theme.fg("dim", `  ${facts.join(" · ")}`)}`,
       width,
