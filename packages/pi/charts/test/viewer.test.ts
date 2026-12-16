@@ -50,9 +50,15 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
         assert.ok(interact, "Unexpected chart dialog");
         const terminal = { rows: 35 };
         let closed = false;
-        const view = await factory({ terminal } as TUI, theme, keys as KeybindingsManager, () => {
-          closed = true;
-        });
+        const view = await factory(
+          { terminal } as TUI,
+          theme,
+          keys as KeybindingsManager,
+          (save) => {
+            assert.notEqual(save, true, "extension dashboards cannot request an export");
+            closed = true;
+          },
+        );
         interact(view, terminal);
         assert.ok(closed);
         view.dispose?.();
@@ -80,6 +86,8 @@ test("show uses the host theme and resizes one temporary image until cancel or q
       assert.ok(lines[0]?.includes(prefix));
       assert.match(lines.at(-1)!, /Esc or q/);
     }
+    assert.doesNotMatch(view.render(90).at(-1)!, /s save/);
+    view.handleInput?.("s");
     view.handleInput?.(key);
   });
   prefix = (await api.render(spec, { theme: ctx.ui.theme })).data.slice(0, 256);

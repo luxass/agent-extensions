@@ -84,13 +84,15 @@ By default, bars appear side by side. Set `barMode: "stack"` on the panel to sta
 
 An invalid specification rejects the call with paths such as `panels[1].marks[0].y`. Fix the reported options together and render again. For expensive queries, use `store()` in a separate successful script and `load()` when rendering. Codemode discards writes from failed scripts.
 
-The tool returns a PNG image block. Pi's `image()` displays it and saves a temporary copy. The extension does not write chart files.
+The tool returns a PNG image block. Pi's `image()` displays it and saves a temporary copy. The tool itself does not write chart files.
 
 ### Reopen the last chart
 
 Run `/chart` in a terminal with inline images. Pi redraws the last successful interactive `chart_render` result with the current theme, without a model call. Press Esc or `q` to close it.
 
 Pi Charts keeps one chart in memory. Failed calls, print mode, and charts from other extensions do not replace it. Switching branches in the session tree, changing sessions, or reloading clears it.
+
+Press `s` in `/chart` and enter a new filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the entire chart. Pi Charts never overwrites an existing file. Temporary dashboards opened with `charts.show()` do not offer saving.
 
 ## Render from another Pi extension
 

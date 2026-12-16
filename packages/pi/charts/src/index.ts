@@ -38,18 +38,13 @@ export default function charts(pi: ExtensionAPI) {
   pi.on("session_shutdown", clearChart);
   pi.on("session_tree", clearChart);
   pi.registerCommand("chart", {
-    description: "Reopen the last chart from codemode",
+    description: "Reopen the last chart from codemode or save it as PNG or SVG",
     async handler(_args, ctx) {
       const chart = latest;
       if (!chart) return ctx.ui.notify("Run chart_render in codemode on this branch first.");
       const { signal } = branch;
       try {
-        const shown = await showChart(
-          pi,
-          ctx,
-          (lifetime) => renderChartImage(chart, { theme: ctx.ui.theme, signal: lifetime }),
-          signal,
-        );
+        const shown = await showChart(pi, ctx, chart, signal, "command");
         if (!shown) ctx.ui.notify("/chart needs a terminal with inline images.");
       } catch (error) {
         if (!signal.aborted)
