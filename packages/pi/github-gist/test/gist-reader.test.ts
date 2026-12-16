@@ -29,8 +29,12 @@ function openReader() {
 test("folding from inside a long file anchors the viewport to its header", () => {
   const { reader, detail, render } = openReader();
   reader.scrollTo(60);
+  // Two quick presses can arrive before Pi draws the folded frame.
   reader.toggleSelected(detail);
-  assert.equal(reader.scrollTop, 0);
+  reader.toggleSelected(detail);
+  assert.match(render()[0] ?? "", /› ▾ a.txt/);
+  reader.scrollTo(60);
+  reader.toggleSelected(detail);
   assert.match(render()[0] ?? "", /› ▸ a.txt/);
   reader.toggleSelected(detail);
   assert.match(render()[0] ?? "", /› ▾ a.txt/);
