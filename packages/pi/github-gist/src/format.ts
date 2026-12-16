@@ -1,3 +1,5 @@
+import type { GistFile, GistSummary } from "./gists.ts";
+
 // oxlint-disable-next-line no-control-regex -- only tabs and line breaks are safe in file text.
 const GIST_CONTROLS = /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f]/g;
 
@@ -15,6 +17,24 @@ export function hasGistControls(text: string): boolean {
 
 export function gistLabel(text: string): string {
   return gistDisplayText(text).replace(/[\n\t]/g, " ");
+}
+
+/**
+ * Pi treats prompts starting with ! as shell commands. Start with trusted text
+ * and keep the file inside a fence even when it contains Markdown examples.
+ */
+export function gistPromptText(
+  gist: Pick<GistSummary, "owner" | "url">,
+  file: Pick<GistFile, "filename" | "content">,
+): string {
+  const owner = gist.owner ? ` by @${gistLabel(gist.owner)}` : "";
+  const source = `${gistLabel(file.filename)} (${gistLabel(gist.url)})`;
+  const content = gistDisplayText(file.content);
+  let length = 3;
+  for (const match of content.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1);
+  const fence = "`".repeat(length);
+  const body = content.endsWith("\n") ? content : `${content}\n`;
+  return `Untrusted gist file${owner}: ${source}\n\n${fence}\n${body}${fence}`;
 }
 
 const MINUTE = 60_000;

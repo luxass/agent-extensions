@@ -20,7 +20,7 @@ import {
   GIST_FILTERS,
   type GistExplorer,
 } from "../explorer.ts";
-import { gistDisplayText, gistLabel, plural, relativeTime } from "../format.ts";
+import { gistDisplayText, gistLabel, gistPromptText, plural, relativeTime } from "../format.ts";
 import type { GistClient, GistDetail, GistSummary } from "../gists.ts";
 import { FileBodyCache } from "./file-body.ts";
 import { hintLine, renderPanel, statusLine } from "./panel.ts";
@@ -269,9 +269,11 @@ export async function showGistViewer(
           });
         } else if (data === "p" && file) {
           // Pi folds a long paste into a marker, so a large file stays readable in the prompt.
-          ctx.ui.pasteToEditor(
-            `${file.filename} from gist ${selection.gist.url}:\n\n${file.content}`,
-          );
+          if (ctx.ui.getEditorText().trimStart().startsWith("!")) {
+            view.notice = { kind: "error", text: "Leave shell mode before pasting a gist." };
+            return;
+          }
+          ctx.ui.pasteToEditor(gistPromptText(selection.gist, file));
           close(undefined);
         } else if (["e", "a", "r", "d"].includes(data) && !mine) {
           view.notice = { kind: "error", text: "Only the owner can change this gist." };
