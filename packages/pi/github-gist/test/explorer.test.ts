@@ -80,7 +80,74 @@ describe("adding a gist file", () => {
   });
 });
 
+/** Hold the user lookup so writes can finish after the lists return but before load completes. */
+function pausedExplorer() {
+  let release: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const gh = fakeGh((call) => {
+    if (methodOf(call) === "POST") return apiGist("created");
+    if (methodOf(call) === "PATCH") return apiGist("new", { files: { "renamed.md": "x" } });
+    return standardResponses(call);
+  });
+  const client = new GistClient(async (args, input) => {
+    const response = gh.run(args, input);
+    if (args.includes("/user")) await gate;
+    return response;
+  });
+  return { explorer: new GistExplorer(client), calls: gh.calls, resume: () => release() };
+}
+
 describe("GistExplorer lists", () => {
+  test("concurrent loads share one request and keep a creation during the first load", async () => {
+    const { explorer, calls, resume } = pausedExplorer();
+    const first = explorer.load();
+    assert.equal(explorer.load(), first);
+    assert.equal(calls.length, 3);
+    assert.equal(explorer.loading, true);
+    const created = await explorer.create({
+      description: "",
+      public: false,
+      files: { "a.md": "x" },
+    });
+    resume();
+    await first;
+    assert.equal(explorer.loading, false);
+    assert.equal(explorer.login, "me");
+    assert.equal(explorer.selected()?.id, "created");
+    assert.equal(explorer.loadedDetail("created"), created);
+    assert.deepEqual(explorer.counts(), { all: 3, public: 1, secret: 2, starred: 1 });
+  });
+
+  test("a stale reload keeps renames, deletions and star changes in both lists", async () => {
+    const { explorer, resume } = pausedExplorer();
+    const gist = parseGistSummary(apiGist("new"));
+    const other = parseGistSummary(apiGist("other", { owner: "you" }));
+    explorer.owned = [gist, parseGistSummary(apiGist("old"))];
+    explorer.starred = [other];
+    const reload = explorer.load();
+    await explorer.toggleStar(other);
+    await explorer.toggleStar(gist);
+    await explorer.renameFile("new", "plan.md", "renamed.md");
+    await explorer.deleteGist("old");
+    resume();
+    await reload;
+    assert.deepEqual(
+      explorer.owned?.map((item) => item.id),
+      ["new"],
+    );
+    assert.deepEqual(explorer.starred, explorer.owned);
+    assert.equal(explorer.owned?.[0]?.files[0]?.filename, "renamed.md");
+    assert.equal(explorer.loadedDetail("new")?.files[0]?.filename, "renamed.md");
+
+    // Only the overlapping reload should replay these writes.
+    await explorer.load();
+    assert.equal(explorer.loadedDetail("new"), undefined);
+    assert.equal(explorer.isStarred("other"), true);
+    assert.equal(explorer.isStarred("new"), false);
+  });
+
   test("shows the newest gist first and counts each tab", async () => {
     const { explorer } = await loadedExplorer();
     assert.deepEqual(

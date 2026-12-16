@@ -65,7 +65,9 @@ export class GistExplorer {
   starred: GistSummary[] | undefined;
   /** Why the lists could not be loaded. */
   loadError: string | undefined;
-  loading = false;
+  private pendingLoad: Promise<void> | undefined;
+  private readonly writesDuringLoad = new Map<string, GistDetail | null>();
+  private readonly starsDuringLoad = new Map<string, GistSummary | null>();
 
   private selectedId: string | undefined;
   private readonly details = new Map<string, DetailEntry>();
@@ -86,11 +88,20 @@ export class GistExplorer {
     for (const listener of this.listeners) listener();
   }
 
-  /** Loads the signed-in user, their gists, and their starred gists. */
-  async load(): Promise<void> {
-    this.loading = true;
+  get loading(): boolean {
+    return this.pendingLoad !== undefined;
+  }
+
+  /** Loads the lists once, sharing the request with callers while it is in flight. */
+  load(): Promise<void> {
+    if (this.pendingLoad) return this.pendingLoad;
     this.loadError = undefined;
+    this.pendingLoad = this.loadLists();
     this.changed();
+    return this.pendingLoad;
+  }
+
+  private async loadLists(): Promise<void> {
     try {
       const [login, owned, starred] = await Promise.all([
         this.client.currentUser(),
@@ -98,14 +109,34 @@ export class GistExplorer {
         this.client.listStarred(),
       ]);
       this.login = login;
-      this.owned = owned;
-      this.starred = starred;
-      // Reloading drops the loaded gists, so their content is read again when shown.
+      // The lists can predate writes that finished while loading. Keep those writes
+      // without dropping unrelated results, especially on the first load.
       this.details.clear();
+      const ownedById = new Map(owned.map((gist) => [gist.id, gist]));
+      const starredById = new Map(starred.map((gist) => [gist.id, gist]));
+      for (const [id, gist] of this.starsDuringLoad) {
+        if (gist) starredById.set(id, ownedById.get(id) ?? gist);
+        else starredById.delete(id);
+      }
+      for (const [id, detail] of this.writesDuringLoad) {
+        if (!detail) {
+          ownedById.delete(id);
+          starredById.delete(id);
+          continue;
+        }
+        this.details.set(id, { state: "loaded", detail });
+        const summary = summaryOf(detail);
+        ownedById.set(id, summary);
+        if (starredById.has(id)) starredById.set(id, summary);
+      }
+      this.owned = [...ownedById.values()];
+      this.starred = [...starredById.values()];
     } catch (error) {
       this.loadError = errorText(error);
     } finally {
-      this.loading = false;
+      this.writesDuringLoad.clear();
+      this.starsDuringLoad.clear();
+      this.pendingLoad = undefined;
       this.changed();
     }
   }
@@ -212,7 +243,13 @@ export class GistExplorer {
     this.changed();
   }
 
+  private rememberWrite(detail: GistDetail): void {
+    if (this.loading) this.writesDuringLoad.set(detail.id, detail);
+    this.remember(detail);
+  }
+
   private forget(id: string): void {
+    if (this.loading) this.writesDuringLoad.set(id, null);
     this.details.delete(id);
     this.owned = this.owned?.filter((gist) => gist.id !== id);
     this.starred = this.starred?.filter((gist) => gist.id !== id);
@@ -221,12 +258,14 @@ export class GistExplorer {
 
   async create(gist: NewGist): Promise<GistDetail> {
     const detail = await this.client.create(gist);
-    this.owned = [summaryOf(detail), ...(this.owned ?? [])];
+    if (!this.owned?.some((item) => item.id === detail.id)) {
+      this.owned = [summaryOf(detail), ...(this.owned ?? [])];
+    }
     // The new gist is shown even when the current tab or search would hide it.
     this.query = "";
     this.filter = "all";
     this.selectedId = detail.id;
-    this.remember(detail);
+    this.rememberWrite(detail);
     return detail;
   }
 
@@ -236,7 +275,7 @@ export class GistExplorer {
   }
 
   async setDescription(id: string, description: string): Promise<void> {
-    this.remember(await this.client.update(id, { description }));
+    this.rememberWrite(await this.client.update(id, { description }));
   }
 
   async addFile(id: string, filename: string, content: string): Promise<void> {
@@ -250,15 +289,17 @@ export class GistExplorer {
       this.remember(latest);
       throw new Error(problem);
     }
-    this.remember(await this.client.update(id, { files: { [filename]: { content } } }));
+    this.rememberWrite(await this.client.update(id, { files: { [filename]: { content } } }));
   }
 
   async renameFile(id: string, filename: string, newName: string): Promise<void> {
-    this.remember(await this.client.update(id, { files: { [filename]: { filename: newName } } }));
+    this.rememberWrite(
+      await this.client.update(id, { files: { [filename]: { filename: newName } } }),
+    );
   }
 
   async removeFile(id: string, filename: string): Promise<void> {
-    this.remember(await this.client.update(id, { files: { [filename]: null } }));
+    this.rememberWrite(await this.client.update(id, { files: { [filename]: null } }));
   }
 
   /**
@@ -279,18 +320,20 @@ export class GistExplorer {
         throw new GistConflictError(latest);
       }
     }
-    this.remember(await this.client.update(id, { files: { [filename]: { content } } }));
+    this.rememberWrite(await this.client.update(id, { files: { [filename]: { content } } }));
   }
 
   async toggleStar(gist: GistSummary): Promise<boolean> {
     if (this.isStarred(gist.id)) {
       await this.client.unstar(gist.id);
+      if (this.loading) this.starsDuringLoad.set(gist.id, null);
       this.starred = this.starred?.filter((item) => item.id !== gist.id);
       this.changed();
       return false;
     }
     await this.client.star(gist.id);
-    this.starred = [gist, ...(this.starred ?? [])];
+    if (this.loading) this.starsDuringLoad.set(gist.id, gist);
+    if (!this.isStarred(gist.id)) this.starred = [gist, ...(this.starred ?? [])];
     this.changed();
     return true;
   }
