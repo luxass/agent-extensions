@@ -86,6 +86,12 @@ An invalid specification rejects the call with paths such as `panels[1].marks[0]
 
 The tool returns a PNG image block. Pi's `image()` displays it and saves a temporary copy. The extension does not write chart files.
 
+### Reopen the last chart
+
+Run `/chart` in a terminal with inline images. Pi redraws the last successful interactive `chart_render` result with the current theme, without a model call. Press Esc or `q` to close it.
+
+Pi Charts keeps one chart in memory. Failed calls, print mode, and charts from other extensions do not replace it. Switching branches in the session tree, changing sessions, or reloading clears it.
+
 ## Render from another Pi extension
 
 Ask for the renderer inside a command or UI handler, after Pi loads the extensions. You do not need to import Pi Charts or add it as a dependency.
