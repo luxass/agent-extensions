@@ -240,6 +240,16 @@ export class GistExplorer {
   }
 
   async addFile(id: string, filename: string, content: string): Promise<void> {
+    // PATCH replaces a file with the same name. The cached list can be stale
+    // by the time the editor closes, so check again just before writing.
+    const latest = await this.client.get(id);
+    const problem = latest.filesTruncated
+      ? "GitHub returned an incomplete file list. Add the file on GitHub."
+      : fileNameProblem(filename, latest.files);
+    if (problem) {
+      this.remember(latest);
+      throw new Error(problem);
+    }
     this.remember(await this.client.update(id, { files: { [filename]: { content } } }));
   }
 

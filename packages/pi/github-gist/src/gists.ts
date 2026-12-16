@@ -34,6 +34,8 @@ export interface GistDetail extends Omit<GistSummary, "files"> {
   files: GistFile[];
   /** Number of saved revisions. */
   revisions: number;
+  /** GitHub omitted some file names, not just part of a file's content. */
+  filesTruncated: boolean;
 }
 
 /** File changes for `PATCH /gists/{id}`. `null` removes the file. */
@@ -109,7 +111,7 @@ export function parseGistDetail(value: unknown): GistDetail {
     };
   });
   const revisions = Array.isArray(raw.history) ? raw.history.length : 0;
-  return { ...fields, files, revisions };
+  return { ...fields, files, revisions, filesTruncated: raw.truncated === true };
 }
 
 /** The list part of a gist detail, so the list can show a gist that was just loaded or changed. */

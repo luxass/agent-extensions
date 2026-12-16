@@ -42,6 +42,44 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
+describe("adding a gist file", () => {
+  test("a file added remotely after the preview loaded is not overwritten", async () => {
+    let remote = apiGist("new");
+    const { explorer, calls } = await loadedExplorer((call) =>
+      pathOf(call) === "/gists/new" ? remote : standardResponses(call),
+    );
+    explorer.detail("new");
+    await settle();
+    remote = apiGist("new", { files: { "notes.md": "notes", "todo.md": "remote" } });
+    await assert.rejects(explorer.addFile("new", "todo.md", "local"), /already has todo.md/);
+    assert.ok(calls.every((call) => methodOf(call) === "GET"));
+    assert.equal(explorer.detail("new").state, "loaded");
+    assert.equal(explorer.selected()?.files.length, 2);
+  });
+
+  test("an incomplete list cannot establish that the name is free", async () => {
+    const { explorer, calls } = await loadedExplorer((call) =>
+      pathOf(call) === "/gists/new"
+        ? { ...apiGist("new"), truncated: true }
+        : standardResponses(call),
+    );
+    await assert.rejects(explorer.addFile("new", "todo.md", "local"), /incomplete file list/);
+    assert.ok(calls.every((call) => methodOf(call) === "GET"));
+  });
+
+  test("checks the name immediately before adding a new file", async () => {
+    const { explorer, calls } = await loadedExplorer((call) =>
+      pathOf(call) === "/gists/new" ? apiGist("new") : standardResponses(call),
+    );
+    await explorer.addFile("new", "todo.md", "local");
+    assert.deepEqual(calls.filter((call) => pathOf(call) === "/gists/new").map(methodOf), [
+      "GET",
+      "PATCH",
+    ]);
+    assert.deepEqual(calls.at(-1)?.body, { files: { "todo.md": { content: "local" } } });
+  });
+});
+
 describe("GistExplorer lists", () => {
   test("shows the newest gist first and counts each tab", async () => {
     const { explorer } = await loadedExplorer();
