@@ -9,12 +9,12 @@ import { createViewState } from "../src/ui/view-state.ts";
 import { apiGist, fakeGh, pathOf } from "./fixtures.ts";
 
 /** An explorer with one loaded gist "g" that holds notes.md. */
-async function explorerWithGist() {
+async function explorerWithGist(content = "line\n") {
   const gh = fakeGh((call) => {
     const path = pathOf(call);
     if (path === "/user") return { login: "me" };
     if (path?.startsWith("/gists?") || path?.startsWith("/gists/starred")) return [[]];
-    return apiGist("g", { files: { "notes.md": "line\n" } });
+    return apiGist("g", { files: { "notes.md": content } });
   });
   const explorer = new GistExplorer(new GistClient(gh.run));
   await explorer.load();
@@ -76,6 +76,67 @@ describe("editing a file", () => {
     assert.equal(view.mode, "reading");
     assert.equal(view.review, undefined);
     assert.equal(view.notice?.text, "No changes.");
+  });
+
+  test("Pi expanding tabs and normalizing CRLF does not count as an edit", async () => {
+    const explorer = await explorerWithGist("\tone\r\n    one\r\nname\tvalue\r\n");
+    const view = createViewState();
+    const { dialogs } = fakeDialogs({ editor: ["    one\n    one\nname    value"] });
+    await runViewerRequest(dialogs, explorer, view, {
+      kind: "edit-file",
+      gistId: "g",
+      filename: "notes.md",
+    });
+    assert.equal(view.review, undefined);
+    assert.equal(view.notice?.text, "No changes.");
+  });
+
+  test("a CRLF file without a final newline keeps both properties", async () => {
+    const explorer = await explorerWithGist("first\r\nsecond");
+    const view = createViewState();
+    const { dialogs } = fakeDialogs({ editor: ["first\nnew\nsecond"] });
+    await runViewerRequest(dialogs, explorer, view, {
+      kind: "edit-file",
+      gistId: "g",
+      filename: "notes.md",
+    });
+    assert.equal(view.review?.after, "first\r\nnew\r\nsecond");
+  });
+
+  test("inserted lines keep spaces and changed recipes keep tab indentation", async () => {
+    const original = "build:\r\n\techo\tname\r\n\tmake\r\n";
+    const explorer = await explorerWithGist(original);
+    const view = createViewState();
+    const { dialogs } = fakeDialogs({
+      editor: ["build:\n    new\n    echo    name\n    make test"],
+    });
+    await runViewerRequest(dialogs, explorer, view, {
+      kind: "edit-file",
+      gistId: "g",
+      filename: "notes.md",
+    });
+    assert.equal(view.review?.before, original);
+    assert.equal(view.review?.after, "build:\r\n    new\r\n\techo\tname\r\n\tmake test\r\n");
+  });
+
+  test("editing again follows the draft's formatting, not the remote version", async () => {
+    const explorer = await explorerWithGist("remote\n");
+    const view = createViewState();
+    view.review = {
+      gistId: "g",
+      filename: "notes.md",
+      before: "remote\n",
+      after: "\tfirst\r\n\tsecond\n\tthird",
+      baseUpdatedAt: "2026-05-05T00:00:00Z",
+      conflict: true,
+    };
+    const { dialogs } = fakeDialogs({ editor: ["    changed\n  second\n    third"] });
+    await runViewerRequest(dialogs, explorer, view, {
+      kind: "edit-file",
+      gistId: "g",
+      filename: "notes.md",
+    });
+    assert.equal(view.review.after, "\tchanged\r\n  second\n\tthird");
   });
 
   test("editing again keeps the original side and the base version", async () => {

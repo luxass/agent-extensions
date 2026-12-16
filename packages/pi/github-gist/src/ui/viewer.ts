@@ -31,17 +31,16 @@ import type { ViewerRequest, ViewerTask, ViewState } from "./view-state.ts";
 /** Framed view lines around the body: top border, header, two separators, footer, bottom border. */
 const FRAME_LINES = 6;
 
-/** The changed lines of an edit, colored like Pi's edit tool, and a count such as "+3 −1". */
-/**
- * The text with a final line break. A line diff sees "text" and "text\n" as different lines, so
- * adding a line after a last line without a break would show that line as changed too.
- */
-function withFinalBreak(text: string): string {
-  return text.endsWith("\n") ? text : `${text}\n`;
+/** Use LF in the review only. Pi's diff otherwise leaves a stray CR on the last line. */
+function diffText(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n");
+  // Avoid marking the previous last line as changed when appending a line.
+  return lines.endsWith("\n") ? lines : `${lines}\n`;
 }
 
+/** The changed lines of an edit, colored like Pi's edit tool, and a count such as "+3 −1". */
 function diffView(before: string, after: string): { lines: string[]; summary: string } {
-  const { diff } = generateDiffString(withFinalBreak(before), withFinalBreak(after));
+  const { diff } = generateDiffString(diffText(before), diffText(after));
   const raw = diff.split("\n");
   const added = raw.filter((line) => line.startsWith("+")).length;
   const removed = raw.filter((line) => line.startsWith("-")).length;

@@ -1,5 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
+import { restoreGistFormatting } from "./edit-format.ts";
 import { fileNameProblem, gistTitle, type GistExplorer } from "./explorer.ts";
 import { gistLabel, hasGistControls } from "./format.ts";
 import type { ViewerRequest, ViewState } from "./ui/view-state.ts";
@@ -143,7 +144,7 @@ export async function runViewerRequest(
   const edited = await dialogs.editor(`Edit ${gistLabel(file.filename)}`, original);
   // Cancelling the editor keeps an earlier pending edit, and leaves the file unchanged otherwise.
   if (edited === undefined) return;
-  const after = keepFinalNewline(before, edited);
+  const after = restoreGistFormatting(original, keepFinalNewline(original, edited));
   if (after === before) {
     view.review = undefined;
     view.mode = "reading";
