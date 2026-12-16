@@ -67,6 +67,22 @@ async function reviewView(baseUpdatedAt: string) {
   return viewer;
 }
 
+test("Enter cannot save a review, even after a conflict", async () => {
+  const { view, press, writes } = await reviewView("2025-01-01T00:00:00Z");
+  press("\r");
+  assert.equal(view.busy, undefined);
+  press("y");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(view.review?.conflict, true);
+  press("\r");
+  assert.equal(view.busy, undefined);
+  assert.equal(writes().length, 0);
+  press("y");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(writes().map(methodOf), ["PATCH"]);
+  assert.equal(view.mode, "reading");
+});
+
 test("Esc during a save keeps the edit and subsequent conflict in the viewer", async () => {
   const { view, press, closed } = await reviewView("2025-01-01T00:00:00Z");
   press("y");

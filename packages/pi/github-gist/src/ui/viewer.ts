@@ -316,7 +316,7 @@ export async function showGistViewer(
           view.notice = { kind: "info", text: "Edit discarded." };
         } else if (data === "e") {
           close({ kind: "edit-file", gistId: review.gistId, filename: review.filename });
-        } else if (data === "y" || keybindings.matches(data, "tui.select.confirm")) {
+        } else if (data === "y") {
           void runTask({
             label: `Saving ${review.filename}…`,
             run: async () => {
