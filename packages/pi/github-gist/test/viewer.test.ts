@@ -96,6 +96,19 @@ test("Esc during a save keeps the edit and subsequent conflict in the viewer", a
   assert.equal(view.busy, undefined);
 });
 
+test("copy and paste refuse partial files without closing the reader", async () => {
+  const { explorer, view, press, closed } = await readingView();
+  const file = explorer.loadedDetail("open")?.files[0];
+  assert.ok(file);
+  file.truncated = true;
+  for (const key of ["c", "p"]) {
+    press(key);
+    assert.match(view.notice?.text ?? "", /only part of this file/);
+    assert.equal(view.busy, undefined);
+    assert.equal(closed(), false);
+  }
+});
+
 for (const key of ["x", "d"]) {
   test(`${key} requires y even when Enter is bound to confirm`, async () => {
     const { view, press, writes } = await readingView();

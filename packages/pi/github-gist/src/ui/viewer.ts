@@ -268,7 +268,12 @@ export async function showGistViewer(
           reader.moveCursor(detail, -1);
         } else if (keybindings.matches(data, "tui.select.confirm")) reader.toggleSelected(detail);
         else if (keybindings.matches(data, "app.tools.expand")) reader.toggleAll(detail);
-        else if (data === "c" && file) {
+        else if ((data === "c" || data === "p") && file?.truncated) {
+          view.notice = {
+            kind: "error",
+            text: "GitHub returned only part of this file. Press o to open it in the browser.",
+          };
+        } else if (data === "c" && file) {
           void runTask({
             readOnly: true,
             label: "Copying…",
