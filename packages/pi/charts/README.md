@@ -91,9 +91,10 @@ The tool returns a PNG image block. Pi's `image()` displays it and saves a tempo
 Ask for the renderer inside a command or UI handler, after Pi loads the extensions. You do not need to import Pi Charts or add it as a dependency.
 
 ```ts
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 
 interface Charts {
+  show?(ctx: ExtensionContext, spec: unknown, options?: { signal?: AbortSignal }): Promise<boolean>;
   render(
     spec: unknown,
     options?: { theme?: Theme; signal?: AbortSignal },
@@ -113,14 +114,15 @@ Pi delivers the callback before `emit` returns. If Pi Charts is missing or preda
 
 ```ts
 // Inside a command handler:
-const charts = getCharts(pi);
-if (!charts) return ctx.ui.notify("Mon: 3 commits · Tue: 5 commits");
-
-const image = await charts.render(
-  { x: ["Mon", "Tue"], marks: [{ type: "bar", y: [3, 5] }] },
-  { theme: ctx.ui.theme },
-);
+const spec = { x: ["Mon", "Tue"], marks: [{ type: "bar", y: [3, 5] }] };
+if (!(await getCharts(pi)?.show?.(ctx, spec))) {
+  ctx.ui.notify("Mon: 3 commits · Tue: 5 commits");
+}
 ```
+
+`show` uses Pi's theme and displays the chart in place of the editor. It resolves to `true` after Esc, `q`, or session shutdown. Outside the terminal UI or without inline images, it returns `false` without rendering. Check for the method because Pi Charts 0.2 only provides `render`. Invalid charts reject. Pass `{ signal }` as the third argument to cancel rendering or close the viewer. Cancellation rejects with the abort reason.
+
+If you already have a UI, use `const image = await charts.render(spec, { theme: ctx.ui.theme })` instead.
 
 `render` accepts the same charts and dashboards as `chart_render`. It returns a PNG image block with base64 data. The caller decides how to display it. Rendering does not write a file, add a session message, or call a model. Pass the current theme for terminal colors or omit it for the default dark palette. Invalid input rejects with the same field paths as the tool. Pass an `AbortSignal` to cancel before rasterization starts.
 
