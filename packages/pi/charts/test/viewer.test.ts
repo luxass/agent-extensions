@@ -86,7 +86,9 @@ test("show uses the host theme and resizes one temporary image until cancel or q
       assert.ok(lines[0]?.includes(prefix));
       assert.match(lines.at(-1)!, /Esc or q/);
     }
-    assert.doesNotMatch(view.render(90).at(-1)!, /s save/);
+    assert.doesNotMatch(view.render(90).at(-1)!, /s save|older|newer/);
+    view.handleInput?.("\u001b[D");
+    view.handleInput?.("\u001b[C");
     view.handleInput?.("s");
     view.handleInput?.(key);
   });

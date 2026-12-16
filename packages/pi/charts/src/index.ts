@@ -1,5 +1,3 @@
-import { deserialize } from "node:v8";
-
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -48,14 +46,15 @@ export default function charts(pi: ExtensionAPI) {
         return ctx.ui.notify("Usage: /chart [positive number]", "warning");
       if (!history.length)
         return ctx.ui.notify("Run chart_render in codemode on this branch first.");
-      const snapshot = history[Number(number) - 1];
-      if (!snapshot) {
+      const index = Number(number) - 1;
+      if (index >= history.length) {
         const available = history.length === 1 ? "1 chart" : `${history.length} charts`;
         return ctx.ui.notify(`Only ${available} in history. Use /chart for the newest.`, "warning");
       }
       const { signal } = branch;
       try {
-        const shown = await showChart(pi, ctx, deserialize(snapshot), signal, "command");
+        // Freeze the numbering for this view without copying the serialized charts.
+        const shown = await showChart(pi, ctx, { history: history.slice(), index }, signal);
         if (!shown) ctx.ui.notify("/chart needs a terminal with inline images.");
       } catch (error) {
         if (!signal.aborted)

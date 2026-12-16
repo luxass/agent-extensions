@@ -92,7 +92,9 @@ Run `/chart` or `/chart 1` for the newest chart, `/chart 2` for the previous one
 
 Pi Charts keeps up to 10 specifications in memory, newest first, with an 8 MiB total limit. It drops the oldest entries first. A chart larger than the limit still renders but does not enter history. Failed calls, print mode, and charts from other extensions do not enter history either. Switching branches in the session tree, changing sessions, or reloading clears the list.
 
-Press `s` in `/chart` and enter a new filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the entire chart. Pi Charts never overwrites an existing file. Temporary dashboards opened with `charts.show()` do not offer saving.
+When there is more than one chart, the footer shows your position, for example `Chart 2/6`. Press ← for an older chart or → for a newer one. The order stays fixed while the viewer is open. The keys stop at the oldest and newest charts.
+
+Press `s` in `/chart` and enter a new filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the chart you are viewing. Pi Charts never overwrites an existing file. Temporary dashboards opened with `charts.show()` do not offer saving.
 
 ## Render from another Pi extension
 
