@@ -39,7 +39,7 @@ function sectionLines(section: Section, width: number, theme?: Theme) {
   );
   const space = width - valueWidth - 2 - (detailWidth ? detailWidth + 2 : 0);
   const longest = rows.reduce((max, row) => Math.max(max, visibleWidth(row.label)), 0);
-  const bars = peak > 0 && space >= longest + 8 ? Math.min(42, space - longest - 2) : 0;
+  const bars = peak > 0 && space >= longest + 8 ? space - longest - 2 : 0;
   const labelWidth = space - (bars ? bars + 2 : 0);
   const heading = columns
     ? cell(section.title, space) +
