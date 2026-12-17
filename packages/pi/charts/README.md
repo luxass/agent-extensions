@@ -146,6 +146,24 @@ pi -ne -e ./packages/pi/charts -e ./packages/pi/charts/examples/session-chart.ts
 
 After a reply, run `/session-chart`. Press Esc to close. Omit `-e ./packages/pi/charts` to try the text summary. Terminals without inline images also get the summary.
 
+### Embed one plot
+
+Use `createComponent` on the same event API to put one chart between native terminal rows. Check for the method before calling it. Older versions do not provide it.
+
+```ts
+const plot = await charts.createComponent(
+  { x: ["Mon", "Tue", "Wed"], marks: [{ type: "bar", y: [18, 32, 27] }] },
+  { theme, requestRender: () => tui.requestRender(), signal },
+);
+const rows = plot.render(width, 12);
+```
+
+Pass a single chart, not a dashboard. Width and height are terminal cells. Insert all returned rows in the editor slot without trimming or slicing them. An empty array means no image is available. Keep headings and summaries in native text.
+
+The component caches the last size. Forward theme changes to `invalidate()` and release the component with `dispose()` or the abort signal. Set focus with `setFocused(boolean)`, or forward input to `handleInput(data)`. It returns true when Enter focuses the plot or Esc clears focus.
+
+Run `pi -ne -e ./packages/pi/charts -e ./packages/pi/charts/examples/component.ts` from a built checkout, then enter `/chart-component` to try the sample report.
+
 ## Renderer
 
 The [vendor/mpl Git submodule](https://github.com/luxass/agent-extensions/tree/main/vendor/mpl) pins [Ivar Vong's mpl](https://github.com/ivarvong/mpl). The first local build initializes the submodule. The build applies [local mpl fixes](https://github.com/luxass/agent-extensions/tree/main/patches/mpl) to a temporary copy. The npm package includes the resulting browser modules, the ISC license, and third-party notices under `src/vendor/mpl`. Installing from npm requires no build, Python, or browser.

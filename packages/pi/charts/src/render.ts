@@ -135,7 +135,11 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
 }
 
 /** Place marks, labels and metrics on the same figure for single charts and dashboards. */
-export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme) {
+export function layoutChart(
+  chart: ReturnType<typeof parseChart>,
+  theme?: Theme,
+  embedded?: { width: number; height: number; focused?: number },
+) {
   const palette = themeSettings(theme);
   const dashboard = "panels" in chart;
   const panels = (
@@ -144,8 +148,12 @@ export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme)
   const metrics = dashboard ? (chart.metrics ?? []) : [];
   const cols = dashboard ? Math.min(chart.columns ?? 2, panels.length) : 1;
   const rows = Math.ceil(panels.length / cols);
-  const widths = Array<number>(cols).fill(cols === 1 ? 820 : 540);
-  const heights = Array<number>(rows).fill(dashboard ? 355 : 410);
+  const widths = Array<number>(cols).fill(
+    embedded ? Math.max(300, Math.floor(embedded.width / cols)) : cols === 1 ? 820 : 540,
+  );
+  const heights = Array<number>(rows).fill(
+    embedded ? Math.max(180, Math.floor(embedded.height / rows)) : dashboard ? 355 : 410,
+  );
   for (const [i, panel] of panels.entries()) {
     const heatmap = panel.marks.find((mark) => mark.type === "heatmap");
     const names = panel.named ? panel.labels : undefined;
@@ -156,6 +164,10 @@ export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme)
     // Allow one line of text per named row or rotated column, plus room for axes.
     widths[col] = Math.max(widths[col]!, 150 + (x?.length ?? 0) * 21);
     heights[row] = Math.max(heights[row]!, 160 + (y?.length ?? 0) * 22);
+  }
+  if (embedded?.focused !== undefined) {
+    const panel = panels[embedded.focused];
+    if (panel) panel.title = "› " + (panel.title ?? "Chart");
   }
   const width = widths.reduce((a, b) => a + b, 0);
   const heading = (chart.title ? 36 : 0) + (chart.subtitle ? 26 : 0);
@@ -208,7 +220,7 @@ export function layoutChart(chart: ReturnType<typeof parseChart>, theme?: Theme)
   }
   figure.tight_layout({
     rect: [0.01, 0, 0.99, 1 - header / height],
-    pad: 1.5,
+    pad: embedded ? 0.6 : 1.5,
     w_pad: 2.4,
     h_pad: 2.4,
   });
