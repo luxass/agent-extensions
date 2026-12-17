@@ -1,8 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import { registerChartsApi, renderChartImage } from "./api.ts";
-import { rememberChart } from "./history.ts";
+import { chartListLabel, rememberChart } from "./history.ts";
 import { chartParameters } from "./spec.ts";
 import { showChart } from "./viewer.ts";
 
@@ -38,28 +38,47 @@ export default function charts(pi: ExtensionAPI) {
   }
   pi.on("session_shutdown", clearHistory);
   pi.on("session_tree", clearHistory);
+
+  async function openRecentChart(ctx: ExtensionCommandContext, index?: number) {
+    if (!history.length) return ctx.ui.notify("Run chart_render in codemode on this branch first.");
+    // Keep numbers stable from the picker through the viewer, even if a render finishes.
+    const snapshots = history.slice();
+    const { signal } = branch;
+    try {
+      if (index === undefined) {
+        if (ctx.mode !== "tui") return ctx.ui.notify("/charts needs the interactive terminal.");
+        const labels = snapshots.map(chartListLabel);
+        const choice = await ctx.ui.select("Charts", labels, { signal });
+        if (choice === undefined || signal.aborted) return;
+        index = labels.indexOf(choice);
+        if (index < 0) return;
+      }
+      if (index >= snapshots.length) {
+        const available = snapshots.length === 1 ? "1 chart" : `${snapshots.length} charts`;
+        return ctx.ui.notify(`Only ${available} in history. Use /chart for the newest.`, "warning");
+      }
+      const shown = await showChart(pi, ctx, { history: snapshots, index }, signal);
+      if (!shown) ctx.ui.notify("Viewing charts needs a terminal with inline images.");
+    } catch (error) {
+      if (!signal.aborted)
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+    }
+  }
+
   pi.registerCommand("chart", {
     description: "Reopen a recent codemode chart. /chart 2 opens the previous one.",
     async handler(args, ctx) {
       const number = args.trim() || "1";
       if (!/^[1-9]\d*$/.test(number))
         return ctx.ui.notify("Usage: /chart [positive number]", "warning");
-      if (!history.length)
-        return ctx.ui.notify("Run chart_render in codemode on this branch first.");
-      const index = Number(number) - 1;
-      if (index >= history.length) {
-        const available = history.length === 1 ? "1 chart" : `${history.length} charts`;
-        return ctx.ui.notify(`Only ${available} in history. Use /chart for the newest.`, "warning");
-      }
-      const { signal } = branch;
-      try {
-        // Freeze the numbering for this view without copying the serialized charts.
-        const shown = await showChart(pi, ctx, { history: history.slice(), index }, signal);
-        if (!shown) ctx.ui.notify("/chart needs a terminal with inline images.");
-      } catch (error) {
-        if (!signal.aborted)
-          ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-      }
+      await openRecentChart(ctx, Number(number) - 1);
+    },
+  });
+
+  pi.registerCommand("charts", {
+    description: "Choose a recent chart by title",
+    async handler(_args, ctx) {
+      await openRecentChart(ctx);
     },
   });
 
