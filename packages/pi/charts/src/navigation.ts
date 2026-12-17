@@ -111,6 +111,9 @@ export function chartNavigation(chart: ReturnType<typeof parseChart>) {
   }
 
   return {
+    get selected() {
+      return [panelIndex, markIndex, position] as const;
+    },
     move(key: string) {
       const marks = panels[panelIndex]!.marks;
       if (matchesKey(key, Key.left)) position = Math.max(0, position - 1);
