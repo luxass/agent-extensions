@@ -48,7 +48,7 @@ test("aligned values, responsive ranking columns and narrow terminals", () => {
     const days = lines.filter((line) => line.startsWith("Dec"));
     assert.equal(days.length, 2);
     assert.equal(visibleWidth(days[0]!), visibleWidth(days[1]!));
-    assert.match(days[0]!, /^Dec 11  █/);
+    assert.match(days[0]!, /^Dec 11  ▄/);
     assert.equal(
       lines.some((line) => /Projects +Models/.test(line)),
       width >= 88,

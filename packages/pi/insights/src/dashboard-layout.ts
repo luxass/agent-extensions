@@ -14,8 +14,9 @@ function cell(text: string, width: number, right = false) {
 
 function bar(amount: number, peak: number, width: number) {
   if (!peak || !amount) return " ".repeat(width);
-  const units = Math.max(1, Math.round((amount / peak) * width * 8));
-  return cell("█".repeat(Math.floor(units / 8)) + " ▏▎▍▌▋▊▉"[units % 8]!.trim(), width);
+  // A half-height bar leaves a visible gap between adjacent table rows.
+  const length = Math.max(1, Math.round((amount / peak) * width));
+  return cell("▄".repeat(length), width);
 }
 
 function sectionLines(section: Section, width: number, theme?: Theme) {
