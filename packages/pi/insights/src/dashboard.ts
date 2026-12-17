@@ -1,14 +1,8 @@
-import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
-import {
-  getCapabilities,
-  Image,
-  isKeyRelease,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { isKeyRelease, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 import { dashboardLines } from "./dashboard-layout.ts";
+import { createDashboardPlots, type PlotSpec } from "./dashboard-plots.ts";
 
 export interface DashboardPage {
   subtitle: string;
@@ -20,7 +14,9 @@ export interface DashboardPage {
     pair?: boolean;
     rows: { label: string; value: string; amount?: number; detail?: string }[];
   }[];
-  chart?: unknown;
+  chart?: { panels: readonly PlotSpec[] };
+  /** Hide these leading native sections only when the chart represents them. */
+  replacedSections?: number;
   warning?: string;
   action?: { label: string; run: () => Promise<"close" | "refresh" | void> };
 }
@@ -32,38 +28,12 @@ export interface DashboardTab {
 
 export type OpenDashboard = (ctx: ExtensionCommandContext, tab: string) => Promise<void>;
 
-interface Charts {
-  render?(
-    spec: unknown,
-    options: { theme: Theme; signal: AbortSignal },
-  ): Promise<{ data: string; mimeType: string }>;
-}
-
-/** Charts 0.2 supports render. Keep Pi Insights in charge of the keyboard and screen. */
-async function renderDashboardChart(
-  pi: ExtensionAPI,
-  theme: Theme,
-  spec: unknown,
-  signal: AbortSignal,
-) {
-  try {
-    let charts: Charts | undefined;
-    pi.events.emit("luxass:charts:v1", (api: Charts) => {
-      charts = api;
-    });
-    const png = await charts?.render?.(spec, { theme, signal });
-    if (!signal.aborted && png?.mimeType === "image/png" && png.data) return png.data;
-  } catch {
-    // Older renderers can reject newer chart specs. The same data is available as rows.
-  }
-  return undefined;
-}
-
 type Choice = "next" | "previous" | "refresh" | "action" | "close";
 
 interface Position {
   top: number;
   native: boolean;
+  plot: number;
 }
 
 function displayPage(
@@ -73,14 +43,13 @@ function displayPage(
   page: DashboardPage,
   position: Position,
   signal: AbortSignal,
-  png?: string,
+  plots: Awaited<ReturnType<typeof createDashboardPlots>>,
 ) {
   // Use the editor slot. Overlay clipping can split terminal image sequences.
   return ctx.ui.custom<Choice>((tui, theme, keys, done) => {
     const close = () => done("close");
     signal.addEventListener("abort", close, { once: true });
-    let image: Image | undefined;
-    let height = 0;
+    let pages = 0;
     let limit = 0;
     let step = 1;
     const accent = (value: string) => theme.fg("accent", value);
@@ -88,7 +57,7 @@ function displayPage(
     return {
       dispose: () => signal.removeEventListener("abort", close),
       invalidate() {
-        image?.invalidate();
+        plots?.invalidate();
       },
       render(width) {
         const rows = Math.max(1, tui.terminal.rows - 6);
@@ -108,38 +77,33 @@ function displayPage(
         ];
         const warning = page.warning ? [clip(theme.fg("warning", page.warning))] : [];
         step = Math.max(1, rows - header.length - warning.length - 1);
-        const canDraw = !!png && width >= 50 && step >= 10;
-        let body: readonly string[] | undefined;
-        if (png && canDraw && !position.native) {
-          if (!image || height !== step) {
-            height = step;
-            image = new Image(
-              png,
-              "image/png",
-              { fallbackColor: muted },
-              { maxHeightCells: step, maxWidthCells: 136, imageId: image?.getImageId() },
-            );
-          }
-          // Image output must remain intact, never truncated or sliced like text.
-          const picture = image.render(width);
-          if (
-            picture.length <= step &&
-            picture.some((line) => line.includes("\x1b_G") || line.includes("\x1b]1337;File="))
-          )
-            body = picture;
-        }
-        limit = 0;
-        if (!body) {
-          const contentWidth = Math.min(110, width);
-          const lines = dashboardLines(page, contentWidth, theme);
-          limit = Math.max(0, lines.length - step);
-          position.top = Math.max(0, Math.min(position.top, limit));
-          body = lines.slice(position.top, position.top + step);
-        }
+        const contentWidth = Math.min(110, width);
+        const metrics = dashboardLines({ ...page, sections: [] }, contentWidth, theme);
+        const room = Math.min(13, step - metrics.length - 4);
+        const picture = position.native
+          ? undefined
+          : plots?.render(contentWidth, room, position.plot);
+        pages = picture?.pages ?? 0;
+        const fixed = picture
+          ? [...metrics, ...(metrics.length ? [""] : []), ...picture.lines]
+          : [];
+        const lines = picture
+          ? dashboardLines(
+              { ...page, metrics: [], sections: page.sections.slice(page.replacedSections ?? 0) },
+              contentWidth,
+              theme,
+            )
+          : dashboardLines(page, contentWidth, theme);
+        if (picture && lines.length) fixed.push("");
+        step -= fixed.length;
+        limit = Math.max(0, lines.length - step);
+        position.top = Math.max(0, Math.min(position.top, limit));
+        const body = [...fixed, ...lines.slice(position.top, position.top + step)];
         const hints = ["Esc Close"];
         if (tabs.length > 1) hints.push("← → Tabs");
         if (page.action) hints.push("Enter " + page.action.label);
-        if (canDraw) hints.push(position.native ? "c Chart" : "c Table");
+        if (picture && pages > 1) hints.push(`[ ] Plots ${picture.page + 1}/${pages}`);
+        if (picture || position.native) hints.push(position.native ? "c Chart" : "c Table");
         if (limit) hints.push(`↑ ↓ ${position.top + 1}–${position.top + step}/${limit + step}`);
         hints.push("r Refresh");
         const footer = clip(muted(hints.join("   ")));
@@ -155,7 +119,13 @@ function displayPage(
           return done("previous");
         if (matchesKey(data, "r")) return done("refresh");
         if (page.action && keys.matches(data, "tui.select.confirm")) return done("action");
-        if (png && matchesKey(data, "c")) {
+        if (pages > 1 && (data === "[" || data === "]")) {
+          position.plot = (position.plot + (data === "]" ? 1 : pages - 1)) % pages;
+          tui.requestRender();
+          return;
+        }
+        if ((pages || position.native) && matchesKey(data, "c")) {
+          position.top = 0;
           position.native = !position.native;
           tui.requestRender();
           return;
@@ -187,7 +157,7 @@ export async function openDashboard(
   const stop = pi.on("session_shutdown", () => controller.abort());
   const session = ctx.sessionManager.getSessionId();
   const current = () => !signal.aborted && session === ctx.sessionManager.getSessionId();
-  const cache = new Map<DashboardTab, { page: DashboardPage; png?: string; position: Position }>();
+  const cache = new Map<DashboardTab, { page: DashboardPage; position: Position }>();
   try {
     while (current()) {
       const tab = tabs[index]!;
@@ -201,23 +171,22 @@ export async function openDashboard(
           );
           return;
         }
-        const png =
-          page.chart && getCapabilities().images
-            ? await renderDashboardChart(pi, ctx.ui.theme, page.chart, signal)
-            : undefined;
-        if (!current()) return;
-        state = { page, png, position: { top: 0, native: false } };
+        state = { page, position: { top: 0, native: false, plot: 0 } };
         cache.set(tab, state);
       }
-      const choice = await displayPage(
-        ctx,
-        tabs,
-        tab,
-        state.page,
-        state.position,
+      const plots = await createDashboardPlots(
+        pi,
+        ctx.ui.theme,
+        state.page.chart?.panels ?? [],
         signal,
-        state.png,
       );
+      let choice: Choice;
+      try {
+        if (!current()) return;
+        choice = await displayPage(ctx, tabs, tab, state.page, state.position, signal, plots);
+      } finally {
+        plots?.dispose();
+      }
       if (!current() || !choice || choice === "close") return;
       if (choice === "action") {
         const result = await state.page.action?.run();

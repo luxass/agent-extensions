@@ -35,7 +35,8 @@ function sample(): DashboardPage {
       { title: "Models", rows: [{ label: "Example", value: "$1.23", amount: 1 }] },
     ],
     warning: "2 skipped",
-    chart: { title: "Example" },
+    chart: { panels: ["Builds", "Time", "Size"].map((title) => ({ title, marks: [] })) },
+    replacedSections: 1,
   };
 }
 
@@ -160,28 +161,59 @@ test("scroll a long report with a fixed heading and footer, then run its action"
   assert.match(app.frames[1]!.at(-1)!, /Esc Close/);
 });
 
-test("embed a render-only chart, toggle its data and retain native rows after render failure", async (t) => {
+test("embed just the plots, retain native metrics and rankings and switch to the next plot", async (t) => {
   const capabilities = getCapabilities();
   t.after(() => setCapabilities(capabilities));
   setCapabilities({ ...capabilities, images: "kitty" });
   const tabs = [{ label: "Overview", load: sample }];
-  const app = host(["c", "q"], {
-    async render(spec: unknown) {
-      assert.deepEqual(spec, { title: "Example" });
-      return {
-        mimeType: "image/png",
-        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      };
+  const dispose = t.mock.fn();
+  const plot = { render: () => ["single"], invalidate() {}, dispose };
+  const app = host(["]", "c", "q"], {
+    async createComponent(spec: unknown) {
+      assert.deepEqual(spec, { marks: [] });
+      return plot;
+    },
+    createGrid({ children }: { children: unknown[] }) {
+      assert.equal(children.length, 2);
+      return { ...plot, render: () => ["pair"] };
     },
   });
   await app.run(tabs);
-  assert.ok(app.frames[0]!.some((line) => line.includes("\x1b_G")));
-  assert.match(app.frames[1]!.join("\n"), /Daily spend/);
-  const failed = host(["q"], {
-    render() {
-      throw new Error("unsupported");
+  const first = app.frames[0]!.join("\n");
+  assert.match(first, /Builds +Time/);
+  assert.match(first, /pair/);
+  assert.match(first, /2.02B/);
+  assert.match(first, /Projects +Models/);
+  assert.doesNotMatch(first, /Daily spend/);
+  assert.match(app.frames[1]!.join("\n"), /single/);
+  assert.match(app.frames[2]!.join("\n"), /Daily spend/);
+  assert.equal(dispose.mock.callCount(), 4);
+});
+
+test("old or failing chart providers retain native data without calling the legacy renderer", async (t) => {
+  const capabilities = getCapabilities();
+  t.after(() => setCapabilities(capabilities));
+  setCapabilities({ ...capabilities, images: "kitty" });
+  const render = t.mock.fn();
+  for (const provider of [
+    { render },
+    {
+      createComponent() {
+        throw new Error("unsupported");
+      },
     },
-  });
-  await failed.run(tabs);
-  assert.match(failed.frames[0]!.join("\n"), /Daily spend/);
+    {
+      createComponent: () => ({
+        render() {
+          throw new Error("bad image");
+        },
+        dispose() {},
+      }),
+    },
+  ]) {
+    const app = host(["q"], provider);
+    await app.run([{ label: "Overview", load: sample }]);
+    assert.match(app.frames[0]!.join("\n"), /Daily spend/);
+  }
+  assert.equal(render.mock.callCount(), 0);
 });
