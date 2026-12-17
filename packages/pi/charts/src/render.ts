@@ -138,7 +138,7 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
 export function layoutChart(
   chart: ReturnType<typeof parseChart>,
   theme?: Theme,
-  embedded?: { width: number; height: number; focused?: number },
+  embedded?: { width: number; height: number; focused?: number; gap?: number },
 ) {
   const palette = themeSettings(theme);
   const dashboard = "panels" in chart;
@@ -221,8 +221,8 @@ export function layoutChart(
   figure.tight_layout({
     rect: [0.01, 0, 0.99, 1 - header / height],
     pad: embedded ? 0.6 : 1.5,
-    w_pad: 2.4,
-    h_pad: 2.4,
+    w_pad: embedded?.gap ?? 2.4,
+    h_pad: embedded?.gap ?? 2.4,
   });
   return figure;
 }

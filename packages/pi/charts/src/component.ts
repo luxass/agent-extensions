@@ -7,6 +7,7 @@ import {
   matchesKey,
 } from "@earendil-works/pi-tui";
 
+import type { layoutChart as layoutPlot } from "./render.ts";
 import { parseChart, type Panel } from "./spec.ts";
 
 export interface ChartComponentOptions {
@@ -103,11 +104,30 @@ export async function createComponent(
   if ("panels" in panel) throw new Error("createComponent expects one chart, not a dashboard.");
   const snapshot = structuredClone(panel);
   const { layoutChart } = await import("./render.ts");
-  return chartSurface(options, (width, height, focused) =>
+  const surface = chartSurface(options, (width, height, focused) =>
     layoutChart({ panels: [snapshot] }, options.theme, {
       width,
       height,
       focused: focused ? 0 : undefined,
     }).toPNGSync({ scale: 1.5 }),
   );
+  const component = {
+    ...surface,
+    dispose() {
+      chartSources.delete(component);
+      surface.dispose();
+    },
+  };
+  chartSources.set(component, { panel: snapshot, options, layoutChart });
+  return component;
 }
+
+// Compose original plots, not terminal escape sequences. A grid is never a valid child.
+export const chartSources = new WeakMap<
+  ChartComponent,
+  {
+    panel: Panel;
+    options: ChartComponentOptions;
+    layoutChart: typeof layoutPlot;
+  }
+>();

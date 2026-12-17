@@ -164,6 +164,21 @@ The component caches the last size. Forward theme changes to `invalidate()` and 
 
 Run `pi -ne -e ./packages/pi/charts -e ./packages/pi/charts/examples/component.ts` from a built checkout, then enter `/chart-component` to try the sample report.
 
+### Arrange charts in a grid
+
+Use `createGrid` to arrange live components from the same Pi Charts instance. It composes the plots into one image instead of joining terminal escape sequences.
+
+```ts
+const grid = charts.createGrid({ children: [builds, duration], columns: 2, gap: 2 });
+const rows = grid.render(width, 14);
+```
+
+Pass 1–9 components and 1–3 columns. The grid reduces the column count below 36 cells per plot. The gap is a multiple of the chart font size, from 0 to 8. The first child supplies the theme and redraw callback. Use the same options for all children.
+
+Forward input to `grid.handleInput(data)` before handling shortcuts. Enter focuses the grid. Arrow keys move focus between plots. Esc releases focus. Set `label` on each series to show a separate legend in each plot. The caller owns the children. Dispose of the grid and the components separately. A disposed or aborted child makes the grid unavailable.
+
+Run `pi -ne -e ./packages/pi/charts -e ./packages/pi/charts/examples/grid.ts` from a built checkout, then enter `/chart-grid` to try the two-plot report.
+
 ## Renderer
 
 The [vendor/mpl Git submodule](https://github.com/luxass/agent-extensions/tree/main/vendor/mpl) pins [Ivar Vong's mpl](https://github.com/ivarvong/mpl). The first local build initializes the submodule. The build applies [local mpl fixes](https://github.com/luxass/agent-extensions/tree/main/patches/mpl) to a temporary copy. The npm package includes the resulting browser modules, the ISC license, and third-party notices under `src/vendor/mpl`. Installing from npm requires no build, Python, or browser.
