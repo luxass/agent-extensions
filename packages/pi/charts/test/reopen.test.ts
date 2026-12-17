@@ -27,15 +27,14 @@ function setup(t: TestContext, cwd = tmpdir()) {
   const events = createEventBus();
   const handlers = new Map<string, Set<() => void>>();
   let tool!: ToolDefinition<typeof chartParameters>;
-  let command!: RegisteredCommand;
+  const commands = new Map<string, RegisteredCommand>();
   charts({
     events,
     registerTool(value: typeof tool) {
       tool = value;
     },
     registerCommand(name: string, value: RegisteredCommand) {
-      assert.equal(name, "chart");
-      command = value;
+      commands.set(name, value);
     },
     on(name: string, callback: () => void) {
       const listeners = handlers.get(name) ?? new Set();
@@ -70,11 +69,12 @@ function setup(t: TestContext, cwd = tmpdir()) {
         ui: ctx.ui,
         mode,
       } as ExtensionToolContext),
-    reopen: (args = "") => command.handler(args, ctx),
+    reopen: (args = "") => commands.get("chart")!.handler(args, ctx),
+    pick: () => commands.get("charts")!.handler("", ctx),
     save: async (name?: string, args = "") => {
       filename = name;
       shown.mock.mockImplementationOnce(() => true);
-      await command.handler(args, ctx);
+      await commands.get("chart")!.handler(args, ctx);
     },
     emit: (name: string) => handlers.get(name)!.forEach((fn) => fn()),
   };
@@ -175,6 +175,47 @@ test("arrow keys browse a fixed history and save the visible chart, not the star
   const block = first.content[0];
   assert.ok(block?.type === "image");
   assert.equal(await readFile(join(cwd, "shown.png"), "base64"), block.data);
+});
+
+test("/charts opens the selected snapshot even if a render finishes while choosing", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-picker-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { ctx, draw, pick, shown } = setup(t, cwd);
+  const drawBuild = (value: number) =>
+    draw({ title: "Build", marks: [{ type: "bar", y: [value] }] });
+  const first = await drawBuild(1);
+  await drawBuild(2);
+  ctx.ui.select = async (title, labels) => {
+    assert.equal(title, "Charts");
+    assert.deepEqual(labels, ["1  Build", "2  Build"]);
+    await drawBuild(3);
+    return labels[1];
+  };
+  ctx.ui.input = async () => "picked.png";
+  shown.mock.mockImplementationOnce(() => true);
+  await pick();
+  const block = first.content[0];
+  assert.ok(block?.type === "image");
+  assert.equal(await readFile(join(cwd, "picked.png"), "base64"), block.data);
+});
+
+test("/charts handles empty history, cancellation and a branch change during selection", async (t) => {
+  const { ctx, pick, notices, draw, shown, emit } = setup(t);
+  await pick();
+  assert.match(notices.pop()!, /chart_render/);
+  await draw({ marks: [{ type: "line", y: [1, 2] }] });
+  ctx.ui.select = async () => undefined;
+  await pick();
+  let signal: AbortSignal | undefined;
+  ctx.ui.select = async (_, labels, options) => {
+    signal = options?.signal;
+    emit("session_tree");
+    return labels[0];
+  };
+  await pick();
+  assert.ok(signal?.aborted);
+  assert.equal(shown.mock.callCount(), 0);
+  assert.deepEqual(notices, []);
 });
 
 test("invalid history numbers do not open a different chart", async (t) => {

@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deserialize } from "node:v8";
+import { deserialize, serialize } from "node:v8";
 
-import { rememberChart } from "../src/history.ts";
+import { chartListLabel, rememberChart } from "../src/history.ts";
+
+test("chart list labels stay on one line and identify untitled charts and dashboards", () => {
+  const bar = { marks: [{ type: "bar", y: [1] }] };
+  const title = "Build\u001b[31m\nresults\u202e";
+  assert.equal(chartListLabel(serialize({ ...bar, title }), 0), "1  Build results");
+  assert.equal(chartListLabel(serialize(bar), 1), "2  Untitled bar chart");
+  assert.equal(chartListLabel(serialize({ panels: [bar, bar] }), 9), "10  Dashboard · 2 panels");
+});
 
 test("retain only the ten newest renders, including repeated specifications", () => {
   const history: Buffer[] = [];
