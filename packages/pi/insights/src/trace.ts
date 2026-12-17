@@ -164,7 +164,11 @@ export function traceTab(ctx: ExtensionCommandContext): DashboardTab {
           };
         }),
       });
-      page.chart = buildTraceSpec(trace);
+      const chart = buildTraceSpec(trace);
+      if (chart) {
+        page.chart = chart;
+        page.subtitle = "Active branch · " + chart.subtitle;
+      }
       page.action = { label: "Browse events", run: () => showEvents(ctx, trace) };
       return page;
     },
