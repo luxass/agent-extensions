@@ -9,10 +9,12 @@ import {
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionToolContext,
+  type KeybindingsManager,
   type RegisteredCommand,
+  type Theme,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, setCapabilities } from "@earendil-works/pi-tui";
+import { getCapabilities, setCapabilities, type TUI } from "@earendil-works/pi-tui";
 
 import type { ChartsApi } from "../src/api.ts";
 import charts from "../src/index.ts";
@@ -118,6 +120,61 @@ test("/chart numbers successful renders newest first without reordering them on 
   }
   await reopen("3");
   assert.match(notices.at(-1)!, /Only 2 charts/);
+});
+
+test("arrow keys browse a fixed history and save the visible chart, not the starting one", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-switch-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { ctx, draw, reopen, notices } = setup(t, cwd);
+  const drawBar = (title: string, value: number) =>
+    draw({
+      title,
+      marks: [{ type: "bar", y: [value, value + 1] }],
+    });
+  const first = await drawBar("Oldest", 10);
+  await drawBar("Middle", 20);
+  await drawBar("Newest", 30);
+  Object.assign(ctx.ui, {
+    input: () => "shown.png",
+    async custom(factory: Parameters<ExtensionCommandContext["ui"]["custom"]>[0]) {
+      let save: unknown;
+      const view = await factory(
+        { terminal: { rows: 35 }, requestRender() {} } as unknown as TUI,
+        { fg: (_: string, text: string) => text } as Theme,
+        { matches: () => false } as unknown as KeybindingsManager,
+        (result) => {
+          save = result;
+        },
+      );
+      const lines = () => view.render(82);
+      const press = (key: string) => view.handleInput?.(key);
+      const middle = lines();
+      assert.match(middle.at(-1)!, /Chart 2\/3 · ← older · → newer/);
+      await drawBar("Arrived while viewing", 40);
+      press("[");
+      press("\u001b[1;1:3D"); // Kitty key release
+      assert.deepEqual(lines(), middle);
+      press("\u001b[C");
+      press("\u001b[C");
+      assert.match(lines().at(-1)!, /Chart 1\/3/);
+      assert.notEqual(lines()[0], middle[0]);
+      press("\u001b[D");
+      assert.match(lines().at(-1)!, /Chart 2\/3/);
+      assert.equal(lines()[0], middle[0]);
+      press("\u001b[D");
+      press("\u001b[D");
+      assert.match(lines().at(-1)!, /Chart 3\/3/);
+      press("s");
+      view.dispose?.();
+      assert.equal(save, true);
+      return save;
+    },
+  });
+  await reopen("2");
+  assert.match(notices.at(-1)!, /Saved/);
+  const block = first.content[0];
+  assert.ok(block?.type === "image");
+  assert.equal(await readFile(join(cwd, "shown.png"), "base64"), block.data);
 });
 
 test("invalid history numbers do not open a different chart", async (t) => {

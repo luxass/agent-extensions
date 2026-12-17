@@ -45,7 +45,7 @@ export function registerChartsApi(pi: ExtensionAPI) {
     const reply = receive as (api: ChartsApi) => void;
     reply({
       render: renderChartImage,
-      show: (ctx, spec, options) => showChart(pi, ctx, spec, options?.signal),
+      show: (ctx, spec, options) => showChart(pi, ctx, { input: spec }, options?.signal),
     });
   });
 }
