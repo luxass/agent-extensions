@@ -10,6 +10,8 @@ To load the extension from this checkout, run `pi -e ./packages/pi/insights`.
 
 ## Use
 
+The three commands open the same dashboard. `/insights` opens Overview, `/trace` opens Trace, and `/compare` opens Compare with the session picker.
+
 Use ← and → or Tab and Shift+Tab to switch views. Use ↑ and ↓ or Page Up and Page Down to scroll tables. Press `r` to refresh the data or Esc to close. The dashboard loads each view when you first open it.
 
 ### Cross-session insights
@@ -22,6 +24,16 @@ The dashboard shows daily spend, token counts, the cache hit rate, and spend by 
 - Totals cover all branches and use the same usage sources as `/cost`. Each record uses its message time if available. Other records use the entry time. A session can span several days. Zero-cost records still count toward token totals.
 - Within the selected scope, matching entry IDs, times, sources, models and usage count once across copies and forks. The earliest session gets the spend. Copies with new entry IDs can count twice.
 - Unreadable files and malformed records, including legacy records without IDs, can leave gaps. The report flags partial data. Charts receive totals, short project names and model labels, not prompts or session paths.
+
+### Compare two sessions
+
+Run `/compare` in Pi. Press Enter to use the current session from memory, then select a saved session from this project. To compare two saved sessions, select a saved session in each list. Press Esc in either list to cancel.
+
+This is a historical comparison, not a benchmark. Both sides include all session branches. Recorded costs and tokens use the same sources as `/cost`. The token counts separate input, output, cache reads, and cache writes. A request with tokens and zero reported cost can mean a missing price or a confirmed zero charge. Model requests count assistant replies only. Tool attempts count requested calls. Error results count only the results that Pi marked as errors.
+
+The span runs from the first message entry to the last and includes idle time. Request time and tool time each sum the durations that Pi recorded. Parallel tools can overlap. A missing duration makes that sum unavailable. The table shows `n/a` for unavailable values. The dashboard omits them.
+
+When you switch to Compare from another tab, press Enter to select sessions. You can also press Enter to select a new pair. Pi lists local sessions only when you start a selection. It does not change sessions or call a model. With [Pi Charts](../charts/README.md) and terminal image support, the dashboard shows a chart. The chart uses the list numbers and totals, not names, paths, or message text. Otherwise, Pi shows a text table.
 
 ### Trace the active branch
 
