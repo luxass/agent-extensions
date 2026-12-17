@@ -10,6 +10,7 @@ Extensions for [Pi](https://pi.dev) and [OpenCode](https://opencode.ai), publish
 | `@luxass/pi-btw`            | Ask side questions in a popover, then optionally send a summary to the main chat. | [btw](packages/pi/btw/README.md)                       |
 | `@luxass/pi-cost-explorer`  | Break down a session's cost by model, prompt, tool, and request.                  | [Cost explorer](packages/pi/cost-explorer/README.md)   |
 | `@luxass/pi-github-gist`    | Browse, read, and edit your GitHub gists through the GitHub CLI.                  | [GitHub Gist](packages/pi/github-gist/README.md)       |
+| `@luxass/pi-insights`       | Explore local Pi session history.                                                 | [Insights](packages/pi/insights/README.md)             |
 | `@luxass/pi-charts`         | Use `chart_render` in codemode to draw inline charts and dashboards.              | [Charts](packages/pi/charts/README.md)                 |
 | `@luxass/pi-personal`       | Load defaults and extensions tuned to a single personal workflow.                 | [personal](packages/pi/personal/README.md)             |
 | `@luxass/pi-resources`      | Browse loaded resources, registered tools, and loader diagnostics.                | [Resources](packages/pi/resources/README.md)           |
