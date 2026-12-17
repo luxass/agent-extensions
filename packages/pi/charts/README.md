@@ -98,6 +98,28 @@ When there is more than one chart, the footer shows your position, for example `
 
 Press `s` in the viewer and enter a new filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the chart you are viewing. Pi Charts never overwrites an existing file. Temporary dashboards opened with `charts.show()` do not offer saving.
 
+### Inspect values (optional)
+
+Inspection is off by default. To enable it, add this entry to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then run `/reload`:
+
+```json
+{
+  "charts": {
+    "inspection": "values"
+  }
+}
+```
+
+- `"off"` (default): Enter does nothing in the viewer. The arrow keys switch charts.
+- `"values"`: Press Enter to read the selected value below the chart without changing the image.
+
+This setting applies to `/chart`, `/charts` and temporary `charts.show()` dashboards. In the `/charts` list, Enter always opens the selected chart. Once you start inspecting, the footer shows an observation such as `2/4  Parser · 5 seconds`. Missing values read `No data`.
+
+- Left and Right move between observations instead of switching charts. Home and End go to the first and last.
+- Up and Down switch marks. When possible, the viewer keeps the same x value.
+- Tab and Shift+Tab switch dashboard panels.
+- Esc returns to the full chart. Press Esc again or `q` at any time to close the viewer.
+
 ## Render from another Pi extension
 
 Ask for the renderer inside a command or UI handler, after Pi loads the extensions. You do not need to import Pi Charts or add it as a dependency.

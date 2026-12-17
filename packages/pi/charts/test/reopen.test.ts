@@ -25,11 +25,13 @@ function setup(t: TestContext, cwd = tmpdir()) {
   t.after(() => setCapabilities(capabilities));
   setCapabilities({ ...capabilities, images: "kitty" });
   const events = createEventBus();
+  const settings: { charts?: { inspection: string } } = {};
   const handlers = new Map<string, Set<() => void>>();
   let tool!: ToolDefinition<typeof chartParameters>;
   const commands = new Map<string, RegisteredCommand>();
   charts({
     events,
+    getSettings: () => settings,
     registerTool(value: typeof tool) {
       tool = value;
     },
@@ -64,6 +66,7 @@ function setup(t: TestContext, cwd = tmpdir()) {
     ctx,
     notices,
     shown,
+    settings,
     draw: (input: Parameters<typeof tool.execute>[1], mode = "tui") =>
       tool.execute("test", input, undefined, undefined, {
         ui: ctx.ui,
@@ -125,7 +128,7 @@ test("/chart numbers successful renders newest first without reordering them on 
 test("arrow keys browse a fixed history and save the visible chart, not the starting one", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-chart-switch-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const { ctx, draw, reopen, notices } = setup(t, cwd);
+  const { ctx, draw, reopen, notices, settings } = setup(t, cwd);
   const drawBar = (title: string, value: number) =>
     draw({
       title,
@@ -141,7 +144,11 @@ test("arrow keys browse a fixed history and save the visible chart, not the star
       const view = await factory(
         { terminal: { rows: 35 }, requestRender() {} } as unknown as TUI,
         { fg: (_: string, text: string) => text } as Theme,
-        { matches: () => false } as unknown as KeybindingsManager,
+        {
+          matches: (data: string, key: string) =>
+            (data === "\r" && key === "tui.select.confirm") ||
+            (data === "\u001b" && key === "tui.select.cancel"),
+        } as KeybindingsManager,
         (result) => {
           save = result;
         },
@@ -150,6 +157,27 @@ test("arrow keys browse a fixed history and save the visible chart, not the star
       const press = (key: string) => view.handleInput?.(key);
       const middle = lines();
       assert.match(middle.at(-1)!, /Chart 2\/3 · ← older · → newer/);
+      if (!settings.charts) {
+        assert.equal(middle.at(-1), "Chart 2/3 · ← older · → newer · s save · Esc or q to close");
+        press("\r");
+        assert.deepEqual(lines(), middle);
+        press("\u001b[D");
+        assert.match(lines().at(-1)!, /Chart 3\/3/);
+        press("\u001b");
+        view.dispose?.();
+        assert.equal(save, false);
+        return save;
+      }
+      assert.match(middle.at(-1)!, /Enter inspect/);
+      press("\r");
+      assert.match(lines().at(-3)!, /Chart 2\/3 · Middle/);
+      assert.match(lines().at(-2)!, /1\/2  0 · 20/);
+      assert.doesNotMatch(lines().at(-1)!, /older|newer/);
+      press("\u001b[C");
+      assert.match(lines().at(-2)!, /2\/2  1 · 21/);
+      press("\u001b");
+      assert.equal(save, undefined);
+      assert.deepEqual(lines(), middle);
       await drawBar("Arrived while viewing", 40);
       press("[");
       press("\u001b[1;1:3D"); // Kitty key release
@@ -164,12 +192,17 @@ test("arrow keys browse a fixed history and save the visible chart, not the star
       press("\u001b[D");
       press("\u001b[D");
       assert.match(lines().at(-1)!, /Chart 3\/3/);
+      press("\r");
+      assert.match(lines().at(-2)!, /1\/2  0 · 10/);
       press("s");
       view.dispose?.();
       assert.equal(save, true);
       return save;
     },
   });
+  await reopen("2");
+  assert.deepEqual(notices, []);
+  settings.charts = { inspection: "values" };
   await reopen("2");
   assert.match(notices.at(-1)!, /Saved/);
   const block = first.content[0];
