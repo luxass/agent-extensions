@@ -10,6 +10,19 @@ To load the extension from this checkout, run `pi -e ./packages/pi/insights`.
 
 ## Use
 
+Use ← and → or Tab and Shift+Tab to switch views. Use ↑ and ↓ or Page Up and Page Down to scroll tables. Press `r` to refresh the data or Esc to close. The dashboard loads each view when you first open it.
+
+### Cross-session insights
+
+Run `/insights [7d|30d] [project]`. The default covers all projects for seven local calendar days, from midnight on the first day through now. `/insights 30d project` limits the report to sessions for the current working directory. `/insights project` uses seven days.
+
+The dashboard shows daily spend, token counts, the cache hit rate, and spend by project and model. In project mode, spend by source replaces spend by project. Overview shows the top six and groups the rest under Other. Open Projects, Sources or Models to see the full table. Charts in these tabs show up to 12 entries. Press `c` to see the table.
+
+- The command reads the current session from memory instead of its file. It scans regular `.jsonl` files in Pi's sessions folder, its direct subfolders, and the active session directory. It skips symbolic links. The scan runs on demand and stops when the session closes. It writes no files or session entries.
+- Totals cover all branches and use the same usage sources as `/cost`. Each record uses its message time if available. Other records use the entry time. A session can span several days. Zero-cost records still count toward token totals.
+- Within the selected scope, matching entry IDs, times, sources, models and usage count once across copies and forks. The earliest session gets the spend. Copies with new entry IDs can count twice.
+- Unreadable files and malformed records, including legacy records without IDs, can leave gaps. The report flags partial data. Charts receive totals, short project names and model labels, not prompts or session paths.
+
 ### Trace the active branch
 
 Run `/trace` to see how prompt size, cache reuse, request cost, and output change across assistant requests. Press Enter to browse events. With [Pi Charts](../charts/README.md) component support, the dashboard shows one or two plots at a time. Use `[` and `]` to change plots. Press `c` to hide or show charts. Without inline images or a compatible version of Charts, the native table opens directly. Press `r` to refresh or Esc to close.

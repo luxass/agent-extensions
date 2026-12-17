@@ -23,6 +23,7 @@ export interface DashboardPage {
 
 export interface DashboardTab {
   label: string;
+  invalidate?(): void;
   load(signal: AbortSignal): DashboardPage | Promise<DashboardPage>;
 }
 
@@ -192,8 +193,10 @@ export async function openDashboard(
         const result = await state.page.action?.run();
         if (result === "close") return;
         if (result === "refresh") cache.delete(tab);
-      } else if (choice === "refresh") cache.clear();
-      else index = (index + (choice === "next" ? 1 : -1) + tabs.length) % tabs.length;
+      } else if (choice === "refresh") {
+        cache.clear();
+        for (const item of tabs) item.invalidate?.();
+      } else index = (index + (choice === "next" ? 1 : -1) + tabs.length) % tabs.length;
     }
   } catch (error) {
     if (!signal.aborted) throw error;

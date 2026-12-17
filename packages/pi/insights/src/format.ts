@@ -5,12 +5,13 @@ export function money(value: number): string {
   if (abs < 0.01) return `$${value.toFixed(4)}`;
   if (abs < 1) return `$${value.toFixed(3)}`;
   if (abs < 1000) return `$${value.toFixed(2)}`;
-  return `$${Math.round(value).toLocaleString("en-US")}`;
+  return `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export function tokens(value: number): string {
   if (value < 1000) return String(value);
   if (value < 1_000_000) return `${trimZero((value / 1000).toFixed(1))}k`;
+  if (value >= 1_000_000_000) return `${trimZero((value / 1_000_000_000).toFixed(2))}B`;
   return `${trimZero((value / 1_000_000).toFixed(2))}M`;
 }
 
