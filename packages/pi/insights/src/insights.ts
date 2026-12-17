@@ -70,6 +70,10 @@ function insightsView(report: Insights, limit = 6) {
 export function buildInsightsSpec(report: Insights) {
   const { title, subtitle, dates, days, active, hitRate, groups } = insightsView(report);
   const { total } = report;
+  const axis =
+    days.length === 7
+      ? { x: dates.map((date) => date.slice(-2)) }
+      : { x: dates, xAxis: { format: "date" } };
   const metrics = [
     { label: "Spend", value: Number(total.cost.total.toPrecision(6)), format: "currency" },
     { label: "Tokens", value: tokenCount(total), format: "compact" },
@@ -87,15 +91,13 @@ export function buildInsightsSpec(report: Insights) {
     panels: [
       {
         title: "Daily spend",
-        x: dates,
-        xAxis: { format: "date" },
+        ...axis,
         yAxis: { format: "currency" },
         marks: [{ type: "bar", color: "teal", y: days.map((day) => day.cost.total) }],
       },
       {
         title: "Daily tokens",
-        x: dates,
-        xAxis: { format: "date" },
+        ...axis,
         yAxis: { format: "compact" },
         barMode: "stack",
         marks: [
@@ -152,7 +154,9 @@ function historyPage(report: Insights, groupIndex?: number): DashboardPage {
   ];
   page.metrics = metrics;
   if (overview) {
-    page.chart = buildInsightsSpec(report);
+    // Only the trends need graphics. Keep the rankings and dollar amounts native.
+    page.chart = { panels: buildInsightsSpec(report).panels.slice(0, 2) };
+    page.replacedSections = 1;
     page.sections.push({
       title: "Daily spend",
       columns: ["Tokens", "Cost"],
@@ -182,13 +186,14 @@ function historyPage(report: Insights, groupIndex?: number): DashboardPage {
     if (!overview && group.rows.length) {
       // Keep rankings readable even when hundreds of projects are present.
       const rows = group.rows.slice(0, 12);
-      page.chart = {
+      const plot = {
         title: group.title + (group.rows.length > rows.length ? " · Top 12" : ""),
         horizontal: true,
         x: rows.map((row) => row.label),
         yAxis: { format: "currency" },
         marks: [{ type: "bar", color: "teal", y: rows.map((row) => row.cost) }],
       };
+      page.chart = { panels: [plot] };
     }
   }
   if (overview) {

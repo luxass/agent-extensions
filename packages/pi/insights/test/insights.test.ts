@@ -293,6 +293,11 @@ test("history tabs share one scan until refresh and keep skipped data out of the
     ["Tokens", "1.97B"],
   ]);
   assert.equal(overview.sections[0]!.rows.length, 7);
+  assert.deepEqual(
+    overview.chart?.panels.map((panel) => panel.title),
+    ["Daily spend", "Daily tokens"],
+  );
+  assert.equal(overview.replacedSections, 1);
   ctx.sessionManager.getEntries = () => [];
   const models = await tabs[2]!.load(signal);
   assert.equal(models.sections[0]!.rows[0]!.label, "example/mini");
