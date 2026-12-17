@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 
+import { createComponent } from "./component.ts";
 import { parseChart } from "./spec.ts";
 import { showChart } from "./viewer.ts";
 
@@ -10,6 +11,7 @@ interface RenderOptions {
 
 /** The v1 event returns this API synchronously. */
 export interface ChartsApi {
+  createComponent: typeof createComponent;
   render(
     spec: ReturnType<typeof parseChart>,
     options?: RenderOptions,
@@ -44,6 +46,7 @@ export function registerChartsApi(pi: ExtensionAPI) {
     if (typeof receive !== "function") return;
     const reply = receive as (api: ChartsApi) => void;
     reply({
+      createComponent,
       render: renderChartImage,
       show: (ctx, spec, options) => showChart(pi, ctx, { input: spec }, options?.signal),
     });
