@@ -48,6 +48,18 @@ Run `/background-compaction cache` after a few turns. It shows the last 12 recor
 
 Compare the first main request after application with the next few requests. A changed conversation prefix can reduce reuse on the first request. A new subagent can also start cold. Compare successive requests from the same agent. Pi uses a separate summarization prompt, so the summary can have zero cache reads even when the main session has hits.
 
+## Experimental summary cache reuse
+
+To try it locally with Crow's Codex Responses adapter, run:
+
+```sh
+pi -e ./packages/pi/background-compaction --background-compaction-cache
+```
+
+This experiment is off by default. It reuses the main session's cache key and sends the matching conversation prefix, including the system prompt and tool definitions, on a separate HTTP stream. It disables tool calls for the summary. Pi still writes the checkpoint and keeps the recent messages.
+
+The extension uses Pi's usual request if it cannot match the prefix, the last prompt is at least five minutes old, the prefix contains images, or Pi needs separate history and partial-turn summaries. Other adapters keep their normal behavior. A cold cache can make the longer prompt more expensive. Compare the number of uncached tokens as well as the hit rate.
+
 ## Cost
 
 The active model writes the summary. These requests can cost tokens even if you close the session before Pi uses the result. Unused summaries stay in memory only. Disable the extension to avoid speculative requests.

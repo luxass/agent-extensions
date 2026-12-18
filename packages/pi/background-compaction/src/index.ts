@@ -13,6 +13,7 @@ import {
   prepareCheckpoint,
   unchangedPrefix,
 } from "./checkpoint.ts";
+import { summaryStream } from "./summary-prefix.ts";
 import { clearTestProgress, startTestProgress } from "./test-progress.ts";
 import { parseThresholds, type TestThresholds } from "./thresholds.ts";
 
@@ -38,6 +39,21 @@ function report(ctx: ExtensionContext, message: string, status?: string) {
 }
 
 export default function backgroundCompaction(pi: ExtensionAPI) {
+  pi.registerFlag("background-compaction-cache", {
+    type: "boolean",
+    default: false,
+    description: "Experiment with reusing Crow's main prompt for background summaries",
+  });
+  let sent: Parameters<typeof summaryStream>[1];
+  let sentAt = 0;
+  pi.on("context_with_system", (event, ctx) => {
+    sentAt = Date.now();
+    sent =
+      pi.getFlag("background-compaction-cache") === true &&
+      ctx.model?.api === "cliproxyapi-codex-responses"
+        ? event.messages
+        : undefined;
+  });
   let pending: Pending | undefined;
   let applying: CompactionResult | undefined;
   let failed = false;
@@ -58,6 +74,7 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
   function reset(ctx: ExtensionContext, keepDisplay = false) {
     if (!keepDisplay) clearTestProgress(ctx);
     progress = undefined;
+
     pending?.controller.abort();
     pending = undefined;
     manual = undefined;
@@ -67,18 +84,24 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
     if (ctx.mode === "tui") ctx.ui.setStatus("background-compaction", undefined);
   }
 
-  pi.on("session_shutdown", (_, ctx) => reset(ctx));
-  pi.on("session_start", (_, ctx) => {
+  function resetTranscript(ctx: ExtensionContext) {
+    sent = undefined;
     reset(ctx);
+  }
+
+  pi.on("session_shutdown", (_, ctx) => resetTranscript(ctx));
+  pi.on("session_start", (_, ctx) => {
+    resetTranscript(ctx);
     stats = { prepared: 0, applied: 0, preparationMs: 0, waitMs: 0, saved: 0 };
   });
-  pi.on("session_tree", (_, ctx) => reset(ctx));
-  pi.on("model_select", (_, ctx) => reset(ctx));
+  pi.on("session_tree", (_, ctx) => resetTranscript(ctx));
+  pi.on("model_select", (_, ctx) => resetTranscript(ctx));
   pi.on("session_compact_failed", (_, ctx) => reset(ctx));
   pi.on("before_agent_start", (_, ctx) => {
     if (!pending && ctx.mode === "tui") ctx.ui.setStatus("background-compaction", undefined);
   });
   function finish(ctx: ExtensionContext, applied: boolean, tokensBefore: number) {
+    sent = undefined;
     if (applied && applying) progress?.afterApply(applying);
     else progress?.failed();
     reset(ctx, true);
@@ -157,6 +180,8 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
     const aborted = new Promise<undefined>((resolve) => {
       signal.addEventListener("abort", () => resolve(undefined), { once: true });
     });
+    // Avoid replaying an idle session's full prefix on a likely cold cache.
+    const recent = start - sentAt < 5 * 60_000 ? sent : undefined;
     // The host registry resolves provider credentials. Do not copy them into the checkpoint.
     const request = compact(
       preparation,
@@ -166,7 +191,7 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
       undefined,
       signal,
       pi.getThinkingLevel(),
-      (target, context, options) => ctx.modelRegistry.streamSimple(target, context, options),
+      summaryStream(ctx, recent, branch, preparation),
     );
     const result = Promise.race([request, aborted])
       .catch(() => undefined)

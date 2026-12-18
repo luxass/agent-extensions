@@ -76,6 +76,8 @@ function fixture(enabled = true, keepRecentTokens = 5) {
   };
   backgroundCompaction({
     on: handlers.set.bind(handlers),
+    registerFlag() {},
+    getFlag: () => false,
     registerCommand(
       name: string,
       options: { handler: (args: string, context: typeof ctx) => Promise<void> },
