@@ -9,6 +9,7 @@ Extensions for [Pi](https://pi.dev) and [OpenCode](https://opencode.ai), publish
 | `@luxass/pi-questions`      | Ask tabbed questions with choices, notes, and Markdown previews.                  | [Questions](packages/pi/questions/README.md)           |
 | `@luxass/pi-btw`            | Ask side questions in a popover, then optionally send a summary to the main chat. | [btw](packages/pi/btw/README.md)                       |
 | `@luxass/pi-cost-explorer`  | Break down a session's cost by model, prompt, tool, and request.                  | [Cost explorer](packages/pi/cost-explorer/README.md)   |
+| `@luxass/pi-git-browse`     | Open Git files and commits in a browser or copy permanent links.                  | [Git Browse](packages/pi/git-browse/README.md)         |
 | `@luxass/pi-github-gist`    | Browse, read, and edit your GitHub gists through the GitHub CLI.                  | [GitHub Gist](packages/pi/github-gist/README.md)       |
 | `@luxass/pi-insights`       | Explore local Pi session history.                                                 | [Insights](packages/pi/insights/README.md)             |
 | `@luxass/pi-charts`         | Use `chart_render` in codemode to draw inline charts and dashboards.              | [Charts](packages/pi/charts/README.md)                 |
