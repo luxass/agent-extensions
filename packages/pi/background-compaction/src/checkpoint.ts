@@ -7,9 +7,12 @@ import {
 
 type Preparation = Parameters<typeof compact>[0];
 
+export function preparationStart(threshold: number) {
+  return Math.ceil(threshold - Math.min(60_000, threshold * 0.35));
+}
+
 export function inPreparationWindow(tokens: number, threshold: number) {
-  const lead = Math.min(60_000, threshold * 0.35);
-  return tokens >= threshold - lead && tokens < threshold;
+  return tokens >= preparationStart(threshold) && tokens < threshold;
 }
 
 export function unchangedPrefix(ids: string[], branch: SessionEntry[]) {

@@ -23,7 +23,7 @@ function user(id: string, parentId: string | null): SessionEntry {
   };
 }
 
-function fixture(enabled = true) {
+function fixture(enabled = true, keepRecentTokens = 5) {
   const handlers = new Map<
     string,
     (event: unknown, ctx: unknown) => Promise<SessionBeforeCompactResult | undefined> | undefined
@@ -39,9 +39,19 @@ function fixture(enabled = true) {
   const signals: AbortSignal[] = [];
   const notices: string[] = [];
   const statuses: (string | undefined)[] = [];
+  const widgets: (string[] | undefined)[] = [];
+  let command!: (args: string) => Promise<void>;
+  let manual = false;
   const ctx = {
+    isIdle: () => true,
+    compact() {
+      manual = true;
+    },
     mode: "tui",
     ui: {
+      setWidget(_key: string, value: string[] | undefined) {
+        widgets.push(value);
+      },
       setStatus(_key: string, value: string | undefined) {
         statuses.push(value);
       },
@@ -66,7 +76,14 @@ function fixture(enabled = true) {
   };
   backgroundCompaction({
     on: handlers.set.bind(handlers),
-    getSettings: () => ({ compaction: { ...settings, enabled } }),
+    registerCommand(
+      name: string,
+      options: { handler: (args: string, context: typeof ctx) => Promise<void> },
+    ) {
+      assert.equal(name, "background-compaction");
+      command = (args) => options.handler(args, ctx);
+    },
+    getSettings: () => ({ compaction: { ...settings, enabled, keepRecentTokens } }),
     getThinkingLevel: () => "off",
   } as unknown as ExtensionAPI);
   function emit(name: string, event: unknown = {}) {
@@ -76,7 +93,7 @@ function fixture(enabled = true) {
   }
   function turn() {
     assert.equal(
-      emit("turn_end", { message: { role: "assistant", stopReason: "stop" } }),
+      emit("turn_end", { entries: [], message: { role: "assistant", stopReason: "stop" } }),
       undefined,
     );
   }
@@ -88,8 +105,112 @@ function fixture(enabled = true) {
       signal: new AbortController().signal,
     });
   }
-  return { turn, compact, emit, reply, branch, signals, notices, statuses };
+  return {
+    turn,
+    compact,
+    emit,
+    reply,
+    branch,
+    signals,
+    notices,
+    statuses,
+    widgets,
+    command,
+    manual: () => manual,
+  };
 }
+
+test("test thresholds accept tokens, k and percentages and reject invalid limits without replacing the job", async () => {
+  const host = fixture();
+  await host.command("thresholds 1.5k 80%");
+  await host.command("status");
+  assert.match(host.notices.at(-1) ?? "", /prepare 1500 · apply 8800/);
+  for (const invalid of [
+    "0 200",
+    "100 100",
+    "4k 2k",
+    "1k 10001",
+    "1k",
+    "-1 2",
+    "1 2 3",
+    "1foo 9",
+  ]) {
+    await host.command("thresholds " + invalid);
+    assert.match(host.notices.at(-1) ?? "", /use thresholds/);
+  }
+  assert.equal(host.signals.length, 1);
+  assert.equal(host.signals[0]?.aborted, false);
+  await host.command("cancel");
+  assert.equal(host.signals[0]?.aborted, true);
+  await host.command("status");
+  assert.match(host.notices.at(-1) ?? "", /idle .*prepare 6500 · apply 10000 .*defaults/);
+});
+
+test("prepare and apply reuse the summary for the requested manual compaction", async () => {
+  const host = fixture();
+  await host.command("prepare");
+  host.reply.resolve("Manual checkpoint");
+  await host.command("apply");
+  assert.ok(host.manual());
+  assert.equal((await host.compact("manual"))?.compaction?.summary, "Manual checkpoint");
+});
+
+test("one test cycle applies below Pi's minimum history and confirms the persisted boundary", async () => {
+  const host = fixture(true, 20000);
+  await host.command("thresholds 100 200");
+  host.reply.resolve("Small history");
+  host.branch.push(user("c", "b"));
+  const event = { entries: [], message: { role: "assistant", stopReason: "stop" } };
+  const result = (await host.emit("turn_end", event)) as
+    | { entries?: { summary: string; firstKeptEntryId: string }[] }
+    | undefined;
+  const draft = result?.entries?.[0];
+  assert.ok(draft);
+  assert.equal(draft.firstKeptEntryId, "b");
+  host.branch.push({
+    ...draft,
+    type: "compaction",
+    timestamp,
+    id: "d",
+    parentId: "c",
+    tokensBefore: 8000,
+    fromHook: true,
+  });
+  await host.emit("agent_end");
+  assert.match(
+    host.widgets.at(-1)?.join(" ") ?? "",
+    /Before prepare .*original intact.*Before apply .*1 new.*After apply .*verified.*1\/1 new kept/,
+  );
+  await host.command("stats");
+  assert.match(host.notices.at(-1) ?? "", /1 prepared · 1 applied/);
+  await host.command("status");
+  assert.match(host.notices.at(-1) ?? "", /defaults/);
+});
+
+test("the test shortcut shows all phases, never verifies a missing write, and clears on reset", async () => {
+  const host = fixture(true, 20000);
+  await host.command("test");
+  assert.match(host.widgets.at(-1)?.[0] ?? "", /Before prepare/);
+  host.reply.resolve("Summary");
+  await host.emit("turn_end", { entries: [], message: { role: "assistant", stopReason: "stop" } });
+  assert.match(host.widgets.at(-1)?.[3] ?? "", /Not applied/);
+  await host.emit("agent_end");
+  assert.doesNotMatch(host.widgets.at(-1)?.join(" ") ?? "", /✓ verified/);
+  await host.command("defaults");
+  assert.equal(host.widgets.at(-1), undefined);
+});
+
+test("short history apply queues a draft; defaults cancels it without calling Pi compact", async () => {
+  const host = fixture(true, 20000);
+  await host.command("prepare");
+  await host.command("apply");
+  assert.equal(host.manual(), false);
+  await host.command("status");
+  assert.match(host.notices.at(-1) ?? "", /queued/);
+  await host.command("defaults");
+  assert.ok(host.signals[0]?.aborted);
+  host.turn();
+});
 
 test("a finished summary remains visible until applied and the next prompt clears the receipt", async () => {
   const host = fixture();
