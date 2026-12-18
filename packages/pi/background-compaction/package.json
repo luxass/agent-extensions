@@ -1,0 +1,46 @@
+{
+  "name": "@luxass/pi-background-compaction",
+  "version": "0.0.0",
+  "description": "Prepare conversation summaries while Pi works and apply them at the automatic compaction threshold.",
+  "keywords": [
+    "compaction",
+    "pi",
+    "pi-extension",
+    "pi-package"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luxass/agent-extensions",
+    "directory": "packages/pi/background-compaction"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "catalog:pi"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "image": "https://raw.githubusercontent.com/luxass/agent-extensions/main/packages/pi/background-compaction/docs/cover.png",
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
+}
