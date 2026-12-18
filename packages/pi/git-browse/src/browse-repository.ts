@@ -98,14 +98,19 @@ export function createBrowseRepository(run: BrowseCommandRunner) {
     return Boolean(match);
   }
 
-  async function pathAtHead(value: string) {
+  async function listFiles(tree: string) {
+    const output = await query("ls-tree", "-r", "-z", "--name-only", tree);
+    return output.split("\0").filter((path) => path && !/\p{Cc}/u.test(path));
+  }
+
+  async function pathAtRevision({ value, tree }: { value: string; tree: string }) {
     const prefix = await query("rev-parse", "--show-prefix");
     const path = posix.normalize(prefix + value).replace(/\/$/u, "");
     if (value.startsWith("/") || path === ".." || path.startsWith("../")) {
       throw new GitBrowseError("Use a relative path inside the repository.");
     }
     if (path === ".") return { kind: "directory", path: "" } as const;
-    const entry = await query("ls-tree", "--full-tree", "HEAD", "--", `:(literal)${path}`);
+    const entry = await query("ls-tree", "--full-tree", tree, "--", `:(literal)${path}`);
     if (!entry) return undefined;
     if (entry.split(" ")[1] === "blob") return { kind: "file", path } as const;
     return { kind: "directory", path } as const;
@@ -118,7 +123,8 @@ export function createBrowseRepository(run: BrowseCommandRunner) {
     sshHostname,
     defaultBranch,
     containsCommit,
-    pathAtHead,
+    listFiles,
+    pathAtRevision,
     resolveRevision,
   };
 }

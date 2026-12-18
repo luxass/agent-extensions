@@ -12,20 +12,36 @@ Git must be on your path. To try the local package from the workspace root witho
 
 ## Use
 
-Run `/gitbrowse` in the Pi terminal. Press Tab to complete options and tracked paths.
+Run `/gitbrowse` in the Pi terminal. Press Tab to complete commands, options, and tracked paths in the current checkout.
 
-| Command                                            | Result                                                             |
-| -------------------------------------------------- | ------------------------------------------------------------------ |
-| `/gitbrowse`                                       | Open the current branch.                                           |
-| `/gitbrowse repo`                                  | Open the repository home page.                                     |
-| `/gitbrowse src/`                                  | Open a directory.                                                  |
-| `/gitbrowse src/index.ts:12-24`                    | Highlight lines 12 through 24. Use `:12` for one line.             |
-| `/gitbrowse HEAD~2`                                | Open a commit. Tags and commit IDs also work.                      |
-| `/gitbrowse --copy src/index.ts`                   | Copy the link instead of opening the browser.                      |
-| `/gitbrowse --permalink src/index.ts`              | Open the file at the current commit instead of the branch tip.     |
-| `/gitbrowse --copy --permalink src/index.ts:12-24` | Copy a link that stays on the same commit when the branch changes. |
+| Command                                                | Result                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `/gitbrowse`                                           | Open the current branch.                                                  |
+| `/gitbrowse repo`                                      | Open the repository home page.                                            |
+| `/gitbrowse src/`                                      | Open a directory.                                                         |
+| `/gitbrowse src/index.ts:12-24`                        | Highlight lines 12 through 24. Use `:12` for one line.                    |
+| `/gitbrowse HEAD~2`                                    | Open a commit. Tags and commit IDs also work.                             |
+| `/gitbrowse --copy src/index.ts`                       | Copy the link instead of opening the browser.                             |
+| `/gitbrowse --permalink src/index.ts`                  | Open the file at the current commit instead of the branch tip.            |
+| `/gitbrowse --copy --permalink src/index.ts:12-24`     | Copy a link that stays on the same commit when the branch changes.        |
+| `/gitbrowse --remote upstream --ref v2.0 src/index.ts` | Read a file from another revision without switching branches.             |
+| `/gitbrowse --markdown --permalink src/index.ts:12`    | Copy a Markdown link labeled `src/index.ts:12`.                           |
+| `/gitbrowse --ref v2.0 pick`                           | Find a file in the selected revision.                                     |
+| `/gitbrowse compare main...HEAD`                       | Compare the current commit with the common ancestor of `main` and `HEAD`. |
+| `/gitbrowse history src/index.ts`                      | Open the file's commit history.                                           |
+| `/gitbrowse blame src/index.ts:12-24`                  | See who last changed those lines.                                         |
+| `/gitbrowse issue 42`                                  | Open issue 42.                                                            |
+| `/gitbrowse pr 17`                                     | Open pull request 17 or GitLab merge request 17.                          |
 
-Put options before the path. Paths start at Pi's working directory and can contain spaces. A path in the current commit takes precedence over a revision. Use `./repo` for a file named `repo`. Links do not include uncommitted changes.
+Put options before the command or path. Paths start at Pi's working directory and can contain spaces. A path in the current commit takes precedence over a revision. Prefix a name that matches a command with `./`, for example `./history`. Links do not include uncommitted changes.
+
+Use `pick` to search paths in the current directory and its subdirectories. Type part of a path or press Enter to list all files. Choose a match or press Escape to cancel.
+
+### Revisions and remotes
+
+Use `--remote` to select a configured remote. For `--ref` and `compare`, Git Browse first looks for a branch on that remote. It resolves tags and expressions such as `HEAD~2` to local commit IDs. Use `--permalink` with `--ref` to pin a branch to its last known commit. If you have not pushed a commit, the link might not work.
+
+The `compare`, `history`, `blame`, `issue`, and `pr` commands support GitHub, GitLab, Gitea, Forgejo, and Codeberg.
 
 Git Browse supports GitHub, GitLab, Bitbucket Cloud, Codeberg, Gitea, Forgejo, SourceHut, and Azure DevOps. For an unrecognized host, it shows the repository home page and a warning.
 

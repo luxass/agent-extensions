@@ -4,14 +4,26 @@ import { type BrowseRepository, GitBrowseError } from "./browse-repository.ts";
 
 export type BrowseRef = { kind: "branch"; name: string } | { kind: "commit"; sha: string };
 
+type FileTarget = { ref: BrowseRef; path: string; lines?: BrowseLineRange };
 export type BrowseTarget =
   | { kind: "repo" }
+  | { kind: "issue"; number: number }
+  | { kind: "pr"; number: number }
+  | { kind: "compare"; base: string; head: string }
   | { kind: "commit"; sha: string }
   | { kind: "directory"; ref: BrowseRef; path: string }
-  | { kind: "file"; ref: BrowseRef; path: string; lines?: BrowseLineRange };
+  | ({ kind: "file" } & FileTarget)
+  | ({ kind: "history" } & FileTarget)
+  | ({ kind: "blame" } & FileTarget);
 
 interface BrowseResolution {
   target: BrowseTarget;
+  warning?: string;
+}
+
+interface BrowseRevision {
+  ref: BrowseRef;
+  tree: string;
   warning?: string;
 }
 
@@ -20,73 +32,127 @@ async function commitWarning(repository: BrowseRepository, remote: BrowseRemote,
   return "No local remote-tracking branch contains this commit. The link may not work.";
 }
 
-interface ResolvedRef {
-  ref: BrowseRef;
-  warning?: string;
-}
-
-async function resolveBrowseRef(
+/**
+ * Prefer branches on the selected remote, but evaluate revision expressions
+ * like HEAD~2 locally, never relative to the remote's symbolic HEAD.
+ */
+async function explicitRevision(
   repository: BrowseRepository,
   remote: BrowseRemote,
-  request: Exclude<BrowseRequest, { kind: "repo" }>,
-): Promise<ResolvedRef | undefined> {
-  if (request.permalink || !remote.branch) {
-    const sha = await repository.resolveRevision("HEAD");
-    if (!sha) throw new GitBrowseError("The repository has no current commit.");
-    const warning = await commitWarning(repository, remote, sha);
-    return { ref: { kind: "commit", sha }, warning };
+  revision: string,
+  pin = false,
+): Promise<BrowseRevision> {
+  const branchName =
+    revision !== "HEAD" && !revision.startsWith("refs/") && !/[~^:]|@\{/u.test(revision);
+  if (branchName) {
+    const tree = await repository.resolveRevision(`refs/remotes/${remote.name}/${revision}`);
+    if (tree) {
+      const ref: BrowseRef = pin
+        ? { kind: "commit", sha: tree }
+        : { kind: "branch", name: revision };
+      return { ref, tree };
+    }
   }
+  const sha = await repository.resolveRevision(revision);
+  if (!sha) throw new GitBrowseError(`Unknown Git revision: ${revision}`);
+  const warning = await commitWarning(repository, remote, sha);
+  return { ref: { kind: "commit", sha }, tree: sha, warning };
+}
+
+async function compareRevisions(
+  repository: BrowseRepository,
+  remote: BrowseRemote,
+  request: Extract<BrowseRequest, { kind: "compare" }>,
+): Promise<BrowseResolution> {
+  const [base, head] = await Promise.all([
+    explicitRevision(repository, remote, request.base),
+    explicitRevision(repository, remote, request.head),
+  ]);
+  return {
+    target: {
+      kind: "compare",
+      base: base.ref.kind === "branch" ? base.ref.name : base.tree,
+      head: head.ref.kind === "branch" ? head.ref.name : head.tree,
+    },
+    warning: base.warning ?? head.warning,
+  };
+}
+
+async function currentRevision(
+  repository: BrowseRepository,
+  remote: BrowseRemote,
+  request: BrowseRequest,
+): Promise<BrowseRevision | undefined> {
+  if (request.permalink || !remote.branch) return explicitRevision(repository, remote, "HEAD");
   const tracking = `refs/remotes/${remote.name}/${remote.branch}`;
   if (await repository.resolveRevision(tracking)) {
-    return { ref: { kind: "branch", name: remote.branch } };
+    return { ref: { kind: "branch", name: remote.branch }, tree: "HEAD" };
   }
   if (request.kind === "current") return undefined;
   const fallback = (await repository.defaultBranch(remote.name)) ?? "HEAD";
   return {
     ref: { kind: "branch", name: fallback },
+    tree: "HEAD",
     warning: `No remote-tracking branch for ${remote.branch}. Using ${fallback} instead.`,
   };
-}
-
-/**
- * A path in HEAD wins over a revision with the same name.
- */
-async function resolveEntry(
-  repository: BrowseRepository,
-  request: Exclude<BrowseRequest, { kind: "repo" }>,
-) {
-  if (request.kind === "current") return { kind: "directory", path: "" } as const;
-
-  const entry = await repository.pathAtHead(request.value);
-  if (entry?.kind === "file") return { ...entry, lines: request.lines };
-  if (request.lines) throw new GitBrowseError("Only files support line numbers.");
-  if (entry) return entry;
-
-  const sha = await repository.resolveRevision(request.value);
-  if (!sha)
-    throw new GitBrowseError("Expected a file or directory in HEAD, or a valid Git revision.");
-  return { kind: "commit", sha } as const;
 }
 
 export async function resolveBrowseTarget(
   repository: BrowseRepository,
   remote: BrowseRemote,
   request: BrowseRequest,
-): Promise<BrowseResolution> {
-  if (request.kind === "repo") return { target: { kind: "repo" } };
-
-  const entry = await resolveEntry(repository, request);
-  if (entry.kind === "commit") {
-    const warning = await commitWarning(repository, remote, entry.sha);
-    return { target: entry, warning };
+  chooseFile: (files: string[]) => Promise<string | undefined>,
+): Promise<BrowseResolution | undefined> {
+  switch (request.kind) {
+    case "repo":
+      return { target: { kind: "repo" } };
+    case "issue":
+    case "pr":
+      return { target: { kind: request.kind, number: request.number } };
+    case "compare":
+      return compareRevisions(repository, remote, request);
   }
 
-  const resolved = await resolveBrowseRef(repository, remote, request);
-  if (!resolved) {
+  const revision = request.revision
+    ? await explicitRevision(repository, remote, request.revision, request.permalink)
+    : await currentRevision(repository, remote, request);
+  if (!revision) {
     return {
       target: { kind: "repo" },
       warning: "The branch is not on the selected remote. Showing the repository instead.",
     };
   }
-  return { target: { ...entry, ref: resolved.ref }, warning: resolved.warning };
+  const { ref, tree, warning } = revision;
+  if (request.kind === "current") return { target: { kind: "directory", path: "", ref }, warning };
+
+  let value: string;
+  if (request.kind === "pick") {
+    const files = await repository.listFiles(tree);
+    if (!files.length)
+      throw new GitBrowseError("No tracked files in this directory at the selected revision.");
+    const selected = await chooseFile(files);
+    if (!selected) return undefined;
+    value = selected;
+  } else {
+    value = request.value;
+  }
+  const lines = request.kind === "pick" ? undefined : request.lines;
+  const entry = await repository.pathAtRevision({ value, tree });
+  if (entry?.kind === "file") {
+    const kind = request.kind === "history" || request.kind === "blame" ? request.kind : "file";
+    return { target: { kind, path: entry.path, ref, lines }, warning };
+  }
+  if (request.kind === "history" || request.kind === "blame" || request.kind === "pick") {
+    throw new GitBrowseError(`Expected a tracked file at the selected revision: ${value}`);
+  }
+  if (lines) throw new GitBrowseError("Only files support line numbers.");
+  if (entry) return { target: { ...entry, ref }, warning };
+  if (request.revision)
+    throw new GitBrowseError(`Path not found at the selected revision: ${value}`);
+
+  // A path in the current commit takes precedence over a revision with the same name.
+  const sha = await repository.resolveRevision(value);
+  if (!sha)
+    throw new GitBrowseError("Expected a file or directory in HEAD, or a valid Git revision.");
+  return { target: { kind: "commit", sha }, warning: await commitWarning(repository, remote, sha) };
 }

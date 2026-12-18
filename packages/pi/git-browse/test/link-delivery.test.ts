@@ -45,6 +45,23 @@ test("browser success leaves the clipboard alone and browser failure falls back 
   }
 });
 
+test("Markdown goes to the clipboard instead of the browser", async () => {
+  const clipboardText = `[PR #17](${url}/pull/17)`;
+  const copied: string[] = [];
+  await deliverBrowseLink(
+    { url: `${url}/pull/17`, copy: true, clipboardText },
+    {
+      env: {},
+      open: () => assert.fail("Unexpected browser launch"),
+      copy(text) {
+        copied.push(text);
+        return Promise.resolve();
+      },
+    },
+  );
+  assert.deepEqual(copied, [clipboardText]);
+});
+
 test("the URL remains visible if neither destination works", async () => {
   const result = await deliverBrowseLink(
     { url, copy: false },

@@ -1,26 +1,42 @@
-import { browseOptions, splitBrowseOptions } from "./browse-arguments.ts";
+import {
+  browseCommands,
+  browseOptions,
+  revisionlessCommands,
+  splitBrowseOptions,
+} from "./browse-arguments.ts";
 import type { BrowseCommandRunner } from "./browse-repository.ts";
 
 /**
  * Complete one path segment at a time, retaining options in the replacement text.
  */
 export function browseCompletions(input: string, files: string[]) {
-  const { flags, rest } = splitBrowseOptions(input);
-  const prefix = rest.replace(/^["']/u, "");
-  const base = [...flags].map((flag) => `${flag} `).join("");
-  const options = new Set(
-    [...browseOptions, "repo"].filter((item) => !flags.has(item) && item.startsWith(prefix)),
-  );
+  const { options, rest, missing } = splitBrowseOptions(input);
+  if (missing || (!rest && /\S$/u.test(input))) return [];
+  const command = /^(\S+)\s+/u.exec(rest)?.[1];
+  const fileCommand = command === "history" || command === "blame";
+  if (command && browseCommands.includes(command) && !fileCommand) return [];
+
+  const target = fileCommand ? rest.slice(command.length).trimStart() : rest;
+  const prefix = target.replace(/^["']/u, "");
+  const base = input.slice(0, input.length - target.length);
+  const suggestions = new Set<string>();
+  if (!fileCommand) {
+    const hasRevision = options.has("--ref") || options.has("--permalink");
+    for (const item of [...browseOptions, ...browseCommands]) {
+      if (hasRevision && revisionlessCommands.includes(item)) continue;
+      if (!options.has(item) && item.startsWith(prefix)) suggestions.add(item);
+    }
+  }
   for (const file of files) {
     if (!file || /\p{Cc}/u.test(file)) continue;
-    const needsPrefix = file === "repo" || file.startsWith("-") || prefix.startsWith("./");
-    const path = needsPrefix ? `./${file}` : file;
+    const reserved = !fileCommand && browseCommands.includes(file.split(/\s/u)[0] ?? "");
+    const path = reserved || file.startsWith("-") || prefix.startsWith("./") ? `./${file}` : file;
     if (!path.startsWith(prefix)) continue;
     const slash = path.indexOf("/", prefix.length);
-    options.add(slash < 0 ? path : path.slice(0, slash + 1));
-    if (options.size >= 100) break;
+    suggestions.add(slash < 0 ? path : path.slice(0, slash + 1));
+    if (suggestions.size >= 100) break;
   }
-  return [...options].map((label) => ({ label, value: base + label }));
+  return [...suggestions].map((label) => ({ label, value: base + label }));
 }
 
 /**

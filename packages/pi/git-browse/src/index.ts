@@ -15,16 +15,27 @@ export default function gitBrowse(pi: ExtensionAPI) {
 
   pi.registerCommand("gitbrowse", {
     description:
-      "Open a Git branch, path[:line-range], revision, or repo. Options: --copy --permalink",
+      "Browse Git: path[:lines], repo, pick, compare, history, blame, issue, pr. Options: --remote --ref --copy --markdown --permalink",
     getArgumentCompletions: (prefix) => complete?.(prefix) ?? null,
     async handler(input, ctx) {
       if (ctx.mode !== "tui") return;
       const run = (command: string, args: string[]) =>
         pi.exec(command, args, { cwd: ctx.cwd, timeout: 5000 });
       try {
-        const plan = await planGitBrowse(input, run, (names) =>
-          ctx.ui.select("Choose a Git remote", names),
-        );
+        const plan = await planGitBrowse(input, run, {
+          chooseRemote: (names) => ctx.ui.select("Choose a Git remote", names),
+          async chooseFile(files) {
+            const filter = await ctx.ui.input(
+              "Find a tracked file",
+              "Part of a path, or Enter for all files",
+            );
+            if (filter === undefined) return undefined;
+            const search = filter.trim().toLowerCase();
+            const matches = files.filter((path) => path.toLowerCase().includes(search));
+            if (!matches.length) throw new GitBrowseError(`No tracked files match: ${filter}`);
+            return ctx.ui.select("Choose a file", matches);
+          },
+        });
         if (!plan) return;
         const action = await deliverBrowseLink(plan, {
           env: process.env,

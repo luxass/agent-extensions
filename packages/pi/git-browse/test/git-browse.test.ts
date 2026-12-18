@@ -28,7 +28,11 @@ function checkout(t: TestContext) {
   git("remote", "add", "origin", "git@github.com:org/project.git");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  function browse(input: string, dir = ".") {
+  function browse(
+    input: string,
+    dir = ".",
+    chooseFile: (files: string[]) => Promise<string | undefined> = () => Promise.resolve(undefined),
+  ) {
     return planGitBrowse(
       input,
       (command, args) => {
@@ -41,10 +45,10 @@ function checkout(t: TestContext) {
         });
         return Promise.resolve({ code: result.status ?? -1, stdout: result.stdout });
       },
-      () => Promise.resolve(undefined),
+      { chooseRemote: () => Promise.resolve(undefined), chooseFile },
     );
   }
-  return { git, browse };
+  return { git, browse, cwd };
 }
 
 const home = "https://github.com/org/project";
@@ -84,4 +88,74 @@ test("remote selection respects cancellation and an explicit push remote", async
   assert.equal(await browse("repo"), undefined);
   git("config", "branch.main.pushRemote", "fork");
   assert.equal((await browse("repo"))?.url, "https://github.com/me/project");
+});
+
+test("explicit remotes override origin and never silently fall back", async (t) => {
+  const { browse, git } = checkout(t);
+  git("remote", "add", "upstream", "git@gitlab.com:team/project.git");
+  assert.equal(
+    (await browse("--remote upstream pr 17"))?.url,
+    "https://gitlab.com/team/project/-/merge_requests/17",
+  );
+  assert.equal((await browse("issue 42"))?.url, `${home}/issues/42`);
+  await assert.rejects(browse("--remote missing repo"), /Unknown Git remote/u);
+});
+
+test("browse an earlier tree without switching the working copy", async (t) => {
+  const { browse, git, cwd } = checkout(t);
+  const old = git("rev-parse", "HEAD");
+  git("tag", "v1");
+  git("rm", "main");
+  writeFileSync(join(cwd, "new.md"), "new");
+  git("add", "new.md");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "rename");
+  const head = git("rev-parse", "HEAD");
+  assert.equal((await browse("--ref v1 main"))?.url, `${home}/blob/${old}/main`);
+  assert.equal((await browse("--ref HEAD~1 main"))?.url, `${home}/blob/${old}/main`);
+  git("update-ref", "refs/remotes/origin/main", head);
+  assert.equal((await browse("--ref HEAD~1 main"))?.url, `${home}/blob/${old}/main`);
+  git("update-ref", "refs/remotes/origin/main", old);
+  assert.equal((await browse("--ref main main"))?.url, `${home}/blob/main/main`);
+  assert.equal((await browse("--ref main --permalink main"))?.url, `${home}/blob/${old}/main`);
+  await assert.rejects(browse("--ref v1 new.md"), /Path not found/u);
+  await assert.rejects(browse("--ref unknown"), /Unknown Git revision/u);
+  const comparison = await browse("compare main...HEAD");
+  assert.equal(comparison?.url, `${home}/compare/main...${head}`);
+  assert.equal(comparison?.warnings.length, 1);
+  assert.equal(git("rev-parse", "HEAD"), head);
+  assert.equal(git("status", "--porcelain"), "");
+});
+
+test("history and blame require files and honor revision and line options", async (t) => {
+  const { browse, git } = checkout(t);
+  const sha = git("rev-parse", "HEAD");
+  assert.equal(
+    (await browse("--ref HEAD history src/a #b"))?.url,
+    `${home}/commits/${sha}/src/a%20%23b`,
+  );
+  assert.equal((await browse("blame src/a #b:2-1"))?.url, `${home}/blame/main/src/a%20%23b#L1-L2`);
+  await assert.rejects(browse("blame src"), /Expected a tracked file/u);
+});
+
+test("file picker uses paths relative to the session and respects cancellation", async (t) => {
+  const { browse } = checkout(t);
+  assert.equal(await browse("pick"), undefined);
+  const plan = await browse("--markdown pick", "src", (files) => {
+    assert.deepEqual(files, ["a #b"]);
+    return Promise.resolve(files[0]);
+  });
+  assert.equal(plan?.copy, true);
+  assert.ok(plan && "clipboardText" in plan);
+  assert.equal(plan.clipboardText, `[src/a #b](${home}/blob/main/src/a%20%23b)`);
+});
+
+test("Markdown links preserve the plain URL and escape label and destination delimiters", async (t) => {
+  const { browse, git, cwd } = checkout(t);
+  writeFileSync(join(cwd, "a[b](c).ts"), "first");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "file");
+  const plan = await browse("--markdown a[b](c).ts:1");
+  assert.ok(plan && "clipboardText" in plan);
+  assert.equal(plan.url, `${home}/blob/main/a%5Bb%5D(c).ts#L1`);
+  assert.equal(plan.clipboardText, `[a\\[b\\](c).ts:1](${home}/blob/main/a%5Bb%5D%28c%29.ts#L1)`);
 });

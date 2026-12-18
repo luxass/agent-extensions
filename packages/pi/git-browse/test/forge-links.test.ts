@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { GitBrowseError } from "../src/browse-repository.ts";
 import type { BrowseRef, BrowseTarget } from "../src/browse-target.ts";
 import { buildForgeLink } from "../src/forge-links.ts";
 
@@ -85,6 +86,75 @@ test("SourceHut warns for ranges but not for single lines", () => {
     warning: "SourceHut links to the first line only.",
   });
   assert.deepEqual(buildForgeLink(home, { ...file, lines: { start: 2, end: 2 } }), { url });
+});
+
+test("issue and pull request links follow each host's numbering routes", () => {
+  for (const [host, issue, pr] of [
+    ["github.com", "issues/12", "pull/34"],
+    ["gitlab.example.org", "-/issues/12", "-/merge_requests/34"],
+    ["codeberg.org", "issues/12", "pulls/34"],
+    ["gitea.example.org", "issues/12", "pulls/34"],
+    ["forgejo.example.org", "issues/12", "pulls/34"],
+  ] as const) {
+    const home = new URL(`https://${host}/owner/project`);
+    assert.deepEqual(buildForgeLink(home, { kind: "issue", number: 12 }), {
+      url: `${home.href}/${issue}`,
+    });
+    assert.deepEqual(buildForgeLink(home, { kind: "pr", number: 34 }), {
+      url: `${home.href}/${pr}`,
+    });
+  }
+});
+
+test("comparisons preserve base...head order and encode the two refs independently", () => {
+  const target = { kind: "compare", base: "release/v1+2", head: "fix/bug#12" } as const;
+  for (const host of ["github.com", "gitlab.com", "codeberg.org"]) {
+    const home = new URL(`https://${host}/org/repo`);
+    const prefix = host === "gitlab.com" ? "-/" : "";
+    assert.deepEqual(buildForgeLink(home, target), {
+      url: `${home.href}/${prefix}compare/release/v1%2B2...fix/bug%2312`,
+    });
+  }
+});
+
+test("file history and blame use host-specific branch and commit routes", () => {
+  for (const [host, history, blame] of [
+    ["github.com", "commits/feat/new/src/a%20%23b", "blame/abc123/src/a%20%23b#L2-L4"],
+    ["gitlab.com", "-/commits/feat/new/src/a%20%23b", "-/blame/abc123/src/a%20%23b#L2-4"],
+    [
+      "codeberg.org",
+      "commits/branch/feat/new/src/a%20%23b",
+      "blame/commit/abc123/src/a%20%23b#L2-L4",
+    ],
+  ] as const) {
+    const home = new URL(`https://${host}/org/repo`);
+    const path = "src/a #b";
+    const branch: BrowseRef = { kind: "branch", name: "feat/new" };
+    const commit: BrowseRef = { kind: "commit", sha: "abc123" };
+    assert.deepEqual(buildForgeLink(home, { kind: "history", path, ref: branch }), {
+      url: `${home.href}/${history}`,
+    });
+    assert.deepEqual(
+      buildForgeLink(home, { kind: "blame", path, ref: commit, lines: file.lines }),
+      { url: `${home.href}/${blame}` },
+    );
+  }
+});
+
+test("unsupported actions never silently open the repository or a regular file", () => {
+  const targets: BrowseTarget[] = [
+    { kind: "issue", number: 1 },
+    { kind: "pr", number: 2 },
+    { kind: "compare", base: "main", head: "topic" },
+    { kind: "history", ref: main, path: "test.ts" },
+    { kind: "blame", ref: main, path: "test.ts" },
+  ];
+  for (const host of ["git.sr.ht", "dev.azure.com", "bitbucket.org", "git.example.org"]) {
+    const home = new URL(`https://${host}/org/repo`);
+    for (const target of targets) {
+      assert.throws(() => buildForgeLink(home, target), GitBrowseError);
+    }
+  }
 });
 
 test("an unknown host warns only when falling back from a more specific target", () => {

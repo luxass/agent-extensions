@@ -1,4 +1,5 @@
 import type { BrowseLineRange } from "./browse-arguments.ts";
+import { GitBrowseError } from "./browse-repository.ts";
 import type { BrowseTarget } from "./browse-target.ts";
 
 interface ForgeLink {
@@ -27,6 +28,39 @@ function lineAnchor(lines: BrowseLineRange | undefined, prefix = "#L", separator
   return start === end ? `${prefix}${start}` : `${prefix}${start}${separator}${end}`;
 }
 
+function repositoryActionLink(
+  home: URL,
+  forge: ReturnType<typeof identifyForge>,
+  target: Extract<BrowseTarget, { kind: "issue" | "pr" | "compare" | "history" | "blame" }>,
+): ForgeLink {
+  if (forge !== "github" && forge !== "gitlab" && forge !== "gitea") {
+    throw new GitBrowseError(
+      `Unsupported Git Browse action on this host: ${target.kind} on ${home.hostname}.`,
+    );
+  }
+  const base = forge === "gitlab" ? `${home.href}/-` : home.href;
+  switch (target.kind) {
+    case "issue":
+      return { url: `${base}/issues/${target.number}` };
+    case "pr": {
+      const route = { github: "pull", gitlab: "merge_requests", gitea: "pulls" }[forge];
+      return { url: `${base}/${route}/${target.number}` };
+    }
+    case "compare":
+      return {
+        url: `${base}/compare/${encodeSegments(target.base)}...${encodeSegments(target.head)}`,
+      };
+  }
+
+  const { ref, path } = target;
+  const revision = encodeSegments(ref.kind === "branch" ? ref.name : ref.sha);
+  const refPath = forge === "gitea" ? `${ref.kind}/${revision}` : revision;
+  const file = `${refPath}/${encodeSegments(path)}`;
+  if (target.kind === "history") return { url: `${base}/commits/${file}` };
+  const anchor = lineAnchor(target.lines, "#L", forge === "gitlab" ? "-" : "-L");
+  return { url: `${base}/blame/${file}${anchor}` };
+}
+
 function azureLink(home: URL, target: Extract<BrowseTarget, { kind: "file" | "directory" }>) {
   const { ref, path } = target;
   const version = ref.kind === "branch" ? `GB${ref.name}` : `GC${ref.sha}`;
@@ -47,6 +81,9 @@ function azureLink(home: URL, target: Extract<BrowseTarget, { kind: "file" | "di
 export function buildForgeLink(home: URL, target: BrowseTarget): ForgeLink {
   if (target.kind === "repo") return { url: home.href };
   const forge = identifyForge(home.hostname);
+  if (target.kind !== "commit" && target.kind !== "directory" && target.kind !== "file") {
+    return repositoryActionLink(home, forge, target);
+  }
   if (!forge) {
     return { url: home.href, warning: "Unknown Git host. Showing the repository instead." };
   }

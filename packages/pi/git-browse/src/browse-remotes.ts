@@ -45,11 +45,16 @@ export async function browseRemoteUrl(raw: string, sshHostname: BrowseRepository
 export async function selectBrowseRemote(
   repository: BrowseRepository,
   choose: ChooseBrowseRemote,
+  requested?: string,
 ): Promise<BrowseRemote | undefined> {
   const remotes = new Map<string, URL>();
   for (const [name, raw] of await repository.remoteUrls()) {
+    if (requested && requested !== name) continue;
     const home = await browseRemoteUrl(raw, repository.sshHostname);
     if (home) remotes.set(name, home);
+  }
+  if (requested && !remotes.has(requested)) {
+    throw new GitBrowseError(`Unknown Git remote or missing web address: ${requested}`);
   }
   if (!remotes.size) throw new GitBrowseError("No Git remote has a web address.");
 
