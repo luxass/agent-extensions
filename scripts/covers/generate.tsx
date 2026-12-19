@@ -18,6 +18,7 @@ import { metadata as sessionSearchMetadata, SessionSearchCover } from "./Session
 import { metadata as subagentsMetadata, SubagentsCover } from "./SubagentsCover.tsx";
 import { metadata as voiceMetadata, opencodeMetadata, VoiceCover } from "./VoiceCover.tsx";
 import { metadata as whimsicalMetadata, WhimsicalCover } from "./WhimsicalCover.tsx";
+import { metadata as worktreesMetadata, WorktreesCover } from "./WorktreesCover.tsx";
 
 const fonts = await loadFonts();
 const covers = [
@@ -35,6 +36,7 @@ const covers = [
   { metadata: opencodeMetadata, element: <VoiceCover host="opencode" /> },
   { metadata: personalMetadata, element: <PersonalCover /> },
   { metadata: whimsicalMetadata, element: <WhimsicalCover /> },
+  { metadata: worktreesMetadata, element: <WorktreesCover /> },
 ];
 
 for (const { metadata, element } of covers) {

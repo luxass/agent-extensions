@@ -1,0 +1,48 @@
+{
+  "name": "@luxass/pi-worktrees",
+  "version": "0.0.0",
+  "description": "Manage Git worktrees in Pi and create checkouts from GitHub issues and pull requests.",
+  "keywords": [
+    "git",
+    "github",
+    "pi",
+    "pi-extension",
+    "pi-package",
+    "worktrees"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luxass/agent-extensions",
+    "directory": "packages/pi/worktrees"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "catalog:pi"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "image": "https://raw.githubusercontent.com/luxass/agent-extensions/main/packages/pi/worktrees/docs/cover.png",
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
+}
