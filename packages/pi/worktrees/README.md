@@ -67,5 +67,3 @@ Select a checkout and choose **Copy worktree path** to use it in another termina
 Select **Remove worktree** and confirm the path. Git keeps the local branch by default. You can also ask Git to delete the branch with `git branch -d`. The extension never forces removal or branch deletion.
 
 Pi blocks removal of the current, primary, locked, or unavailable checkout. Changed, untracked, or ignored files also block removal. If a detached commit has no branch or tag, save it on one before removal.
-
-Inspired by [Dillon Mulroy's Pi Worktrees](https://github.com/dmmulroy/.dotfiles/tree/main/home/.pi/agent/extensions/pi-worktrees). Adapted from [the worktree extension in luxass/dots](https://github.com/luxass/dots/tree/main/stow/pi/.pi/agent/extensions/pi-worktrees).
