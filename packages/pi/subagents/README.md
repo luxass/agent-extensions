@@ -20,10 +20,11 @@ Two agent types are built in. `general-purpose` has Pi's default tools: `read`, 
 
 To give an agent a correction, or to continue a finished agent, ask the main model. You cannot send messages to an agent directly.
 
-| Control   | Action                                                                       |
-| --------- | ---------------------------------------------------------------------------- |
-| `/agents` | Show every agent of the session beside the selected agent's conversation.    |
-| Ctrl+B    | While a foreground agent runs, move all foreground agents to the background. |
+| Control            | Action                                                                       |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `/agents`          | Show every agent of the session beside the selected agent's conversation.    |
+| `/agents timeline` | See which runs overlapped and compare their durations.                       |
+| Ctrl+B             | While a foreground agent runs, move all foreground agents to the background. |
 
 Run `/agents` to open a panel with every agent of the session. Each agent has two lines: its task name and type, then the start of its prompt, its status, and elapsed time. Unfinished agents come first, and the newest first in each group. Under the list are the selected agent's model and thinking level, and its answer, or its latest output while it works. The answer takes as many lines as it needs, up to the height of the panel. From 104 columns, the list and the answer are side by side.
 
@@ -42,6 +43,16 @@ Run `/agents` to open a panel with every agent of the session. Each agent has tw
 The conversation view shows tool calls the way Pi does, collapsed at first. Up, Down, Page Up, Page Down, Home, and End scroll it. Pi's tool expansion key opens and closes all tool calls. `t` and `T` move to the next and previous tool call, and Enter opens or closes that one. `f` switches fullscreen, and Esc goes back to the panel.
 
 In Pi's fullscreen terminal mode, the mouse wheel scrolls the answer and the conversation. Everything else uses the keys.
+
+### Agent timeline
+
+Run `/agents timeline` to see which agents worked at the same time. The snapshot shows up to 12 runs from all branches of the session. It selects the most recent starts with known timing. Each row shows the task name, run number, status, and duration in seconds. A continuation gets a separate row. Run the command again to refresh the snapshot.
+
+Time starts at zero when the first visible run starts. Running and stopping agents extend to the time you opened the timeline. Queued agents count separately. Runs without a recorded start or a reliable end do not get a row.
+
+Wall time spans the first start to the last end shown, including gaps. Summed run time adds each visible duration, so it counts overlapping time more than once. The token count uses the same counters as `/agents` for the visible runs. If Pi reports a cost, it covers all agents in the session, not just the visible runs.
+
+If [Pi Charts](../charts/README.md) can display the timeline, each bar shows one run. Otherwise, a text panel shows the same time ranges. Press Esc to close.
 
 ## Agent types
 

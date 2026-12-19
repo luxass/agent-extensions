@@ -212,6 +212,8 @@ export class SubagentManager {
   private readonly listeners = new Set<() => void>();
   /** Finished runs by `<id>:<run>`, for `Agent` cards and branch-aware delivery. */
   private readonly finishedRuns = new Map<string, SubagentRecord>();
+  /** Runs whose end time in the viewer is the restore time, not an observed end. */
+  private readonly unrecordedEnds = new Set<string>();
   /** Cost of the runs whose usage entry is saved in this session. */
   private savedCost = 0;
   /** Number of saved usage entries in this session. */
@@ -282,6 +284,14 @@ export class SubagentManager {
     return this.finishedRuns.get(`${id}:${run}`);
   }
 
+  /** All session runs once each, without treating a reload as the end of a run. */
+  timelineRuns(): SubagentRecord[] {
+    const runs = new Map(this.finishedRuns);
+    for (const record of this.records.values()) runs.set(`${record.id}:${record.run}`, record);
+    for (const key of this.unrecordedEnds) runs.delete(key);
+    return [...runs.values()];
+  }
+
   /** Background results that can be delivered on a branch that has not seen them. */
   finishedBackgroundRuns(): SubagentRecord[] {
     return [...this.finishedRuns.values()].filter(
@@ -325,7 +335,10 @@ export class SubagentManager {
       if (!isSubagentFinished(record.status)) {
         record.status = "interrupted";
         record.activity = "interrupted";
-        record.endedAt ??= Date.now();
+        if (record.endedAt == null) {
+          this.unrecordedEnds.add(`${record.id}:${record.run}`);
+          record.endedAt = Date.now();
+        }
         // An interrupted run has no result to send, now or later.
         record.receipt = "suppressed";
       }
@@ -598,8 +611,14 @@ export class SubagentManager {
     if (event.type === "message_end" && event.message.role === "assistant") {
       record.contextPercent =
         live.child?.session.getContextUsage()?.percent ?? record.contextPercent;
-      if (this.writeReplyUsage) this.writeReplyUsage(record.name, event.message);
-      else addSubagentUsage(live.usage, event.message.usage);
+      if (this.writeReplyUsage) {
+        this.writeReplyUsage(record.name, event.message);
+        // Native replies are already saved. Include them in the session cost before the next reload.
+        if (hasSubagentUsage(event.message.usage)) {
+          this.savedCost += event.message.usage.cost.total;
+          this.savedRuns++;
+        }
+      } else addSubagentUsage(live.usage, event.message.usage);
     }
     if (changed) this.notify();
   }

@@ -12,6 +12,7 @@ import { readSubagentSettings } from "./settings.ts";
 import { reportSubagentsToRex } from "./terminal-status.ts";
 import { registerAgentTool, registerSubagentTools } from "./tools.ts";
 import { renderSubagentResultMessage } from "./ui/agent-card.ts";
+import { openSubagentTimeline } from "./ui/agent-timeline.ts";
 import { installBackgroundShortcut } from "./ui/background-shortcut.ts";
 import { installSubagentCostStatus, SUBAGENT_COST_STATUS } from "./ui/cost-status.ts";
 import { openSubagentViewer } from "./ui/viewer.ts";
@@ -32,12 +33,13 @@ export default function piSubagents(pi: ExtensionAPI): void {
 
   pi.registerCommand("agents", {
     description: "Show agents and their conversations",
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
       if (ctx.mode !== "tui") {
         ctx.ui.notify("/agents needs the interactive terminal.", "error");
         return;
       }
       if (!manager) return;
+      if (args.trim() === "timeline") return openSubagentTimeline(pi, ctx, manager);
       await openSubagentViewer(ctx, manager);
     },
   });
