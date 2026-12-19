@@ -8,6 +8,7 @@ import { BtwCover, metadata as btwMetadata } from "./BtwCover.tsx";
 import { ChartsCover, metadata as chartsMetadata } from "./ChartsCover.tsx";
 import { CostExplorerCover, metadata as costExplorerMetadata } from "./CostExplorerCover.tsx";
 import { loadFonts } from "./fonts.ts";
+import { GitBrowseCover, metadata as gitBrowseMetadata } from "./GitBrowseCover.tsx";
 import { GithubGistCover, metadata as githubGistMetadata } from "./GithubGistCover.tsx";
 import { InsightsCover, metadata as insightsMetadata } from "./InsightsCover.tsx";
 import { metadata as personalMetadata, PersonalCover } from "./PersonalCover.tsx";
@@ -29,6 +30,7 @@ const covers = [
   { metadata: scheduleMetadata, element: <ScheduleCover /> },
   { metadata: sessionSearchMetadata, element: <SessionSearchCover /> },
   { metadata: subagentsMetadata, element: <SubagentsCover /> },
+  { metadata: gitBrowseMetadata, element: <GitBrowseCover /> },
   { metadata: githubGistMetadata, element: <GithubGistCover /> },
   { metadata: insightsMetadata, element: <InsightsCover /> },
   { metadata: voiceMetadata, element: <VoiceCover /> },
