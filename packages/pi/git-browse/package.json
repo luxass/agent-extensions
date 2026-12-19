@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-git-browse",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Open Git files, branches, and commits in a browser or copy permanent links from Pi.",
   "keywords": [
     "git",

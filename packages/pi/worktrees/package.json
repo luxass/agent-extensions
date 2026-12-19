@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-worktrees",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Manage Git worktrees in Pi and create checkouts from GitHub issues and pull requests.",
   "keywords": [
     "git",
