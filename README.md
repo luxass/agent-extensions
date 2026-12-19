@@ -20,6 +20,7 @@ Extensions for [Pi](https://pi.dev) and [OpenCode](https://opencode.ai), publish
 | `@luxass/pi-subagents`      | Delegate tasks to named agents and follow their conversations.                    | [Subagents](packages/pi/subagents/README.md)           |
 | `@luxass/pi-voice`          | Record speech and transcribe it for your prompts.                                 | [Voice](packages/pi/voice/README.md)                   |
 | `@luxass/pi-whimsical`      | Display playful working messages while the agent runs.                            | [Whimsical](packages/pi/whimsical/README.md)           |
+| `@luxass/pi-worktrees`      | Manage Git worktrees and create checkouts from GitHub issues and pull requests.   | [Worktrees](packages/pi/worktrees/README.md)           |
 
 ## OpenCode plugins
 
