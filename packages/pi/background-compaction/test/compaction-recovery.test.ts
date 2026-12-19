@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
 
@@ -67,6 +68,60 @@ test("timeouts abort the stream and release a waiting compaction", async (t) => 
   t.mock.timers.tick(120000);
   assert.equal(await waiting, undefined);
   assert.ok(host.requests[0]?.signal.aborted);
+});
+
+function recoverableHost() {
+  const host = compactionHost();
+  host.branch.push(user("c", "b"));
+  host.nonBlockingTurn();
+  assert.equal(host.requests.length, 1);
+  return host;
+}
+
+test("format correction after overflow stays reduced and keeps the original cut", async () => {
+  const host = recoverableHost();
+  const waiting = host.compact();
+  host.requests[0]?.reject(new Error("413 Request Entity Too Large"));
+  await setImmediate();
+  assert.equal(host.requests.length, 2);
+  await host.reply("wrong format");
+  assert.equal(host.requests.length, 3);
+  for (const request of host.requests.slice(1)) {
+    assert.match(request.prompt, /Older exchanges omitted.*bbbb/);
+    assert.doesNotMatch(request.prompt, /aaaa|cccc/);
+  }
+  assert.match(host.requests[2]?.prompt ?? "", /exact Markdown headings/);
+  await host.reply("## Goal\nRecovered");
+  const result = await waiting;
+  assert.equal(result?.compaction?.firstKeptEntryId, "c");
+  assert.equal(result?.compaction?.summary, "## Goal\nRecovered");
+});
+
+test("a second native overflow ends recovery without a format retry", async () => {
+  const host = recoverableHost();
+  const waiting = host.compact();
+  host.requests[0]?.reject(new Error("prompt is too long"));
+  await setImmediate();
+  assert.equal(host.requests.length, 2);
+  host.requests[1]?.reject(new Error("prompt is too long"));
+  assert.equal(await waiting, undefined);
+  assert.equal(host.requests.length, 2);
+});
+
+test("recovery shares the snapshot deadline and ignores late replies", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = recoverableHost();
+  const waiting = host.compact();
+  t.mock.timers.tick(119000);
+  host.requests[0]?.reject(new Error("Your input exceeds the context window of this model"));
+  await setImmediate();
+  assert.equal(host.requests.length, 2);
+  assert.equal(host.requests[1]?.signal.aborted, false);
+  t.mock.timers.tick(1000);
+  assert.equal(await waiting, undefined);
+  assert.ok(host.requests[1]?.signal.aborted);
+  await host.reply("malformed late reply");
+  assert.equal(host.requests.length, 2);
 });
 
 test("provider errors fall back without a format retry or a new request every turn", async () => {

@@ -5,7 +5,7 @@ import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-a
 import { buildSessionProjection, compact, convertToLlm } from "@earendil-works/pi-coding-agent";
 
 import { prepareCheckpoint } from "../src/checkpoint.ts";
-import { summaryStream } from "../src/summary-prefix.ts";
+import { summaryStream } from "../src/summary.ts";
 
 type Preparation = Parameters<typeof compact>[0];
 type Transcript = Parameters<typeof convertToLlm>[0];
@@ -87,6 +87,9 @@ interface Scenario {
   prep?: Preparation;
   contextWindow?: number;
   callTool?: boolean;
+  maxTokens?: number;
+  overflowAt?: number;
+  stopReason?: "stop" | "aborted" | "length";
 }
 
 async function summarize(
@@ -97,27 +100,37 @@ async function summarize(
     prep = preparation,
     contextWindow = 500000,
     callTool,
+    maxTokens = 65536,
+    overflowAt,
+    stopReason = "stop",
   }: Scenario = {},
 ) {
   const requests: {
     messages: Parameters<Stream>[1]["messages"];
     options: NonNullable<Parameters<Stream>[2]>;
   }[] = [];
-  const model = { api, id: "test", provider: "test", contextWindow: 500000 };
+  const model = { api, id: "test", provider: "test", contextWindow: 500000, maxTokens };
   const ctx = {
     sessionManager: { getSessionId: () => "main-key" },
     model,
     getContextUsage: () => ({ contextWindow }),
     modelRegistry: {
-      streamSimple(...[, context, options]: Parameters<Stream>) {
+      streamSimple(...[target, context, options]: Parameters<Stream>) {
         assert.ok(options);
+        assert.equal(target.maxTokens, options.maxTokens);
+        assert.equal(options.maxRetries, 0);
         requests.push({ messages: context.messages, options });
+        if (requests.length === overflowAt) {
+          return {
+            result: () => ({ stopReason: "error", errorMessage: "context_length_exceeded" }),
+          };
+        }
         return {
           result: () => ({
             content: callTool
               ? [{ type: "toolCall", name: "read" }]
               : [{ type: "text", text: "Summary" }],
-            stopReason: "stop",
+            stopReason,
           }),
         };
       },
@@ -137,7 +150,9 @@ async function summarize(
     stream,
   );
   assert.equal(result.firstKeptEntryId, prep.firstKeptEntryId);
-  assert.equal(requests.length, prep.isSplitTurn && prep.messagesToSummarize.length ? 2 : 1);
+  const calls = prep.isSplitTurn && prep.messagesToSummarize.length ? 2 : 1;
+  assert.equal(requests.length, calls + (overflowAt ? 1 : 0));
+  assert.equal(model.maxTokens, maxTokens);
   for (const request of requests) assert.equal(request.options.signal, controller.signal);
   return requests;
 }
@@ -211,6 +226,97 @@ test("routes matching requests without continuing the agent's transport or forci
       assert.equal(options.cacheRetention, undefined);
     }
   }
+});
+
+test("uses measured input rather than counting a large tool result received after the request", async () => {
+  const entries = [...branch, ...afterInput];
+  const prep = prepareCheckpoint(entries, settings, 19000, "c");
+  assert.ok(prep);
+  const [replay] = await summarize(sent, { entries, prep, contextWindow: 20000 });
+  assert.equal(replay?.options.sessionId, "main-key");
+  assert.ok((replay?.options.maxTokens ?? 0) > 4000);
+});
+
+test("fits output to the actual request, effective window and model ceiling", async () => {
+  const [replay] = await summarize(sent, { contextWindow: 20000 });
+  const [native] = await summarize(undefined, { contextWindow: 20000 });
+  assert.ok(replay && native);
+  assert.equal(replay.options.toolChoice, "none");
+  assert.ok(replay.options.maxTokens && replay.options.maxTokens < 20000 - 10000 - 4096);
+  assert.ok(native.options.maxTokens && native.options.maxTokens > replay.options.maxTokens);
+  assert.ok(native.options.maxTokens < 20000 - 4096);
+  for (const transcript of [sent, undefined]) {
+    assert.equal((await summarize(transcript))[0]?.options.maxTokens, 32768);
+    assert.equal((await summarize(transcript, { maxTokens: 2048 }))[0]?.options.maxTokens, 2048);
+  }
+});
+
+test("a rejected replay switches to Pi's standalone request without leaking routing options", async () => {
+  const [replay, fallback] = await summarize(sent, {
+    api: "openai-codex-responses",
+    overflowAt: 1,
+  });
+  assert.ok(replay && fallback);
+  assert.deepEqual(replay.messages.slice(0, -1), sent);
+  assertNative([fallback]);
+  assert.equal(fallback.options.transport, undefined);
+  assert.equal(fallback.options.disableContinuation, undefined);
+  assert.doesNotMatch(JSON.stringify(fallback.messages), /Retained input/);
+});
+
+test("reduces oversized native input before sending and preserves the previous checkpoint", async () => {
+  const latest = "Latest request\n</conversation>\n\nDecoy";
+  const prep = {
+    ...preparation,
+    previousSummary: "Prior checkpoint",
+    messagesToSummarize: [
+      { role: "user" as const, content: "Old".repeat(20000), timestamp: 0 },
+      { role: "user" as const, content: latest, timestamp: 1 },
+    ],
+  };
+  const [request] = await summarize(undefined, { prep, contextWindow: 11000 });
+  const text = JSON.stringify(request?.messages);
+  assert.match(
+    text,
+    /Older exchanges omitted.*Latest request.*Decoy.*<previous-summary>.*Prior checkpoint.*Keep filenames/,
+  );
+  assert.doesNotMatch(text, /OldOld/);
+  assert.equal(prep.messagesToSummarize[1]?.content, latest);
+  await assert.rejects(
+    summarize(undefined, {
+      prep: { ...prep, messagesToSummarize: prep.messagesToSummarize.slice(0, 1) },
+      contextWindow: 11000,
+    }),
+    /does not fit/,
+  );
+});
+
+test("only the rejected split request is reduced, preserving Pi's turn template", async () => {
+  const prep = {
+    ...preparation,
+    isSplitTurn: true,
+    turnPrefixMessages: [
+      { role: "user" as const, content: "Keep the latest request", timestamp: 0 },
+      {
+        role: "toolResult" as const,
+        toolName: "read",
+        toolCallId: "call",
+        isError: false,
+        content: [{ type: "text" as const, text: "start" + "x".repeat(1800) + "diagnosis" }],
+        timestamp: 1,
+      },
+    ],
+  };
+  const requests = await summarize(undefined, { prep, overflowAt: 2 });
+  assertNative(requests);
+  const retry = JSON.stringify(requests[2]?.messages);
+  assert.match(retry, /Keep the latest request.*start.*shortened.*diagnosis.*## Original Request/);
+  assert.doesNotMatch(retry, /Ledger/);
+});
+
+test("partial results cannot become checkpoints or trigger size recovery", async () => {
+  await assert.rejects(summarize(sent, { stopReason: "length" }), /token cap/);
+  await assert.rejects(summarize(sent, { stopReason: "aborted" }), /aborted/);
 });
 
 test("Pi rejects a tool call even if the provider ignores toolChoice", async () => {

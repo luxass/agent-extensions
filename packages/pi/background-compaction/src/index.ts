@@ -19,6 +19,7 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
   pi.on("session_compact_failed", reset);
 
   pi.on("context_with_system", (event, ctx) => compaction.capture(ctx, event.messages));
+  pi.on("before_provider_request", (event) => compaction.captureRetention(event.payload));
   pi.on("before_agent_start", (_, ctx) => compaction.cancelIdle(ctx));
   pi.on("agent_settled", (_, ctx) => compaction.settled(ctx));
   pi.on("input", async (event, ctx) => {

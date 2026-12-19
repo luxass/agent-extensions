@@ -11,7 +11,7 @@ beforeEach((t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
 });
 
-async function largeSession(idle?: unknown, warm = false) {
+async function largeSession(idle?: unknown, warm = false, payload?: unknown) {
   const host = compactionHost({ idle, contextWindow: 500000, cacheSeconds: 3600 });
   if (warm) {
     host.usage.tokens = 460001;
@@ -25,6 +25,7 @@ async function largeSession(idle?: unknown, warm = false) {
     host.branch.push(assistant("anchor", "b", 220000));
   }
   await host.emit("context_with_system", { messages: [] });
+  if (payload) await host.emit("before_provider_request", { payload });
   host.nonBlockingTurn();
   await host.emit("agent_settled");
   return host;
@@ -43,6 +44,27 @@ async function resume(host: Awaited<ReturnType<typeof largeSession>>, summary: s
   assert.equal(host.requests.length, 1);
   assert.deepEqual(host.notices, []);
 }
+
+test("request-specific retention overrides the model and resets on the next prompt", async (t) => {
+  const host = await largeSession(true, false, { prompt_cache_options: { ttl: "30m" } });
+  t.mock.timers.tick(prepareAt / 2);
+  assert.equal(host.requests.length, 1);
+  await host.emit("input", { text: "early" });
+  assert.ok(host.requests[0]?.signal.aborted);
+  await host.emit("context_with_system", { messages: [] });
+  await host.emit("agent_settled");
+  t.mock.timers.tick(prepareAt / 2);
+  assert.equal(host.requests.length, 1);
+  t.mock.timers.tick(prepareAt / 2);
+  assert.equal(host.requests.length, 2);
+  await host.emit("session_shutdown");
+});
+
+test("an explicit-only cache request does not arm an idle timer", async (t) => {
+  const host = await largeSession(true, false, { prompt_cache_options: { mode: "explicit" } });
+  t.mock.timers.tick(prepareAt);
+  assert.equal(host.requests.length, 0);
+});
 
 test("only boolean true enables idle compaction", async (t) => {
   const on = await largeSession(true);

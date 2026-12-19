@@ -10,6 +10,44 @@ export function cacheLifetimeMs(ctx: ExtensionContext): number | undefined {
   return seconds === undefined ? undefined : seconds * 1000;
 }
 
+// Read only documented cache metadata. Never search message text or tool
+// results for TTLs, or retain the provider payload after this hook returns.
+export function requestCacheLifetimeMs(payload: unknown): number | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const request = payload as Record<string, unknown>;
+  const options = request.prompt_cache_options as { mode?: unknown; ttl?: unknown } | undefined;
+  if (options?.mode === "explicit") return 0;
+  if (options?.ttl === "30m") return 30 * minute;
+  if (request.prompt_cache_retention === "24h") return 24 * 60 * minute;
+
+  function ephemeral(block: unknown) {
+    if (!block || typeof block !== "object" || !("cache_control" in block)) return undefined;
+    const control = block.cache_control as { type?: unknown; ttl?: unknown } | undefined;
+    if (control?.type !== "ephemeral") return undefined;
+    if (control.ttl === "1h") return 60 * minute;
+    if (control.ttl === undefined || control.ttl === "5m") return 5 * minute;
+    return undefined;
+  }
+
+  function lastMarker(blocks: unknown) {
+    if (!Array.isArray(blocks)) return undefined;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const ttl = ephemeral(blocks[i]);
+      if (ttl !== undefined) return ttl;
+    }
+    return undefined;
+  }
+
+  // The last marked block controls reuse of the longest matching prefix.
+  const messages = Array.isArray(request.messages) ? request.messages : [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i] as { content?: unknown } | null;
+    const ttl = lastMarker(message?.content);
+    if (ttl !== undefined) return ttl;
+  }
+  return lastMarker(request.system) ?? lastMarker(request.tools) ?? ephemeral(request);
+}
+
 export function idleWindow(
   lifetimeMs: number | undefined,
   requestStarted: number,

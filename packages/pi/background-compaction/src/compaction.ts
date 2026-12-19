@@ -6,11 +6,12 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 
-import { cacheLifetimeMs, canPrepareWhileWarm } from "./cache-window.ts";
+import { cacheLifetimeMs, canPrepareWhileWarm, requestCacheLifetimeMs } from "./cache-window.ts";
 import type { Checkpoint } from "./checkpoint.ts";
 import { createCheckpoint, validCheckpoint } from "./checkpoint.ts";
 import { idleCompaction } from "./idle-compaction.ts";
 import { compactionSchedule, firstPromptTokens, modelKey, preparationStart } from "./scheduling.ts";
+import { withSubagentSnapshot } from "./subagent-snapshot.ts";
 import { startSummary } from "./summary.ts";
 
 type Held = { checkpoint: Checkpoint; request: ReturnType<typeof startSummary> };
@@ -22,6 +23,7 @@ type State =
 interface Prompt {
   model: string;
   started: number;
+  lifetime?: number;
   messages?: ContextWithSystemEvent["messages"];
 }
 
@@ -60,6 +62,15 @@ export function createBackgroundCompaction(
     };
   }
 
+  function captureRetention(payload: unknown) {
+    if (prompt) prompt.lifetime = requestCacheLifetimeMs(payload);
+  }
+
+  function lifetimeFor(ctx: ExtensionContext) {
+    const fallback = cacheLifetimeMs(ctx);
+    return fallback === 0 ? 0 : (prompt?.lifetime ?? fallback);
+  }
+
   function schedule(ctx: ExtensionContext) {
     const limits = compactionSchedule(pi, ctx);
     // A status query before the first reply must not lock in a zero baseline.
@@ -89,7 +100,7 @@ export function createBackgroundCompaction(
       if (validCheckpoint(state.checkpoint, branch, model, limits, tokens)) return;
       discard(ctx);
     }
-    const lifetime = cacheLifetimeMs(ctx);
+    const lifetime = lifetimeFor(ctx);
     if (
       !due ||
       failures >= 2 ||
@@ -144,11 +155,16 @@ export function createBackgroundCompaction(
     const result = await request.result;
     signal?.removeEventListener("abort", request.cancel);
     if (!result || !("request" in state) || state.request !== request) return undefined;
-    if (!usable(ctx.sessionManager.getBranch())) {
+    const current = ctx.sessionManager.getBranch();
+    if (!usable(current)) {
       discard(ctx);
       return undefined;
     }
-    const summary = { ...result, tokensBefore: tokens };
+    const summary = {
+      ...result,
+      summary: withSubagentSnapshot(result.summary, ctx.sessionManager, current),
+      tokensBefore: tokens,
+    };
     state = { phase: "applying", summary };
     return summary;
   }
@@ -167,7 +183,9 @@ export function createBackgroundCompaction(
 
   function settled(ctx: ExtensionContext) {
     if (prompt && compactionSchedule(pi, ctx).idleEnabled)
-      idle.schedule(ctx, prompt.started, (expires) => precompute(ctx, schedule(ctx), expires));
+      idle.schedule(ctx, prompt.started, lifetimeFor(ctx), (expires) =>
+        precompute(ctx, schedule(ctx), expires),
+      );
   }
 
   function cancelIdle(ctx: ExtensionContext) {
@@ -198,6 +216,7 @@ export function createBackgroundCompaction(
 
   return {
     capture,
+    captureRetention,
     schedule,
     precompute,
     compact,

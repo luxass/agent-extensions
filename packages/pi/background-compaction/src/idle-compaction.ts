@@ -2,7 +2,8 @@ import { basename, dirname } from "node:path";
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { cacheLifetimeMs, idleWindow } from "./cache-window.ts";
+import { idleWindow } from "./cache-window.ts";
+import { hasActiveSubagents } from "./subagent-snapshot.ts";
 
 const contextChanges = new Set([
   "message",
@@ -11,20 +12,6 @@ const contextChanges = new Set([
   "branch_summary",
   "context_edit",
 ]);
-
-// Pi has no job registry. Mirror pi-subagents' session-wide, last-record-per-agent state.
-function hasActiveSubagents({ sessionManager }: ExtensionContext): boolean {
-  const sessionId = sessionManager.getSessionId();
-  const active = new Set<string>();
-  for (const entry of sessionManager.getEntries()) {
-    if (entry.type !== "custom" || entry.customType !== "subagents-record") continue;
-    const record = entry.data as { sessionId: string; id: string; status: string } | undefined;
-    if (record?.sessionId !== sessionId) continue;
-    if (["queued", "running", "stopping"].includes(record.status)) active.add(record.id);
-    else active.delete(record.id);
-  }
-  return active.size > 0;
-}
 
 export function idleAnchor(ctx: ExtensionContext): string | undefined {
   const { model, sessionManager } = ctx;
@@ -52,7 +39,8 @@ export function idleAnchor(ctx: ExtensionContext): string | undefined {
   const { input, cacheRead, cacheWrite } = message.usage;
   if (![input, cacheRead, cacheWrite].every((count) => Number.isSafeInteger(count) && count >= 0))
     return undefined;
-  if (input + cacheRead + cacheWrite < 200_000 || hasActiveSubagents(ctx)) return undefined;
+  if (input + cacheRead + cacheWrite < 200_000 || hasActiveSubagents(sessionManager))
+    return undefined;
   return entry.id;
 }
 
@@ -68,10 +56,15 @@ export function idleCompaction() {
     window = undefined;
   }
 
-  function schedule(ctx: ExtensionContext, started: number, prepare: (expires: number) => void) {
+  function schedule(
+    ctx: ExtensionContext,
+    started: number,
+    lifetime: number | undefined,
+    prepare: (expires: number) => void,
+  ) {
     cancel();
     const now = Date.now();
-    const interval = idleWindow(cacheLifetimeMs(ctx), started, now);
+    const interval = idleWindow(lifetime, started, now);
     if (!interval) return;
     const id = idleAnchor(ctx);
     if (!id) return;

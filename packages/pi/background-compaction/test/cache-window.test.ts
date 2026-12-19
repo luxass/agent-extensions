@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { cacheLifetimeMs, idleWindow } from "../src/cache-window.ts";
+import { cacheLifetimeMs, idleWindow, requestCacheLifetimeMs } from "../src/cache-window.ts";
 import { idleAnchor } from "../src/idle-compaction.ts";
 
 const minute = 60_000;
@@ -67,6 +67,26 @@ test("cache lifetime uses seconds from only the selected Pi retention tier", (t)
   assert.equal(cacheLifetimeMs(ctx), undefined);
   process.env.PI_CACHE_RETENTION = "none";
   assert.equal(cacheLifetimeMs(ctx), 0);
+});
+
+test("request retention reads only API cache fields and uses the last marked prefix", () => {
+  assert.equal(requestCacheLifetimeMs({ prompt_cache_options: { ttl: "30m" } }), 30 * minute);
+  assert.equal(requestCacheLifetimeMs({ prompt_cache_retention: "24h" }), 24 * 60 * minute);
+  assert.equal(requestCacheLifetimeMs({ prompt_cache_options: { mode: "explicit" } }), 0);
+  const marker = { cache_control: { type: "ephemeral", ttl: "1h" } };
+  assert.equal(requestCacheLifetimeMs({ system: [marker] }), 60 * minute);
+  assert.equal(requestCacheLifetimeMs({ tools: [marker] }), 60 * minute);
+  assert.equal(requestCacheLifetimeMs({ tools: [{ input_schema: marker }] }), undefined);
+  assert.equal(
+    requestCacheLifetimeMs({
+      system: [marker],
+      messages: [{ content: [{ cache_control: { type: "ephemeral" } }] }],
+    }),
+    5 * minute,
+  );
+  assert.equal(requestCacheLifetimeMs({ messages: [{ content: [{ input: marker }] }] }), undefined);
+  assert.equal(requestCacheLifetimeMs({ prompt_cache_options: { ttl: "100d" } }), undefined);
+  assert.equal(requestCacheLifetimeMs(null), undefined);
 });
 
 test("unknown lifetime starts the fallback hour now, not at request start", () => {
