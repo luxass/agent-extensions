@@ -47,7 +47,7 @@ export async function runWorktreeManager(ctx: ExtensionCommandContext, exec: PiE
     const worktrees = await git.listWorktrees().catch((error) => reportWorktreeError(ui, error));
     if (!worktrees) return;
     list.refresh(worktrees);
-    const selection = await showWorktreeOverlay(ui, list);
+    const selection = await showWorktreeOverlay(ui, list, git, worktrees);
     if (!selection) return;
     if (selection.kind === "refresh") continue;
     try {
@@ -68,7 +68,7 @@ export async function runWorktreeManager(ctx: ExtensionCommandContext, exec: PiE
           await fetchOriginDialog(ui, git);
           break;
         case "remove":
-          await removeWorktreeDialog(ui, git, action.worktree);
+          await removeWorktreeDialog(ui, git, await git.recheckWorktree(action.worktree));
           break;
         case "copy": {
           const path = escapeWorktreeDisplayText(action.worktree.path);
@@ -82,8 +82,8 @@ export async function runWorktreeManager(ctx: ExtensionCommandContext, exec: PiE
         }
         case "open": {
           const { path } = action.worktree;
-          const current = (await git.listWorktrees()).find((tree) => tree.path === path);
-          if (!current || current.status === "unavailable") {
+          const current = await git.recheckWorktree(action.worktree);
+          if (current.status === "unavailable") {
             throw new Error("This checkout is no longer available. Refresh the worktree list.");
           }
           await openWorktreeInRex(exec, path);

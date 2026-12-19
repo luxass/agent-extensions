@@ -25,10 +25,46 @@ export type GitWorktree = {
   current: boolean;
   locked: boolean;
   prunable: boolean;
-  status: "clean" | "changed" | "unavailable";
+  lockReason?: string;
+  pruneReason?: string;
+  status: "loading" | "clean" | "changed" | "unavailable";
+  changes?: WorktreeChanges;
 };
 
-export type WorktreeInventoryEntry = Omit<GitWorktree, "current" | "status"> & { bare: boolean };
+type WorktreeChanges = {
+  total: number;
+  staged: number;
+  modified: number;
+  untracked: number;
+  ignored: number;
+};
+
+/** Count porcelain v1 -z records, not paths: a rename has two paths and MM is one file. */
+export function parseWorktreeChanges(output: string): WorktreeChanges | undefined {
+  const changes = { total: 0, staged: 0, modified: 0, untracked: 0, ignored: 0 };
+  const records = output.split("\0");
+  if (records.pop() !== "") return undefined;
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (!record || record.length < 4 || record[2] !== " ") return undefined;
+    const code = record.slice(0, 2);
+    changes.total++;
+    if (code === "??") changes.untracked++;
+    else if (code === "!!") changes.ignored++;
+    else if (["DD", "AU", "UD", "UA", "DU", "AA", "UU"].includes(code)) changes.modified++;
+    else {
+      if (!/^[ MADRCT][ MADRCT]$/.test(code) || code === "  ") return undefined;
+      if (code[0] !== " ") changes.staged++;
+      if (code[1] !== " ") changes.modified++;
+      if (/[RC]/.test(code) && !records[++index]) return undefined;
+    }
+  }
+  return changes;
+}
+
+export type WorktreeInventoryEntry = Omit<GitWorktree, "current" | "status" | "changes"> & {
+  bare: boolean;
+};
 
 function parseWorktreeInventory(output: string): WorktreeInventoryEntry[] {
   // NUL separates fields; an empty field ends each record. Paths can contain newlines.
@@ -51,6 +87,8 @@ function parseWorktreeInventory(output: string): WorktreeInventoryEntry[] {
           ?.slice("branch refs/heads/".length),
         primary: index === 0,
         bare,
+        lockReason: fields.find((field) => field.startsWith("locked "))?.slice(7),
+        pruneReason: fields.find((field) => field.startsWith("prunable "))?.slice(9),
         locked: fields.some((field) => field === "locked" || field.startsWith("locked ")),
         prunable: fields.some((field) => field === "prunable" || field.startsWith("prunable ")),
       };
@@ -87,44 +125,88 @@ export class GitWorktrees {
 
   private async getWorktreeInventory(): Promise<WorktreeInventoryEntry[]> {
     const result = await this.git(["worktree", "list", "--porcelain", "-z"]);
-    if (result.code !== 0)
+    if (result.code !== 0 || result.killed || result.truncated)
       throw new Error("Cannot list worktrees. Open Pi in an accessible Git repository.");
     return parseWorktreeInventory(result.stdout);
   }
 
-  private async inspectWorktree(entry: WorktreeInventoryEntry, cwd: string): Promise<GitWorktree> {
+  private async checkoutFromEntry(
+    entry: WorktreeInventoryEntry,
+    cwd: string,
+  ): Promise<GitWorktree> {
     const path = await realpath(entry.path).catch(() => undefined);
-    const current =
-      isInsideWorktree(entry.path, cwd) || (path !== undefined && isInsideWorktree(path, cwd));
-    let status: GitWorktree["status"] = "unavailable";
-    if (path !== undefined && !entry.prunable) {
-      const top = await this.git(["rev-parse", "--show-toplevel"], path);
-      if (top.code === 0 && (await realpath(gitOutputLine(top)).catch(() => undefined)) === path) {
-        // Git's non-forced remove can still delete ignored files. Treat them as changes too.
-        const result = await this.git(
-          [
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=normal",
-            "--ignored=matching",
-            "--ignore-submodules=none",
-          ],
-          path,
-        );
-        if (result.code === 0) status = result.stdout ? "changed" : "clean";
-      }
-    }
-    return { ...entry, current, status };
+    return {
+      ...entry,
+      current:
+        isInsideWorktree(entry.path, cwd) || (path !== undefined && isInsideWorktree(path, cwd)),
+      status: !path || entry.prunable ? "unavailable" : "loading",
+    };
   }
 
-  /** List the primary and linked checkouts, including locked and missing entries. */
+  /** Return the inventory before starting any per-checkout Git commands. */
   async listWorktrees(): Promise<GitWorktree[]> {
     const cwd = await realpath(this.cwd);
-    const worktrees: GitWorktree[] = [];
-    for (const entry of await this.getWorktreeInventory()) {
-      if (!entry.bare) worktrees.push(await this.inspectWorktree(entry, cwd));
+    const entries = await this.getWorktreeInventory();
+    return Promise.all(
+      entries.filter((entry) => !entry.bare).map((entry) => this.checkoutFromEntry(entry, cwd)),
+    );
+  }
+
+  private async inspectWorktree(tree: GitWorktree, signal?: AbortSignal): Promise<GitWorktree> {
+    const path = await realpath(tree.path).catch(() => undefined);
+    const unavailable = { ...tree, status: "unavailable" as const };
+    if (!path || tree.prunable || signal?.aborted) return unavailable;
+    const options = { cwd: path, signal };
+    const top = await this.exec("git", ["rev-parse", "--show-toplevel"], options);
+    if (top.code !== 0 || (await realpath(gitOutputLine(top)).catch(() => undefined)) !== path)
+      return unavailable;
+    // Non-forced removal can delete ignored files. Keep ignored directories grouped.
+    const result = await this.exec(
+      "git",
+      [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=normal",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+      ],
+      options,
+    );
+    const changes =
+      result.code === 0 && !result.killed && !result.truncated
+        ? parseWorktreeChanges(result.stdout)
+        : undefined;
+    if (!changes) return unavailable;
+    return { ...tree, status: changes.total ? "changed" : "clean", changes };
+  }
+
+  async loadWorktreeStatuses(
+    trees: GitWorktree[],
+    signal: AbortSignal,
+    update: (tree: GitWorktree) => void,
+  ) {
+    const pending = trees.values();
+    const worker = async () => {
+      for (const tree of pending) {
+        if (signal.aborted) return;
+        if (tree.status !== "loading") continue;
+        const inspected = await this.inspectWorktree(tree, signal).catch(() => ({
+          ...tree,
+          status: "unavailable" as const,
+        }));
+        if (!signal.aborted) update(inspected);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
+  async recheckWorktree(selected: GitWorktree): Promise<GitWorktree> {
+    const entry = (await this.getWorktreeInventory()).find((tree) => tree.path === selected.path);
+    if (!entry || entry.bare || entry.branch !== selected.branch || entry.head !== selected.head) {
+      throw new Error("Worktree changed since selection. Select it again.");
     }
-    return worktrees;
+    return this.inspectWorktree(await this.checkoutFromEntry(entry, await realpath(this.cwd)));
   }
 
   /** Refresh origin's remote-tracking refs without changing the checked-out branch. */
@@ -158,7 +240,7 @@ export class GitWorktrees {
     if (worktree.current) return "Cannot remove the current Pi worktree.";
     if (worktree.primary) return "Cannot remove the primary checkout.";
     if (worktree.locked) return "Cannot remove a locked worktree.";
-    if (worktree.status === "unavailable")
+    if (worktree.status === "loading" || worktree.status === "unavailable")
       return "Cannot remove a worktree whose status is unavailable.";
     if (worktree.status === "changed")
       return "Cannot remove a worktree with changed, untracked, or ignored files.";
@@ -170,13 +252,7 @@ export class GitWorktrees {
     selected: GitWorktree,
     { deleteBranch }: { deleteBranch: boolean },
   ): Promise<string | undefined> {
-    const entry = (await this.getWorktreeInventory()).find(
-      (worktree) => worktree.path === selected.path,
-    );
-    if (!entry || entry.bare || entry.branch !== selected.branch || entry.head !== selected.head) {
-      throw new Error("Worktree changed since selection. Select it again before removing it.");
-    }
-    const target = await this.inspectWorktree(entry, await realpath(this.cwd));
+    const target = await this.recheckWorktree(selected);
     const blocked = this.worktreeRemovalBlocker(target);
     if (blocked) throw new Error(blocked);
     if (!target.branch) {

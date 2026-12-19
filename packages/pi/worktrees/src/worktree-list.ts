@@ -13,12 +13,15 @@ export function worktreeBranchLabel(worktree: GitWorktree) {
 }
 
 export function worktreeStatusLabel(worktree: GitWorktree) {
+  const changes = worktree.changes;
+  const ignoredOnly = changes && changes.ignored > 0 && changes.total === changes.ignored;
   return [
     worktree.current && "current",
     worktree.primary && "primary",
     worktree.locked && "locked",
     worktree.prunable && "missing",
-    worktree.status,
+    changes?.ignored && "ignored",
+    !ignoredOnly && worktree.status,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -30,14 +33,24 @@ export class WorktreeList {
   index = 0;
   query = "";
 
+  private preferredPath?: string;
+
   refresh(worktrees: GitWorktree[]) {
-    const selectedPath = this.selected?.path;
+    this.preferredPath = this.selected?.path;
+    this.replaceRows(worktrees);
+  }
+
+  updateStatus(tree: GitWorktree) {
+    this.replaceRows(this.all.map((row) => (row.path === tree.path ? tree : row)));
+  }
+
+  private replaceRows(worktrees: GitWorktree[]) {
+    const selectedPath = this.preferredPath ?? this.selected?.path;
     this.all = worktrees;
-    this.filter(this.query);
-    this.index = Math.max(
-      0,
-      this.visible.findIndex((tree) => tree.path === selectedPath),
-    );
+    this.applyFilter();
+    const index = this.visible.findIndex((tree) => tree.path === selectedPath);
+    this.index = Math.max(0, index);
+    if (index >= 0) this.preferredPath = undefined;
   }
 
   get selected() {
@@ -45,12 +58,18 @@ export class WorktreeList {
   }
 
   move(delta: number) {
+    this.preferredPath = undefined;
     this.index = Math.max(0, Math.min(this.index + delta, this.visible.length - 1));
   }
 
   filter(query: string) {
     this.query = query;
-    const search = query.trim().toLowerCase();
+    this.preferredPath = undefined;
+    this.applyFilter();
+  }
+
+  private applyFilter() {
+    const search = this.query.trim().toLowerCase();
     this.visible = this.all.filter((tree) =>
       [worktreeBranchLabel(tree), tree.path, worktreeStatusLabel(tree)].some((value) =>
         value.toLowerCase().includes(search),

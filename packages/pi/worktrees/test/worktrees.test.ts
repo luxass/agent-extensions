@@ -14,7 +14,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 
-import { GitWorktrees, worktreeDirectoryName, type PiExec } from "../src/git-worktrees.ts";
+import {
+  GitWorktrees,
+  parseWorktreeChanges,
+  worktreeDirectoryName,
+  type PiExec,
+} from "../src/git-worktrees.ts";
 import piWorktreesExtension from "../src/index.ts";
 
 const execFileAsync = promisify(execFile);
@@ -199,6 +204,65 @@ test("fetch updates and prunes origin and creation prefers the local counterpart
   assert.equal(localBase.kind === "new" && localBase.base, "refs/heads/trunk");
 });
 
+test("count status records once, including renames, conflicts and unusual paths", () => {
+  assert.deepEqual(
+    parseWorktreeChanges("MM both\0R  new\0?? old\0?? a\nb\0!! build/\0UU merge\0"),
+    {
+      total: 5,
+      staged: 2,
+      modified: 2,
+      untracked: 1,
+      ignored: 1,
+    },
+  );
+  for (const invalid of ["?? partial", "R  missing-source\0", "XX unknown\0"]) {
+    assert.equal(parseWorktreeChanges(invalid), undefined);
+  }
+});
+
+test("show inventory first, bound status checks and discard cancelled results", async (t) => {
+  const { repo, exec } = await worktreeFixture(t);
+  let checks = 0;
+  let updates = 0;
+  const controller = new AbortController();
+  const git = new GitWorktrees(async (command, args, options) => {
+    if (args[0] === "status") {
+      checks++;
+      if (checks === 3) controller.abort();
+      else
+        await new Promise<void>((resolve) =>
+          controller.signal.addEventListener("abort", () => resolve()),
+        );
+    }
+    return exec(command, args, options);
+  }, repo);
+  const [tree] = await git.listWorktrees();
+  assert.ok(tree);
+  assert.equal(tree.status, "loading");
+  assert.equal(checks, 0);
+  assert.ok(git.worktreeRemovalBlocker({ ...tree, primary: false, current: false }));
+  await git.loadWorktreeStatuses([tree, tree, tree, tree], controller.signal, () => {
+    updates++;
+  });
+  assert.equal(checks, 3);
+  assert.equal(updates, 0);
+});
+
+test("a truncated status cannot authorize removal", async (t) => {
+  const { repo, exec, run } = await worktreeFixture(t);
+  await run(repo, "worktree", "add", "-b", "partial", "../partial");
+  const git = new GitWorktrees(async (command, args, options) => {
+    const result = await exec(command, args, options);
+    return args[0] === "status" ? { ...result, truncated: true } : result;
+  }, repo);
+  const [, target] = await git.listWorktrees();
+  assert.ok(target);
+  await assert.rejects(
+    () => git.removeWorktree(target, { deleteBranch: false }),
+    /status is unavailable/,
+  );
+});
+
 test("removal protects the current, primary, locked, missing, changed, and ignored-file checkouts", async (t) => {
   const { temp, repo, run, exec, worktrees } = await worktreeFixture(t);
   const plan = await worktrees.planWorktreeCreation({
@@ -225,7 +289,8 @@ test("removal protects the current, primary, locked, missing, changed, and ignor
 
   const [, clean] = await worktrees.listWorktrees();
   assert.ok(clean);
-  await run(repo, "worktree", "lock", plan.path);
+  await run(repo, "worktree", "lock", "--reason", "release testing", plan.path);
+  assert.equal((await worktrees.listWorktrees())[1]?.lockReason, "release testing");
   await assert.rejects(
     () => worktrees.removeWorktree(clean, { deleteBranch: true }),
     /locked worktree/,
@@ -245,6 +310,7 @@ test("removal protects the current, primary, locked, missing, changed, and ignor
   const [, missing] = await worktrees.listWorktrees();
   assert.ok(missing);
   assert.equal(missing.prunable, true);
+  assert.ok(missing.pruneReason);
   await assert.rejects(
     () => worktrees.removeWorktree(missing, { deleteBranch: true }),
     /status is unavailable/,

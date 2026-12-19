@@ -63,6 +63,36 @@ test("filter by branch, path and status without selecting a hidden checkout", ()
   assert.equal(list.selected, main);
 });
 
+test("a status filter restores the selected checkout as results arrive out of order", () => {
+  const list = new WorktreeList();
+  const dirty = { ...main, status: "changed" as const };
+  list.refresh([dirty, feature]);
+  list.filter("changed");
+  list.move(1);
+  list.refresh([
+    { ...dirty, status: "loading" },
+    { ...feature, status: "loading" },
+  ]);
+  assert.equal(list.visible.length, 0);
+  list.updateStatus(dirty);
+  assert.equal(list.selected, dirty);
+  list.updateStatus(feature);
+  assert.equal(list.selected, feature);
+});
+
+test("ignored build output alone does not appear in changed search results", () => {
+  const list = new WorktreeList();
+  const ignored = {
+    ...feature,
+    changes: { total: 3, staged: 0, modified: 0, untracked: 0, ignored: 3 },
+  };
+  list.refresh([ignored]);
+  list.filter("changed");
+  assert.equal(list.visible.length, 0);
+  list.filter("ignored");
+  assert.equal(list.selected, ignored);
+});
+
 test("display detached heads and escape terminal control characters", () => {
   assert.equal(worktreeBranchLabel({ ...feature, branch: undefined }), "detached aaaaaaaaaaaa");
   assert.equal(escapeWorktreeDisplayText("a\n\x1b[0m"), "a\\u{a}\\u{1b}[0m");
