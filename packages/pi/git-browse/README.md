@@ -48,5 +48,3 @@ Git Browse supports GitHub, GitLab, Bitbucket Cloud, Codeberg, Gitea, Forgejo, S
 Git Browse prefers the push remote, then the upstream remote, then `origin`. If several candidates remain, Pi asks you to choose. Git Browse uses local Git data and never fetches. If Git has no record of the remote branch, a path uses the remote's default branch or `HEAD` instead. With no path, the command opens the repository home page. Permanent links and detached checkouts use the current commit, even if you have not pushed it.
 
 On macOS, Git Browse uses `open`. On Linux, it uses `xdg-open`. In SSH or mosh sessions, or if the browser fails to open, Pi copies the link instead.
-
-Inspired by [Dillon Mulroy's Git Browse extension](https://github.com/dmmulroy/.dotfiles/tree/main/home/.pi/agent/extensions/git-browse) and [Snacks.gitbrowse](https://github.com/folke/snacks.nvim/blob/main/docs/gitbrowse.md).
