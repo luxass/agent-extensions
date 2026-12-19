@@ -1,6 +1,6 @@
-import { stripVTControlCharacters } from "node:util";
 import { deserialize, serialize } from "node:v8";
 
+import { chartTerminalLabel } from "./labels.ts";
 import { parseChart } from "./spec.ts";
 
 const maxCharts = 10;
@@ -11,9 +11,7 @@ const maxBytes = 8 * 1024 * 1024;
  */
 export function chartListLabel(snapshot: Buffer, index: number) {
   const chart = parseChart(deserialize(snapshot));
-  const title = stripVTControlCharacters(chart.title ?? "")
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
-    .trim();
+  const title = chartTerminalLabel(chart.title ?? "");
   const fallback =
     "panels" in chart
       ? `Dashboard · ${chart.panels.length} ${chart.panels.length === 1 ? "panel" : "panels"}`

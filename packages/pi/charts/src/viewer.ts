@@ -14,6 +14,15 @@ import {
 
 import { parseChart } from "./spec.ts";
 
+type ChartSettings = ReturnType<ExtensionAPI["getSettings"]> & {
+  charts?: { inspection?: unknown };
+};
+
+async function loadChartInspection({ charts }: ChartSettings) {
+  if (charts?.inspection === "values") return (await import("./navigation.ts")).chartNavigation;
+  return undefined;
+}
+
 async function saveChart(
   ctx: ExtensionContext,
   chart: ReturnType<typeof parseChart>,
@@ -54,7 +63,10 @@ export async function showChart(
     const charts =
       "history" in source ? source : { chart: structuredClone(parseChart(source.input)) };
     const count = "history" in charts ? charts.history.length : 0;
-    const { renderChart } = await import("./render.ts");
+    const [{ renderChart }, inspect] = await Promise.all([
+      import("./render.ts"),
+      loadChartInspection(pi.getSettings?.() ?? {}),
+    ]);
     lifetime.throwIfAborted();
     function open(index: number) {
       const chart =
@@ -68,12 +80,13 @@ export async function showChart(
     const save = await ctx.ui.custom<boolean>((tui, theme, keys, done) => {
       const close = () => done(false);
       lifetime.addEventListener("abort", close, { once: true });
+      let inspection: ReturnType<NonNullable<typeof inspect>> | undefined;
       let picture: Image | undefined;
       let height = 0;
       let displayed: string | undefined;
       return {
         render(width) {
-          const rows = Math.max(1, tui.terminal.rows - 6);
+          const rows = Math.max(1, tui.terminal.rows - (inspection ? 8 : 6));
           if (!picture || height !== rows || displayed !== current.png) {
             height = rows;
             displayed = current.png;
@@ -84,34 +97,55 @@ export async function showChart(
               { maxWidthCells: 136, maxHeightCells: rows, imageId: picture?.getImageId() },
             );
           }
-          const hints = [
-            count > 1 && `Chart ${current.index + 1}/${count}`,
-            count > 1 && "← older · → newer",
-            count > 0 && "s save",
-            "Esc or q to close",
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          return [...picture.render(width), theme.fg("dim", truncateToWidth(hints, width))];
+          const position = count > 1 && `Chart ${current.index + 1}/${count}`;
+          const saveHint = count > 0 && "s save";
+          const dim = (...parts: (string | false)[]) =>
+            theme.fg("dim", truncateToWidth(parts.filter(Boolean).join(" · "), width));
+          if (inspection) {
+            const { status, value, help } = inspection.footer();
+            return [
+              ...picture.render(width),
+              dim(position, status),
+              theme.fg("accent", truncateToWidth(value, width)),
+              dim("Esc back", help, saveHint, "q close"),
+            ];
+          }
+          return [
+            ...picture.render(width),
+            dim(
+              position,
+              count > 1 && "← older · → newer",
+              inspect !== undefined && "Enter inspect",
+              saveHint,
+              position && inspect ? "Esc/q" : "Esc or q to close",
+            ),
+          ];
         },
         invalidate: () => picture?.invalidate(),
         handleInput(data) {
           if (isKeyRelease(data) || lifetime.aborted) return;
-          if (keys.matches(data, "tui.select.cancel") || matchesKey(data, "q")) return close();
+          if (matchesKey(data, "q")) return close();
           if (count > 0 && matchesKey(data, "s")) return done(true);
-          if (count > 1 && (matchesKey(data, Key.left) || matchesKey(data, Key.right))) {
+          if (keys.matches(data, "tui.select.cancel")) {
+            if (!inspection) return close();
+            inspection = undefined;
+          } else if (inspection) {
+            if (!inspection.move(data)) return;
+          } else if (inspect && keys.matches(data, "tui.select.confirm")) {
+            inspection = inspect(current.chart);
+          } else if (count > 1 && (matchesKey(data, Key.left) || matchesKey(data, Key.right))) {
             const next = current.index + (matchesKey(data, Key.left) ? 1 : -1);
             if (next < 0 || next >= count) return;
             try {
               current = open(next);
-              tui.requestRender();
             } catch {
-              ctx.ui.notify(
+              return ctx.ui.notify(
                 `Cannot display chart ${next + 1}. Keeping the current chart.`,
                 "warning",
               );
             }
-          }
+          } else return;
+          tui.requestRender();
         },
         dispose: () => lifetime.removeEventListener("abort", close),
       };

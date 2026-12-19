@@ -20,9 +20,11 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
   setCapabilities({ ...capabilities, images: "kitty" });
 
   const events = createEventBus();
+  const settings: { charts?: unknown } = {};
   const shutdown = new Set<() => void>();
   registerChartsApi({
     events,
+    getSettings: () => settings,
     on(name: string, handler: () => void) {
       assert.equal(name, "session_shutdown");
       shutdown.add(handler);
@@ -39,7 +41,9 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
     fg: (_key: string, text: string) => text,
   } as unknown as Theme;
   const keys = {
-    matches: (data: string, key: string) => data === "cancel" && key === "tui.select.cancel",
+    matches: (data: string, key: string) =>
+      (data === "cancel" && key === "tui.select.cancel") ||
+      (data === "confirm" && key === "tui.select.confirm"),
   };
   const ctx = {
     mode: "tui",
@@ -51,7 +55,7 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
         const terminal = { rows: 35 };
         let closed = false;
         const view = await factory(
-          { terminal } as TUI,
+          { terminal, requestRender() {} } as unknown as TUI,
           theme,
           keys as KeybindingsManager,
           (save) => {
@@ -66,7 +70,7 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
     },
   } as unknown as ExtensionContext;
   t.after(() => assert.equal(shutdown.size, 0));
-  return { api, ctx, shutdown };
+  return { api, ctx, shutdown, settings };
 }
 
 test("show uses the host theme and resizes one temporary image until cancel or q", async (t) => {
@@ -84,7 +88,7 @@ test("show uses the host theme and resizes one temporary image until cancel or q
       assert.ok(lines.length <= rows);
       assert.ok(lines[0]?.includes("\u001b_G"));
       assert.ok(lines[0]?.includes(prefix));
-      assert.match(lines.at(-1)!, /Esc or q/);
+      assert.equal(lines.at(-1), "Esc or q to close");
     }
     assert.doesNotMatch(view.render(90).at(-1)!, /s save|older|newer/);
     view.handleInput?.("\u001b[D");
@@ -96,6 +100,75 @@ test("show uses the host theme and resizes one temporary image until cancel or q
   assert.equal(await api.show(ctx, spec), true);
   key = "q";
   assert.equal(await api.show(ctx, spec), true);
+});
+
+test("missing, off and invalid inspection settings leave Enter inactive", async (t) => {
+  const { api, ctx, settings } = setup(t, (view) => {
+    const original = view.render(90);
+    assert.doesNotMatch(original.at(-1)!, /inspect/);
+    view.handleInput?.("confirm");
+    assert.deepEqual(view.render(90), original);
+    view.handleInput?.("cancel");
+  });
+  for (const charts of [
+    undefined,
+    null,
+    true,
+    {},
+    { inspection: "off" },
+    { inspection: "typo" },
+    { inspection: true },
+  ]) {
+    settings.charts = charts;
+    assert.equal(await api.show(ctx, spec), true);
+  }
+});
+
+test("show inspects observations, series and dashboard panels only after confirmation", async (t) => {
+  const { api, ctx, settings } = setup(t, (view) => {
+    const lines = () => view.render(90);
+    const value = () => lines().at(-2);
+    const original = lines();
+    assert.match(original.at(-1)!, /Enter inspect/);
+    view.handleInput?.("\u001b[C");
+    assert.deepEqual(lines(), original);
+    view.handleInput?.("confirm");
+    assert.match(lines().at(-1)!, /Esc back/);
+    assert.doesNotMatch(lines().at(-1)!, /s save|older|newer/);
+    view.handleInput?.("s");
+    assert.equal(value(), "1/2  Reader · 3 seconds");
+    view.handleInput?.("\u001b[C");
+    assert.equal(value(), "2/2  Parser · 5 seconds");
+    assert.equal(lines()[0], original[0]);
+    view.handleInput?.("\u001b[B");
+    assert.equal(value(), "2/2  Parser · 1 second");
+    view.handleInput?.("\t");
+    assert.equal(value(), "1/2  X · 9");
+    view.handleInput?.("\u001b[Z");
+    assert.equal(value(), "2/2  Parser · 5 seconds");
+    view.handleInput?.("cancel");
+    assert.deepEqual(lines(), original);
+    view.handleInput?.("confirm");
+    assert.equal(value(), "1/2  Reader · 3 seconds");
+    view.handleInput?.("q");
+  });
+  settings.charts = { inspection: "values" };
+  assert.equal(
+    await api.show(ctx, {
+      panels: [
+        {
+          x: ["Reader", "Parser"],
+          yAxis: { format: "duration" },
+          marks: [
+            { type: "bar", y: [3, 5] },
+            { type: "bar", y: [2, 1] },
+          ],
+        },
+        { marks: [{ type: "pie", labels: ["X", "Y"], values: [9, 3] }] },
+      ],
+    }),
+    true,
+  );
 });
 
 test("show skips rendering outside image terminals and rejects invalid charts in the TUI", async (t) => {
