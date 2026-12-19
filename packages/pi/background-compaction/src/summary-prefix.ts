@@ -17,7 +17,7 @@ type SummaryStream = NonNullable<Parameters<typeof compact>[7]>;
 function summaryRoute(api: string) {
   switch (api) {
     case "cliproxyapi-codex-responses":
-      // Crow's environment override takes precedence over the request transport.
+      // The adapter's environment override takes precedence over the request transport.
       if (process.env.CLIPROXYAPI_TRANSPORT && process.env.CLIPROXYAPI_TRANSPORT !== "sse")
         return undefined;
       return "codex";

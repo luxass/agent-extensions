@@ -3,7 +3,8 @@ import { test } from "node:test";
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { cacheLifetimeMs, idleAnchor, idleWindow } from "../src/cache-window.ts";
+import { cacheLifetimeMs, idleWindow } from "../src/cache-window.ts";
+import { idleAnchor } from "../src/idle-compaction.ts";
 
 const minute = 60_000;
 

@@ -1,15 +1,6 @@
-import { basename, dirname } from "node:path";
-
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const minute = 60_000;
-const contextChanges = new Set([
-  "message",
-  "custom_message",
-  "compaction",
-  "branch_summary",
-  "context_edit",
-]);
 
 export function cacheLifetimeMs(ctx: ExtensionContext): number | undefined {
   // Pi defaults to short. Treat an explicit opt-out as disabled, not an unknown TTL.
@@ -35,46 +26,13 @@ export function idleWindow(
   return { start, expires };
 }
 
-// Pi has no job registry. Mirror pi-subagents' session-wide, last-record-per-agent state.
-function hasActiveSubagents({ sessionManager }: ExtensionContext): boolean {
-  const sessionId = sessionManager.getSessionId();
-  const active = new Set<string>();
-  for (const entry of sessionManager.getEntries()) {
-    if (entry.type !== "custom" || entry.customType !== "subagents-record") continue;
-    const record = entry.data as { sessionId: string; id: string; status: string } | undefined;
-    if (record?.sessionId !== sessionId) continue;
-    if (["queued", "running", "stopping"].includes(record.status)) active.add(record.id);
-    else active.delete(record.id);
-  }
-  return active.size > 0;
-}
-
-export function idleAnchor(ctx: ExtensionContext): string | undefined {
-  const { model, sessionManager } = ctx;
-  if (!model || ctx.hasPendingMessages()) return undefined;
-  // A child of an in-memory session has no parent file, but still lives in subagents/<id>.
-  if (
-    sessionManager.getHeader()?.parentSession ||
-    basename(dirname(sessionManager.getSessionDir())) === "subagents"
-  )
-    return undefined;
-
-  const entry = sessionManager.getBranch().findLast((item) => contextChanges.has(item.type));
-  if (entry?.type !== "message" || entry.message.role !== "assistant") return undefined;
-  const message = entry.message;
-  if (
-    message.stopReason !== "stop" ||
-    message.errorMessage ||
-    message.content?.some((part) => part.type === "toolCall") ||
-    message.provider !== model.provider ||
-    message.model !== model.id ||
-    !message.usage
-  )
-    return undefined;
-
-  const { input, cacheRead, cacheWrite } = message.usage;
-  if (![input, cacheRead, cacheWrite].every((count) => Number.isSafeInteger(count) && count >= 0))
-    return undefined;
-  if (input + cacheRead + cacheWrite < 200_000 || hasActiveSubagents(ctx)) return undefined;
-  return entry.id;
+export function canPrepareWhileWarm(
+  lifetime: number | undefined,
+  started: number,
+  idleExpiry?: number,
+) {
+  // With caching disabled Pi can still summarize using its standard prompt.
+  if (lifetime === 0) return idleExpiry === undefined;
+  const expires = idleExpiry ?? started + (lifetime ?? 5 * minute);
+  return Date.now() <= expires - 30_000;
 }

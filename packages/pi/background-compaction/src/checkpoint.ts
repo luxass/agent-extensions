@@ -5,28 +5,79 @@ import {
   prepareBranchEntries,
 } from "@earendil-works/pi-coding-agent";
 
+import type { Schedule } from "./scheduling.ts";
+
 type Preparation = Parameters<typeof compact>[0];
 
-export function preparationStart(threshold: number, cycleStart = 0) {
-  const remaining = Math.max(0, threshold - cycleStart);
-  return Math.ceil(threshold - Math.min(60_000, remaining / 2));
+export interface Checkpoint {
+  ids: string[];
+  model: string;
+  threshold: number;
+  keepRecentTokens: number;
+  covered: number;
+  idle: boolean;
 }
 
-export function firstPromptTokens(branch: SessionEntry[], model: string) {
-  const start = branch.findLastIndex((entry) => entry.type === "compaction");
-  for (let i = start + 1; i < branch.length; i++) {
-    const entry = branch[i];
-    if (entry?.type !== "message" || entry.message.role !== "assistant") continue;
-    const { provider, model: id, stopReason, usage } = entry.message;
-    if (`${provider}/${id}` !== model || stopReason === "aborted" || stopReason === "error")
-      continue;
-    const input = usage.input + usage.cacheRead + usage.cacheWrite;
-    if (input > 0) return input;
-  }
-  return 0;
+export function validCheckpoint(
+  checkpoint: Checkpoint,
+  branch: SessionEntry[],
+  model: string,
+  schedule: Schedule,
+  tokens: number,
+) {
+  return (
+    schedule.settings.enabled &&
+    checkpoint.model === model &&
+    checkpoint.threshold === schedule.threshold &&
+    checkpoint.keepRecentTokens === schedule.settings.keepRecentTokens &&
+    tokens - checkpoint.covered <= Math.floor(checkpoint.threshold * 0.4) &&
+    unchangedPrefix(checkpoint.ids, branch)
+  );
 }
 
-export function unchangedPrefix(ids: string[], branch: SessionEntry[]) {
+export function createCheckpoint(
+  branch: SessionEntry[],
+  model: string,
+  schedule: Schedule,
+  tokens: number,
+  idle: boolean,
+) {
+  const last = branch.findLast(
+    (entry) => entry.type === "message" && entry.message.role === "assistant",
+  );
+  const anchor =
+    last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
+  if (
+    anchor &&
+    (`${anchor.provider}/${anchor.model}` !== model ||
+      anchor.stopReason === "aborted" ||
+      anchor.stopReason === "error")
+  )
+    return undefined;
+  const usage = anchor?.usage;
+  const measured = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
+  const keepResponse = !idle && measured > 0;
+  const covered = keepResponse ? measured : tokens;
+  if (tokens - covered > schedule.threshold * 0.4) return undefined;
+  const preparation = prepareCheckpoint(
+    branch,
+    schedule.settings,
+    tokens,
+    keepResponse ? last?.id : undefined,
+  );
+  if (!preparation) return undefined;
+  const checkpoint: Checkpoint = {
+    ids: branch.map((entry) => entry.id),
+    model,
+    threshold: schedule.threshold,
+    keepRecentTokens: schedule.settings.keepRecentTokens,
+    covered,
+    idle,
+  };
+  return { checkpoint, preparation, anchorId: last?.id ?? branch.at(-1)?.id };
+}
+
+function unchangedPrefix(ids: string[], branch: SessionEntry[]) {
   return (
     ids.every((id, index) => branch[index]?.id === id) &&
     branch
