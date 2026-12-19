@@ -96,7 +96,7 @@ Pi Charts keeps up to 10 specifications in memory, newest first, with an 8 MiB t
 
 When there is more than one chart, the footer shows your position, for example `Chart 2/6`. Press ← for an older chart or → for a newer one. The order stays fixed while the viewer is open. The keys stop at the oldest and newest charts.
 
-Press `s` in the viewer and enter a new filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the chart you are viewing. Pi Charts never overwrites an existing file. Temporary dashboards opened with `charts.show()` do not offer saving.
+Press `s` in the viewer and enter a new filename ending in `.png` or `.svg`. Relative paths start in Pi's working directory. The file contains the chart you are viewing, without any selection highlight. Pi Charts never overwrites an existing file. Temporary dashboards opened with `charts.show()` do not offer saving.
 
 ### Inspect values (optional)
 
@@ -112,6 +112,7 @@ Inspection is off by default. To enable it, add this entry to `~/.pi/agent/setti
 
 - `"off"` (default): Enter does nothing in the viewer. The arrow keys switch charts.
 - `"values"`: Press Enter to read the selected value below the chart without changing the image.
+- `"highlight"`: Press Enter to read the value and highlight it on the chart. Esc restores the original image.
 
 This setting applies to `/chart`, `/charts` and temporary `charts.show()` dashboards. In the `/charts` list, Enter always opens the selected chart. Once you start inspecting, the footer shows an observation such as `2/4  Parser · 5 seconds`. Missing values read `No data`.
 
@@ -119,6 +120,8 @@ This setting applies to `/chart`, `/charts` and temporary `charts.show()` dashbo
 - Up and Down switch marks. When possible, the viewer keeps the same x value.
 - Tab and Shift+Tab switch dashboard panels.
 - Esc returns to the full chart. Press Esc again or `q` at any time to close the viewer.
+
+In `"highlight"` mode, the other bars dim as you move between bars. A gap in a line has no point marker. Only the viewer draws highlights. Inline images and `charts.render()` stay unchanged.
 
 ## Render from another Pi extension
 

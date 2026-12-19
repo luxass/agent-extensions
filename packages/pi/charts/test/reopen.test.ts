@@ -172,6 +172,7 @@ test("arrow keys browse a fixed history and save the visible chart, not the star
       press("\r");
       assert.match(lines().at(-3)!, /Chart 2\/3 · Middle/);
       assert.match(lines().at(-2)!, /1\/2  0 · 20/);
+      assert.notEqual(lines()[0], middle[0]);
       assert.doesNotMatch(lines().at(-1)!, /older|newer/);
       press("\u001b[C");
       assert.match(lines().at(-2)!, /2\/2  1 · 21/);
@@ -202,7 +203,7 @@ test("arrow keys browse a fixed history and save the visible chart, not the star
   });
   await reopen("2");
   assert.deepEqual(notices, []);
-  settings.charts = { inspection: "values" };
+  settings.charts = { inspection: "highlight" };
   await reopen("2");
   assert.match(notices.at(-1)!, /Saved/);
   const block = first.content[0];

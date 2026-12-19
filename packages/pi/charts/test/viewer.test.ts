@@ -171,6 +171,29 @@ test("show inspects observations, series and dashboard panels only after confirm
   );
 });
 
+test("only highlight mode changes the image and only during inspection", async (t) => {
+  let mode = "highlight";
+  const { api, ctx, settings } = setup(t, (view) => {
+    const lines = () => view.render(90);
+    const original = lines();
+    view.handleInput?.("confirm");
+    assert.match(lines().at(-2)!, /1\/2  0 · 1/);
+    const first = lines()[0];
+    assert.equal(first !== original[0], mode === "highlight");
+    view.handleInput?.("\u001b[C");
+    assert.match(lines().at(-2)!, /2\/2  1 · 3/);
+    assert.equal(lines()[0] !== first, mode === "highlight");
+    view.handleInput?.("cancel");
+    assert.deepEqual(lines(), original);
+    view.handleInput?.("cancel");
+  });
+  settings.charts = { inspection: mode };
+  assert.equal(await api.show(ctx, spec), true);
+  mode = "values";
+  settings.charts = { inspection: mode };
+  assert.equal(await api.show(ctx, spec), true);
+});
+
 test("show skips rendering outside image terminals and rejects invalid charts in the TUI", async (t) => {
   const { api, ctx } = setup(t);
   const invalid = { ...spec, x: ["only one"] };

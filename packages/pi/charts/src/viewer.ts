@@ -20,6 +20,7 @@ type ChartSettings = ReturnType<ExtensionAPI["getSettings"]> & {
 
 async function loadChartInspection({ charts }: ChartSettings) {
   if (charts?.inspection === "values") return (await import("./navigation.ts")).chartNavigation;
+  if (charts?.inspection === "highlight") return (await import("./highlight.ts")).inspectChart;
   return undefined;
 }
 
@@ -87,11 +88,12 @@ export async function showChart(
       return {
         render(width) {
           const rows = Math.max(1, tui.terminal.rows - (inspection ? 8 : 6));
-          if (!picture || height !== rows || displayed !== current.png) {
+          const png = inspection && "png" in inspection ? inspection.png : current.png;
+          if (!picture || height !== rows || displayed !== png) {
             height = rows;
-            displayed = current.png;
+            displayed = png;
             picture = new Image(
-              current.png,
+              png,
               "image/png",
               { fallbackColor: (text) => theme.fg("muted", text) },
               { maxWidthCells: 136, maxHeightCells: rows, imageId: picture?.getImageId() },
@@ -132,7 +134,7 @@ export async function showChart(
           } else if (inspection) {
             if (!inspection.move(data)) return;
           } else if (inspect && keys.matches(data, "tui.select.confirm")) {
-            inspection = inspect(current.chart);
+            inspection = inspect(current.chart, ctx.ui.theme);
           } else if (count > 1 && (matchesKey(data, Key.left) || matchesKey(data, Key.right))) {
             const next = current.index + (matchesKey(data, Key.left) ? 1 : -1);
             if (next < 0 || next >= count) return;
