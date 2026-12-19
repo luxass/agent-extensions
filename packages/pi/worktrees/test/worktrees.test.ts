@@ -6,12 +6,42 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+  ExtensionUIContext,
+  Theme,
+} from "@earendil-works/pi-coding-agent";
+import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 
 import { GitWorktrees, worktreeDirectoryName, type PiExec } from "../src/git-worktrees.ts";
 import piWorktreesExtension from "../src/index.ts";
 
 const execFileAsync = promisify(execFile);
+
+function overlayInput(keys: () => string[]): ExtensionUIContext["custom"] {
+  return (factory, options) =>
+    new Promise((resolve, reject) => {
+      assert.equal(options?.overlay, true);
+      const tui = { requestRender() {} } as TUI;
+      let finished = false;
+      const overlay = factory(
+        tui,
+        {} as Theme,
+        getKeybindings() as Parameters<typeof factory>[2],
+        (value) => {
+          finished = true;
+          resolve(value);
+        },
+      );
+      Promise.resolve(overlay)
+        .then((component) => {
+          for (const key of keys()) component.handleInput?.(key);
+          assert.ok(finished, "The overlay did not finish");
+        })
+        .catch(reject);
+    });
+}
 
 async function worktreeFixture(t: TestContext) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), "pi-worktrees-")));
@@ -52,7 +82,7 @@ async function worktreeFixture(t: TestContext) {
   await writeFile(join(repo, ".gitignore"), "*.ignored\n");
   await run(repo, "add", ".gitignore");
   await run(repo, "commit", "-m", "Initial commit");
-  return { temp, repo, exec, run, worktrees: new GitWorktrees(exec, repo, "") };
+  return { temp, repo, exec, run, worktrees: new GitWorktrees(exec, repo, "", "") };
 }
 
 test("creation uses the sibling layout and default base, including from a linked checkout", async (t) => {
@@ -71,7 +101,7 @@ test("creation uses the sibling layout and default base, including from a linked
   assert.equal(await run(plan.path, "symbolic-ref", "--short", "HEAD"), branch);
   assert.equal(await run(plan.path, "rev-parse", "HEAD"), main);
 
-  const linked = new GitWorktrees(exec, plan.path, "");
+  const linked = new GitWorktrees(exec, plan.path, "", "");
   const explicit = await linked.planWorktreeCreation({
     branch: "review",
     directory: "review name",
@@ -92,7 +122,7 @@ test("creation reuses an existing local branch and handles .bare and WT_DIR layo
   await mkdir(root);
   await run(repo, "clone", "--bare", repo, join(root, ".bare"));
   await writeFile(join(root, ".git"), "gitdir: ./.bare\n");
-  const bare = new GitWorktrees(exec, root, "");
+  const bare = new GitWorktrees(exec, root, "", "");
   assert.deepEqual(await bare.listWorktrees(), []);
   await run(root, "branch", "existing");
   const plan = await bare.planWorktreeCreation({
@@ -109,7 +139,7 @@ test("creation reuses an existing local branch and handles .bare and WT_DIR layo
     [[plan.path, false]],
   );
 
-  const override = new GitWorktrees(exec, plan.path, "../custom worktrees");
+  const override = new GitWorktrees(exec, plan.path, "../custom worktrees", "");
   assert.equal(
     (await override.planWorktreeCreation({ branch: "next", directory: "next", base: "" })).path,
     join(root, "custom worktrees", "next"),
@@ -181,7 +211,7 @@ test("removal protects the current, primary, locked, missing, changed, and ignor
   await mkdir(subdir);
   const alias = join(temp, "alias");
   await symlink(subdir, alias);
-  const fromTopic = new GitWorktrees(exec, alias, "");
+  const fromTopic = new GitWorktrees(exec, alias, "", "");
   const [primary, current] = await fromTopic.listWorktrees();
   assert.ok(primary && current);
   await assert.rejects(
@@ -284,13 +314,9 @@ test("the slash command requires final removal confirmation and keeps the branch
   assert.ok(handler);
   let selections = 0;
   let confirmRemoval = false;
-  const ui: Pick<ExtensionCommandContext["ui"], "select" | "notify"> = {
+  const ui: Pick<ExtensionCommandContext["ui"], "custom" | "select" | "notify"> = {
+    custom: overlayInput(() => (selections++ === 0 ? ["\x1b[B", "\r"] : ["\x1b"])),
     select: async (title, choices) => {
-      if (title.startsWith("Worktrees:")) {
-        if (selections++ > 0) return undefined;
-        assert.ok(choices.some((choice) => choice.includes("main [current, primary, clean]")));
-        return choices.find((choice) => choice.startsWith("topic [clean]"));
-      }
       assert.equal(choices[0], "Cancel");
       if (title.startsWith("Checkout:")) {
         assert.ok(choices.includes("Copy worktree path"));
@@ -368,15 +394,13 @@ test("GitHub creation uses the issue suggestion and asks before fetching a PR", 
   let selected = false;
   const ui: Pick<
     ExtensionCommandContext["ui"],
-    "select" | "notify" | "input" | "confirm" | "setStatus"
+    "custom" | "notify" | "input" | "confirm" | "setStatus"
   > = {
-    select: async (_title, choices) => {
-      if (selected) return undefined;
+    custom: overlayInput(() => {
+      if (selected) return ["\x1b"];
       selected = true;
-      return choices.find((choice) =>
-        choice.startsWith(kind === "issue" ? "Create from GitHub issue" : "Create from GitHub PR"),
-      );
-    },
+      return [kind === "issue" ? "i" : "p"];
+    }),
     input: async (title) => (title.includes("number in origin") ? "42" : ""),
     confirm: async (title) => (title === "Fetch pull request head?" ? fetchApproved : true),
     notify: (message, level) => {

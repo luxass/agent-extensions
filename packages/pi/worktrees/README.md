@@ -14,7 +14,20 @@ To try the local package from the workspace root, run `pi --no-extensions -e ./p
 
 ## Use
 
-Run `/worktrees` in the Pi terminal. The list shows each checkout's branch, path, and status. Press Escape to cancel.
+Run `/worktrees` in the Pi terminal. The overlay shows each checkout's branch and status, with the selected path below the list.
+
+| Key                        | Action                                                                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| ↑ / ↓, Page Up / Page Down | Move through checkouts.                                                                  |
+| /                          | Filter by branch, path, or status. Press Enter to keep the filter or Escape to clear it. |
+| Enter                      | Show actions for the selected checkout.                                                  |
+| n / i / p                  | Create a checkout manually, from an issue, or from a pull request.                       |
+| f / r                      | Fetch origin or refresh the list.                                                        |
+| y / o                      | Copy the path or open Pi in Rex, when available.                                         |
+| d                          | Review removal options. Nothing is removed until you confirm.                            |
+| q / Escape                 | Close the overlay. Escape clears a filter first.                                         |
+
+### Create or update a checkout
 
 | Action                   | Result                                                                                                                             |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -27,6 +40,23 @@ Run `/worktrees` in the Pi terminal. The list shows each checkout's branch, path
 You can edit the suggested branch and folder before creation. For a new branch, leave the base blank to use the default branch. Manual and issue creation do not fetch.
 
 For a repository at `~/dev/app`, the branch `feature/search` defaults to `~/dev/app.worktrees/feature-search`. Linked checkouts use the same parent folder. For a repository with a shared `.bare` directory, new checkouts go next to `.bare`. Set `WT_DIR` to override the parent folder. Relative paths start at Pi's working directory.
+
+### Use a custom creator
+
+By default, Pi runs `git worktree add`. To replace that step, set `PI_WORKTREE_CREATOR` to the absolute path of an executable you trust. For example, in Fish:
+
+```fish
+set -x PI_WORKTREE_CREATOR "$HOME/bin/create-worktree"
+```
+
+Pi shows the executable before you confirm. It runs the executable directly from the session directory, with four separate arguments:
+
+1. `new` or `existing`.
+2. The absolute destination path.
+3. The local branch name.
+4. The full commit ID of the new branch's base or the existing branch's tip.
+
+The executable must create the checkout and exit with status zero. Pi verifies the registered path, branch, and commit. If the script fails or verification fails, inspect the destination before retrying. Pi does not retry with Git or delete files left by the script.
 
 ### Open a checkout
 

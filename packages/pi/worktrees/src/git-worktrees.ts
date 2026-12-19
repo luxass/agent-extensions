@@ -1,12 +1,20 @@
-import { lstat, mkdir, realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import {
+  gitFailureDetail,
+  gitOutputLine,
+  WorktreeCreation,
+  type WorktreeCreationInput,
+  type WorktreeCreationPlan,
+} from "./worktree-creation.ts";
+
+export { worktreeDirectoryName, type WorktreeCreationPlan } from "./worktree-creation.ts";
+
 /** Pi's command runner, passed in so tests can stub Git, gh, and Rex. */
 export type PiExec = ExtensionAPI["exec"];
-
-type PiExecResult = Awaited<ReturnType<PiExec>>;
 
 /** A checkout from Git's inventory, with its local file status. */
 export type GitWorktree = {
@@ -20,22 +28,7 @@ export type GitWorktree = {
   status: "clean" | "changed" | "unavailable";
 };
 
-type WorktreeInventoryEntry = Omit<GitWorktree, "current" | "status"> & { bare: boolean };
-/** A validated checkout to create, shown to the user before Git changes anything. */
-export type WorktreeCreationPlan = { path: string; branch: string } & (
-  | { kind: "existing" }
-  | { kind: "new"; base: string; commit: string }
-);
-
-/** Git's one-line stdout without its trailing newline. */
-function gitOutputLine(result: PiExecResult): string {
-  return result.stdout.replace(/\n$/, "");
-}
-
-/** Git's error text for a failed command, or its exit code when stderr is empty. */
-function gitFailureDetail(result: PiExecResult): string {
-  return result.stderr.trim() || `Git exit ${result.code}`;
-}
+export type WorktreeInventoryEntry = Omit<GitWorktree, "current" | "status"> & { bare: boolean };
 
 function parseWorktreeInventory(output: string): WorktreeInventoryEntry[] {
   // NUL separates fields; an empty field ends each record. Paths can contain newlines.
@@ -69,36 +62,23 @@ function isInsideWorktree(path: string, cwd: string): boolean {
   return suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
 }
 
-/**
- * Turn nested branch names into a single sibling folder name.
- */
-export function worktreeDirectoryName(branch: string): string {
-  return branch
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-async function requireUnusedWorktreePath(path: string): Promise<void> {
-  try {
-    await lstat(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  throw new Error(`Worktree destination already exists: ${path}`);
-}
-
 /** Run Git from the Pi session's directory without changing the process directory. */
 export class GitWorktrees {
   private readonly exec: PiExec;
   private readonly cwd: string;
-  private readonly directoryOverride: string | undefined;
+  private readonly creation: WorktreeCreation;
+  readonly creator: string | undefined;
 
-  constructor(exec: PiExec, cwd: string, directoryOverride = process.env.WT_DIR) {
+  constructor(
+    exec: PiExec,
+    cwd: string,
+    directoryOverride = process.env.WT_DIR,
+    creator = process.env.PI_WORKTREE_CREATOR,
+  ) {
     this.exec = exec;
     this.cwd = cwd;
-    this.directoryOverride = directoryOverride;
+    this.creator = creator || undefined;
+    this.creation = new WorktreeCreation(exec, cwd, directoryOverride);
   }
 
   private git(args: string[], cwd = this.cwd) {
@@ -163,90 +143,14 @@ export class GitWorktrees {
       );
   }
 
-  private async getWorktreeDirectory(): Promise<string> {
-    if (this.directoryOverride) return resolve(this.cwd, this.directoryOverride);
-    const common = await this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    if (common.code !== 0) throw new Error("Cannot find the shared Git directory.");
-    const commonDirectory = gitOutputLine(common);
-    if (basename(commonDirectory) === ".bare") return dirname(commonDirectory);
-    if (basename(commonDirectory) === ".git") return `${dirname(commonDirectory)}.worktrees`;
-    const top = await this.git(["rev-parse", "--show-toplevel"]);
-    if (top.code !== 0)
-      throw new Error("Cannot find the worktree directory. Set WT_DIR to choose a directory.");
-    return `${gitOutputLine(top)}.worktrees`;
-  }
-
-  private async hasRef(ref: string): Promise<boolean> {
-    return (await this.git(["show-ref", "--verify", "--quiet", ref])).code === 0;
-  }
-
-  private async defaultWorktreeBase(): Promise<string> {
-    const originHead = await this.git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-    if (originHead.code === 0) {
-      const remote = originHead.stdout.trim();
-      const local = `refs/heads/${remote.slice("refs/remotes/origin/".length)}`;
-      return remote.startsWith("refs/remotes/origin/") && (await this.hasRef(local))
-        ? local
-        : remote;
-    }
-    for (const branch of ["main", "master"]) {
-      for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
-        if (await this.hasRef(ref)) return ref;
-      }
-    }
-    const currentBranch = await this.git(["symbolic-ref", "--quiet", "HEAD"]);
-    return currentBranch.code === 0 ? currentBranch.stdout.trim() : "refs/heads/main";
-  }
-
   /** Validate the destination and resolve the base commit before the user confirms creation. */
-  async planWorktreeCreation({
-    branch,
-    directory,
-    base,
-  }: {
-    branch: string;
-    directory: string;
-    base: string;
-  }): Promise<WorktreeCreationPlan> {
-    // check-ref-format --branch expands @{-1}; require the literal name back from Git.
-    if (!branch || branch.startsWith("-") || branch.includes("\0"))
-      throw new Error("Invalid worktree branch name.");
-    const check = await this.git(["check-ref-format", "--branch", branch]);
-    if (check.code !== 0 || check.stdout !== `${branch}\n`)
-      throw new Error(`Invalid worktree branch name: ${branch}`);
-    if (
-      !directory ||
-      [".", "..", ".git", ".bare"].includes(directory.toLowerCase()) ||
-      /[/\\\p{Cc}]/u.test(directory)
-    ) {
-      throw new Error("Invalid worktree directory. Enter one folder name, not a path.");
-    }
-    const path = join(await this.getWorktreeDirectory(), directory);
-    await requireUnusedWorktreePath(path);
-    if (await this.hasRef(`refs/heads/${branch}`)) return { kind: "existing", path, branch };
-
-    base ||= await this.defaultWorktreeBase();
-    if (base.includes("\0")) throw new Error("Invalid worktree base revision.");
-    const result = await this.git([
-      "rev-parse",
-      "--verify",
-      "--end-of-options",
-      `${base}^{commit}`,
-    ]);
-    if (result.code !== 0) throw new Error(`Worktree base does not resolve to a commit: ${base}`);
-    return { kind: "new", path, branch, base, commit: result.stdout.trim() };
+  planWorktreeCreation(input: WorktreeCreationInput): Promise<WorktreeCreationPlan> {
+    return this.creation.plan(input);
   }
 
   /** Create the confirmed checkout, refusing to use a destination that already exists. */
-  async createWorktree(plan: WorktreeCreationPlan): Promise<void> {
-    await requireUnusedWorktreePath(plan.path);
-    await mkdir(dirname(plan.path), { recursive: true });
-    const args =
-      plan.kind === "existing"
-        ? ["--no-guess-remote", "--", plan.path, plan.branch]
-        : ["-b", plan.branch, "--", plan.path, plan.commit];
-    const result = await this.git(["worktree", "add", ...args]);
-    if (result.code !== 0) throw new Error(`Cannot create worktree: ${gitFailureDetail(result)}`);
+  createWorktree(plan: WorktreeCreationPlan): Promise<void> {
+    return this.creation.create(plan, this.creator, () => this.getWorktreeInventory());
   }
 
   /** Return why a checkout cannot be removed, before asking the user to confirm. */
