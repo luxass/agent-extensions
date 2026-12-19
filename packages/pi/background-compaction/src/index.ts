@@ -7,12 +7,14 @@ import type {
 import { compact, estimateTokens, SettingsManager } from "@earendil-works/pi-coding-agent";
 
 import { cacheReport } from "./cache-report.ts";
+import { cacheLifetimeMs } from "./cache-window.ts";
 import {
-  inPreparationWindow,
+  firstPromptTokens,
   preparationStart,
   prepareCheckpoint,
   unchangedPrefix,
 } from "./checkpoint.ts";
+import { idleCompaction } from "./idle-compaction.ts";
 import { summaryStream } from "./summary-prefix.ts";
 import { clearTestProgress, startTestProgress } from "./test-progress.ts";
 import { parseThresholds, type TestThresholds } from "./thresholds.ts";
@@ -29,7 +31,12 @@ interface Pending {
   replaced: number;
   queued: boolean;
   short: boolean;
+  idleOnly: boolean;
   usage?: CompactionResult["usage"];
+}
+
+function modelKey(ctx: ExtensionContext) {
+  return `${ctx.model?.provider}/${ctx.model?.id}`;
 }
 
 function report(ctx: ExtensionContext, message: string, status?: string) {
@@ -41,22 +48,49 @@ function report(ctx: ExtensionContext, message: string, status?: string) {
 export default function backgroundCompaction(pi: ExtensionAPI) {
   pi.registerFlag("background-compaction-cache", {
     type: "boolean",
-    default: false,
-    description: "Experiment with reusing Crow's main prompt for background summaries",
+    default: true,
+    description: "Reuse the most recent prompt on compatible providers",
   });
+  pi.registerFlag("no-background-compaction-cache", {
+    type: "boolean",
+    default: false,
+    description: "Use Pi's standard summary prompt without replaying the latest request",
+  });
+  pi.registerFlag("background-compaction-idle", {
+    type: "boolean",
+    default: false,
+    description: "Prepare summaries before large idle sessions go cold (can incur model costs)",
+  });
+  function idleEnabled() {
+    const config = (pi.getSettings() as Record<string, unknown>).backgroundCompaction;
+    return (
+      pi.getFlag("background-compaction-idle") === true ||
+      (typeof config === "object" && config !== null && "idle" in config && config.idle === true)
+    );
+  }
+
+  const idle = idleCompaction();
   let sent: Parameters<typeof summaryStream>[1];
-  let sentAt = 0;
+  let sentAt: number | undefined;
+  let sentModel: string | undefined;
+  let cycleStart: number | undefined;
+  let failures = 0;
+  let failedAnchor: string | undefined;
+
   pi.on("context_with_system", (event, ctx) => {
+    idle.cancel();
     sentAt = Date.now();
+    sentModel = modelKey(ctx);
     sent =
-      pi.getFlag("background-compaction-cache") === true &&
-      ctx.model?.api === "cliproxyapi-codex-responses"
+      pi.getFlag("no-background-compaction-cache") !== true && cacheLifetimeMs(ctx) !== 0
         ? event.messages
         : undefined;
   });
   let pending: Pending | undefined;
   let applying: CompactionResult | undefined;
-  let failed = false;
+  // Mark our own ctx.compact() request so a race can only cancel it, never
+  // fall through to a second, paid summary during prompt submission.
+  const idleRequest = "background-compaction: apply ready idle checkpoint";
   let thresholds: TestThresholds | undefined;
   let manual: Pending | undefined;
   let stats = { prepared: 0, applied: 0, preparationMs: 0, waitMs: 0, saved: 0 };
@@ -64,14 +98,23 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
   let progress: ReturnType<typeof startTestProgress> | undefined;
 
   function limits(ctx: ExtensionContext) {
-    const settings = SettingsManager.inMemory(pi.getSettings()).getCompactionSettings(ctx.model);
+    const config = pi.getSettings();
+    const settings = SettingsManager.inMemory(config).getCompactionSettings(ctx.model);
     const usage = ctx.getContextUsage();
     const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? 0;
-    const threshold = contextWindow - settings.reserveTokens;
-    return { settings, contextWindow, threshold, tokens: usage?.tokens };
+    const nativeThreshold = contextWindow - settings.reserveTokens;
+    const reserve =
+      config.compaction?.modelOverrides?.[modelKey(ctx)]?.reserveTokens ??
+      config.compaction?.reserveTokens;
+    // Pi can compact first on small windows. Never defer its safety threshold.
+    const buffer = Math.max(Math.floor(contextWindow * 0.15), contextWindow >= 32_000 ? 16_000 : 0);
+    const threshold =
+      reserve === undefined ? Math.min(nativeThreshold, contextWindow - buffer) : nativeThreshold;
+    return { settings, contextWindow, threshold, nativeThreshold, tokens: usage?.tokens };
   }
 
   function reset(ctx: ExtensionContext, keepDisplay = false) {
+    idle.cancel();
     if (!keepDisplay) clearTestProgress(ctx);
     progress = undefined;
 
@@ -80,12 +123,16 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
     manual = undefined;
     thresholds = undefined;
     applying = undefined;
-    failed = false;
+    failures = 0;
+    failedAnchor = undefined;
     if (ctx.mode === "tui") ctx.ui.setStatus("background-compaction", undefined);
   }
 
   function resetTranscript(ctx: ExtensionContext) {
     sent = undefined;
+    sentAt = undefined;
+    sentModel = undefined;
+    cycleStart = undefined;
     reset(ctx);
   }
 
@@ -98,10 +145,14 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
   pi.on("model_select", (_, ctx) => resetTranscript(ctx));
   pi.on("session_compact_failed", (_, ctx) => reset(ctx));
   pi.on("before_agent_start", (_, ctx) => {
+    idle.cancel();
+    if (pending?.idleOnly) reset(ctx);
     if (!pending && ctx.mode === "tui") ctx.ui.setStatus("background-compaction", undefined);
   });
   function finish(ctx: ExtensionContext, applied: boolean, tokensBefore: number) {
     sent = undefined;
+    sentAt = undefined;
+    cycleStart = undefined;
     if (applied && applying) progress?.afterApply(applying);
     else progress?.failed();
     reset(ctx, true);
@@ -145,27 +196,58 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
   pi.on("turn_start", (_, ctx) => confirmDraft(ctx));
   pi.on("agent_end", (_, ctx) => confirmDraft(ctx));
 
-  function prepare(ctx: ExtensionContext, force = false) {
+  function prepare(ctx: ExtensionContext, force = false, idleExpires?: number) {
     const model = ctx.model;
-    const { settings, threshold, tokens } = limits(ctx);
-    if (!model || !tokens || !settings.enabled || tokens >= threshold) return false;
-    if (pending || (!force && failed)) return false;
-    if (
-      !force &&
-      !(thresholds ? tokens >= thresholds.prepare : inPreparationWindow(tokens, threshold))
-    )
+    const { settings, threshold, nativeThreshold, tokens } = limits(ctx);
+    if (!model || !tokens || !settings.enabled || tokens >= nativeThreshold || pending || applying)
       return false;
+    const testing = force || !!thresholds;
+    const automatic = !testing && !idleExpires;
+    if (!force && failures >= 2) return false;
+    if (automatic && tokens < preparationStart(threshold)) return false;
+    if (!force && thresholds && tokens < thresholds.prepare) return false;
+    if (sentModel && sentModel !== modelKey(ctx)) return false;
+    const lifetime = cacheLifetimeMs(ctx);
+    const start = Date.now();
+    const expires = idleExpires ?? (sentAt ?? start) + (lifetime ?? 300_000);
+    const warm = lifetime !== 0 && start <= expires - 30_000;
+    if (!warm && !testing && lifetime !== 0) return false;
 
     const branch = ctx.sessionManager.getBranch();
-    const normal = prepareCheckpoint(branch, settings, tokens);
+    cycleStart ??= firstPromptTokens(branch, modelKey(ctx));
+    if (automatic && tokens < preparationStart(threshold, cycleStart)) return false;
+    const last = branch.findLast(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+    );
+    const anchor =
+      last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
+    const anchorId = last?.id ?? branch.at(-1)?.id;
+    if (!force && failedAnchor && failedAnchor === anchorId) return false;
+    if (
+      anchor &&
+      (`${anchor.provider}/${anchor.model}` !== modelKey(ctx) ||
+        anchor.stopReason === "aborted" ||
+        anchor.stopReason === "error")
+    )
+      return false;
+    const measured = anchor?.usage
+      ? anchor.usage.input + anchor.usage.cacheRead + anchor.usage.cacheWrite
+      : 0;
+    const normal = prepareCheckpoint(
+      branch,
+      settings,
+      tokens,
+      automatic && measured > 0 ? last?.id : undefined,
+    );
     // Small test sessions often have less conversation than Pi's 20k retained tail.
     const preparation =
       normal ??
-      (force || thresholds
+      (testing
         ? prepareCheckpoint(branch, { ...settings, keepRecentTokens: 1 }, tokens)
         : undefined);
     if (!preparation) return false;
-    failed = false;
+    const covered = automatic && measured > 0 ? measured : tokens;
+    if (tokens - covered > threshold * 0.4) return false;
     const controller = new AbortController();
     const { signal } = controller;
     if ((force || thresholds) && ctx.mode === "tui") {
@@ -175,13 +257,11 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
         preparation.firstKeptEntryId,
       );
     }
-    const start = Date.now();
     const timeout = setTimeout(() => controller.abort(), 120_000);
     const aborted = new Promise<undefined>((resolve) => {
       signal.addEventListener("abort", () => resolve(undefined), { once: true });
     });
-    // Avoid replaying an idle session's full prefix on a likely cold cache.
-    const recent = start - sentAt < 5 * 60_000 ? sent : undefined;
+    const recent = warm ? sent : undefined;
     // The host registry resolves provider credentials. Do not copy them into the checkpoint.
     const request = compact(
       preparation,
@@ -201,7 +281,8 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
       model: `${model.provider}/${model.id}`,
       threshold,
       keepRecentTokens: settings.keepRecentTokens,
-      tokens,
+      tokens: covered,
+      idleOnly: !!idleExpires,
       short: !normal,
       queued: false,
       replaced: [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages].reduce(
@@ -219,15 +300,28 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
     );
     void result.then((summary) => {
       if (pending?.controller !== controller) return;
-      if (signal.aborted || !summary?.summary.trim()) {
+      if (
+        signal.aborted ||
+        !summary ||
+        !/^## (Goal|Original Request|Progress|Next Steps|Critical Context)\s*$/m.test(
+          summary.summary,
+        )
+      ) {
         pending = undefined;
         progress?.failed();
         progress = undefined;
-        failed = true;
+        failures++;
+        failedAnchor = anchorId;
         thresholds = undefined;
-        report(ctx, "preparation failed or timed out. Pi will compact normally.");
+        report(
+          ctx,
+          failures >= 2
+            ? "two failed attempts. Pi will compact normally."
+            : "preparation failed. A later turn can retry.",
+        );
         return;
       }
+      failedAnchor = undefined;
       pending.ready = true;
       pending.usage = summary.usage;
       progress?.ready(summary.summary);
@@ -250,6 +344,69 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
     return applying;
   }
 
+  function valid(
+    job: Pending,
+    ctx: ExtensionContext,
+    tokens: number,
+    branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>,
+  ) {
+    const { settings, threshold } = limits(ctx);
+    return (
+      settings.enabled &&
+      job.model === modelKey(ctx) &&
+      job.threshold === threshold &&
+      job.keepRecentTokens === settings.keepRecentTokens &&
+      tokens - job.tokens <= threshold * 0.4 &&
+      unchangedPrefix(job.ids, branch)
+    );
+  }
+
+  pi.on("agent_settled", (_, ctx) => {
+    if (
+      !idleEnabled() ||
+      sentAt === undefined ||
+      thresholds ||
+      manual ||
+      applying ||
+      !limits(ctx).settings.enabled
+    )
+      return;
+    idle.schedule(ctx, sentAt, (expires) => {
+      if (!pending && !thresholds && !manual && !applying) prepare(ctx, false, expires);
+    });
+  });
+
+  // Input is the last idle point before Pi starts the next run. Only wait
+  // for persistence of an already finished result, never for a model request.
+  pi.on("input", async (event, ctx) => {
+    if (event.streamingBehavior || event.text.startsWith("/")) return;
+    const due = idle.resume(ctx);
+    const job = pending;
+    if (!job || manual || applying) return;
+    const { tokens } = limits(ctx);
+    if (
+      !due ||
+      !job.ready ||
+      job.short ||
+      !tokens ||
+      !valid(job, ctx, tokens, ctx.sessionManager.getBranch())
+    ) {
+      if (job.idleOnly) reset(ctx);
+      return;
+    }
+    manual = job;
+    await new Promise<void>((resolve) => {
+      ctx.compact({
+        customInstructions: idleRequest,
+        onComplete: () => resolve(),
+        onError: () => {
+          if (manual === job) reset(ctx);
+          resolve();
+        },
+      });
+    });
+  });
+
   pi.on("turn_end", (event, ctx) => {
     if (
       event.message.role !== "assistant" ||
@@ -257,34 +414,35 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
       event.message.stopReason === "aborted"
     )
       return undefined;
-    const { settings, threshold, tokens } = limits(ctx);
+    const { settings, threshold, nativeThreshold, tokens } = limits(ctx);
     if (!settings.enabled) {
       if (pending || thresholds) reset(ctx);
       return undefined;
     }
-    const job = pending;
-    if (!job) {
-      prepare(ctx);
-      return undefined;
-    }
     if (
-      !tokens ||
-      tokens >= threshold ||
-      (!job.queued && (!thresholds || tokens < thresholds.apply))
-    )
-      return undefined;
-    if (
-      job.threshold !== threshold ||
-      job.keepRecentTokens !== settings.keepRecentTokens ||
-      job.model !== `${ctx.model?.provider}/${ctx.model?.id}` ||
-      tokens - job.tokens > threshold * 0.4 ||
-      event.entries.some((entry) => entry.type === "context_edit" || entry.type === "compaction") ||
-      !unchangedPrefix(job.ids, ctx.sessionManager.getBranch())
+      event.entries.some((entry) => entry.type === "context_edit" || entry.type === "compaction")
     ) {
-      reset(ctx);
-      report(ctx, "discarded a stale test checkpoint.");
+      resetTranscript(ctx);
       return undefined;
     }
+    if (!tokens || applying || manual) return undefined;
+    cycleStart ??= firstPromptTokens(ctx.sessionManager.getBranch(), modelKey(ctx));
+    if (pending && !valid(pending, ctx, tokens, ctx.sessionManager.getBranch())) {
+      pending.controller.abort();
+      pending = undefined;
+      progress?.failed();
+      progress = undefined;
+      report(ctx, "discarded a stale checkpoint.");
+    }
+    // Pi owns its native threshold. Below it, apply at turn_end even if a
+    // large tool result crossed both the preparation and application marks.
+    if (tokens >= nativeThreshold) return undefined;
+    if (!pending) {
+      prepare(ctx);
+      if (tokens < threshold) return undefined;
+    }
+    const job = pending;
+    if (!job || (!job.queued && tokens < (thresholds?.apply ?? threshold))) return undefined;
     return applyAtBoundary(job, ctx, tokens, event);
   });
 
@@ -337,11 +495,11 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
                 ? "ready"
                 : pending
                   ? "preparing"
-                  : failed
+                  : failures >= 2
                     ? "failed"
                     : "idle";
         notify(
-          `${state} · ${tokens ?? "?"}/${contextWindow} tokens · prepare ${thresholds?.prepare ?? preparationStart(threshold)} · apply ${thresholds?.apply ?? threshold} · ${thresholds ? "one test cycle" : "defaults"}`,
+          `${state} · ${tokens ?? "?"}/${contextWindow} tokens · prepare ${thresholds?.prepare ?? preparationStart(threshold, cycleStart ?? firstPromptTokens(ctx.sessionManager.getBranch(), modelKey(ctx)))} · apply ${thresholds?.apply ?? threshold} · ${thresholds ? "one test cycle" : "defaults"} · idle compaction ${idleEnabled() && settings.enabled ? "on" : "off"}`,
         );
       } else if (action === "cache") {
         notify(cacheReport(ctx.sessionManager.getBranch(), pending?.usage));
@@ -404,22 +562,28 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
 
   pi.on("session_before_compact", async (event, ctx) => {
     const job = pending;
+    const idleApply = event.reason === "manual" && event.customInstructions === idleRequest;
+    if (idleApply && (!job?.ready || manual !== job)) return { cancel: true };
     if (!job) return undefined;
     const { settings, tokensBefore } = event.preparation;
-    const requested = manual === job && event.reason === "manual" && !event.customInstructions;
+    const requested =
+      manual === job && event.reason === "manual" && (!event.customInstructions || idleApply);
     if (
       (!requested && event.reason !== "threshold") ||
-      event.customInstructions ||
+      (event.customInstructions && !idleApply) ||
+      !settings.enabled ||
       event.signal.aborted ||
       !ctx.model ||
-      job.model !== `${ctx.model.provider}/${ctx.model.id}` ||
       job.keepRecentTokens !== settings.keepRecentTokens ||
-      job.threshold !== ctx.model.contextWindow - settings.reserveTokens ||
-      tokensBefore - job.tokens > job.threshold * 0.4 ||
-      !unchangedPrefix(job.ids, event.branchEntries)
+      !valid(job, ctx, tokensBefore, event.branchEntries)
     ) {
       reset(ctx);
-      report(ctx, "discarded the checkpoint. Pi will compact normally.");
+      report(
+        ctx,
+        requested
+          ? "discarded the checkpoint."
+          : "discarded the checkpoint. Pi will compact normally.",
+      );
       return requested ? { cancel: true } : undefined;
     }
 

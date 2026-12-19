@@ -7,12 +7,23 @@ import {
 
 type Preparation = Parameters<typeof compact>[0];
 
-export function preparationStart(threshold: number) {
-  return Math.ceil(threshold - Math.min(60_000, threshold * 0.35));
+export function preparationStart(threshold: number, cycleStart = 0) {
+  const remaining = Math.max(0, threshold - cycleStart);
+  return Math.ceil(threshold - Math.min(60_000, remaining / 2));
 }
 
-export function inPreparationWindow(tokens: number, threshold: number) {
-  return tokens >= preparationStart(threshold) && tokens < threshold;
+export function firstPromptTokens(branch: SessionEntry[], model: string) {
+  const start = branch.findLastIndex((entry) => entry.type === "compaction");
+  for (let i = start + 1; i < branch.length; i++) {
+    const entry = branch[i];
+    if (entry?.type !== "message" || entry.message.role !== "assistant") continue;
+    const { provider, model: id, stopReason, usage } = entry.message;
+    if (`${provider}/${id}` !== model || stopReason === "aborted" || stopReason === "error")
+      continue;
+    const input = usage.input + usage.cacheRead + usage.cacheWrite;
+    if (input > 0) return input;
+  }
+  return 0;
 }
 
 export function unchangedPrefix(ids: string[], branch: SessionEntry[]) {
@@ -30,6 +41,7 @@ export function prepareCheckpoint(
   branch: SessionEntry[],
   settings: Preparation["settings"],
   tokensBefore: number,
+  anchorId?: string,
 ): Preparation | undefined {
   const { entries } = buildSessionProjection(branch);
   const previous = entries[0]?.sourceEntry;
@@ -38,7 +50,18 @@ export function prepareCheckpoint(
 
   const history = entries.filter((entry) => entry.sourceEntry.type !== "compaction");
   const sources = history.map((entry) => entry.sourceEntry);
-  const cut = findCutPoint(sources, 0, sources.length, settings.keepRecentTokens);
+  // For a warm automatic snapshot, summarize the exact input preceding
+  // the measured reply. Keep the reply and all subsequent tool results together.
+  const cut = anchorId
+    ? {
+        firstKeptEntryIndex: sources.findIndex(
+          (entry) =>
+            entry.id === anchorId && entry.type === "message" && entry.message.role === "assistant",
+        ),
+        isSplitTurn: false,
+        turnStartIndex: -1,
+      }
+    : findCutPoint(sources, 0, sources.length, settings.keepRecentTokens);
   const boundary = sources[cut.firstKeptEntryIndex];
   if (!boundary || cut.firstKeptEntryIndex === 0) return undefined;
 
