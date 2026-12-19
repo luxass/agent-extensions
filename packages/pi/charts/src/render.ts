@@ -41,6 +41,10 @@ function layoutBars(panel: PreparedPanel) {
   const negative: number[] = [];
   let slot = 0;
   return panel.marks.map((mark) => {
+    if (mark.type === "interval") {
+      const y = mark.end.map((end, i) => end - mark.start[i]!);
+      return { ...mark, y, thickness: 0.8, baseline: mark.start };
+    }
     if (mark.type !== "bar") return mark;
     if (panel.barMode !== "stack") {
       const thickness = 0.8 / count;
@@ -106,9 +110,15 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
       continue;
     }
     const { x, y } = mark;
-    if (mark.type === "bar") {
+    if (mark.type === "bar" || mark.type === "interval") {
       if (horizontal) ax.barh(x, y, { ...style, height: mark.thickness, left: mark.baseline });
       else ax.bar(x, y, { ...style, width: mark.thickness, bottom: mark.baseline });
+      if (mark.type === "interval") {
+        // mpl can snap a limit to a nearby baseline and clip a short interval.
+        const [left, right, bottom, top] = ax.axis();
+        if (horizontal) ax.set_xlim(Math.min(left, ...mark.start), Math.max(right, ...mark.end));
+        else ax.set_ylim(Math.min(bottom, ...mark.start), Math.max(top, ...mark.end));
+      }
       continue;
     }
     if (mark.type === "point") {

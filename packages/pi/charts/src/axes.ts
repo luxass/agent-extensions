@@ -1,4 +1,4 @@
-import { type Axis, dateValue, isSeries, type Panel } from "./spec.ts";
+import { type Axis, dateValue, isSeries, type Panel, type Series } from "./spec.ts";
 import { autoTicks } from "./vendor/mpl/core/ticker.js";
 import {
   AutoDateLocator,
@@ -62,7 +62,7 @@ function numericLabels(values: number[], axis: Axis) {
   return values.map(formatter({ format: "number" }));
 }
 
-// Bars use equal spacing even when their labels are dates or numeric identifiers.
+// Bars and intervals use equal spacing even for dates or numeric identifiers.
 function categoryLabels(values: number[] | string[], axis?: Axis) {
   if (!axis?.format || (axis.format === "integer" && values.every(Number.isInteger)))
     return values.map(String);
@@ -77,15 +77,19 @@ function categoryLabels(values: number[] | string[], axis?: Axis) {
   return dates.map((ms, i) => `${days[i]} ${time(ms)}`);
 }
 
+function seriesIndices(mark: Series) {
+  return (mark.type === "interval" ? mark.start : mark.y).map((_, i) => i);
+}
+
 /** Resolve shared x values, categories and UTC days before drawing any marks. */
 export function prepareChartPanel(panel: Panel) {
   const first = panel.marks.find(isSeries);
   const values = first?.x ?? panel.x;
   const format = panel.xAxis?.format;
   const dates = format === "date" || format === "time";
-  const bars = panel.marks.some((mark) => mark.type === "bar");
+  const bars = panel.marks.some((mark) => mark.type === "bar" || mark.type === "interval");
   const categorical = bars || (!dates && typeof values?.[0] === "string");
-  const categories = categorical ? (values ?? first?.y.map((_, i) => i)) : undefined;
+  const categories = categorical ? (values ?? (first && seriesIndices(first))) : undefined;
   let min = Infinity;
   let max = -Infinity;
 
@@ -101,7 +105,7 @@ export function prepareChartPanel(panel: Panel) {
   const marks = panel.marks.map((mark) => {
     if (isSeries(mark)) {
       const xs = mark.x ?? panel.x;
-      const x = categories || !xs ? mark.y.map((_, i) => i) : xs.map(position);
+      const x = categories || !xs ? seriesIndices(mark) : xs.map(position);
       return { ...mark, x };
     }
     if (mark.type === "text") return { ...mark, x: position(mark.x) };

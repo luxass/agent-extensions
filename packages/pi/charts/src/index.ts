@@ -14,6 +14,7 @@ Use JavaScript to prepare arrays. For expensive queries store the data in a sepa
 A chart accepts title, subtitle, x, marks, xAxis, yAxis, barMode and horizontal. Only marks is required.
 - line, area, point, bar: {type, y:number[], x?, label?, color?, opacity?}. x is a shared or per-mark array of numbers or labels; default 0,1,... . Use equal lengths. null is a gap except in bars. Use the same categories for all marks. Label creates a legend entry.
 - barMode: "group" (default) or "stack". horizontal:true for bars: keep categories in x and values in y, including axis options.
+- interval: {type:"interval",start:[0,1.5],end:[3,2],color:"teal"}. Use one interval mark alone per panel, without barMode. Give 1–500 finite start/end pairs with start <= end. Each pair spans one category in x (shared or per mark, same length, default 0,1,...). Optional label, color, opacity. Set horizontal:true for rows. Format the offsets with yAxis in either orientation.
 - rule: {type:"rule",y:200,label:"SLA",style:"dashed"}. Give exactly one scalar x or y. style: solid, dashed, dotted. Optional color, opacity.
 - text: {type:"text",x:3,y:7,text:"Release",color?:string}.
 - histogram: {type:"histogram",x:samples,bins:20}. No shared x. Optional label, color, opacity.
