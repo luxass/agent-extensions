@@ -1,5 +1,11 @@
 # @luxass/pi-personal
 
+## 0.4.1
+
+### Patch Changes
+
+- [#153](https://github.com/luxass/agent-extensions/pull/153) [`f6494e5`](https://github.com/luxass/agent-extensions/commit/f6494e5557d048554689d926d081a2aeb64bb2e3) Thanks [@luxass](https://github.com/luxass)! - Keep Git editor settings local to common commands that can open an editor. Allow documentation searches and commit messages to mention restricted flags while still checking Git operations for hook and signing bypasses.
+
 ## 0.4.0
 
 ### Minor Changes
