@@ -1,7 +1,7 @@
 {
   "name": "@luxass/pi-whimsical",
   "version": "0.1.4",
-  "description": "Replace Pi's working message with rotating coding jokes, fantasy, memes, and Star Wars references.",
+  "description": "Rotate Pi working messages with short stories, context milestones and optional calendar greetings.",
   "keywords": [
     "humor",
     "pi",
@@ -30,6 +30,7 @@
     "lint:fix": "oxlint --fix .",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
+    "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {

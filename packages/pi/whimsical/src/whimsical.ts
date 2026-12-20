@@ -1,43 +1,69 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { calculateContextTokens, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-import { codingMessages } from "./messages/coding.js";
-import { domesticMessages } from "./messages/domestic.js";
-import { fantasyMessages } from "./messages/fantasy.js";
-import { functionalMessages } from "./messages/functional.js";
-import { memesMessages } from "./messages/memes.js";
-import { nonsenseMessages } from "./messages/nonsense.js";
-import {
-  SPECIAL_GENERAL_KENOBI,
-  SPECIAL_HELLO_THERE,
-  starWarsMessages,
-} from "./messages/star-wars.js";
-import { verbsMessages } from "./messages/verbs.js";
+import { createPicker } from "./picker.ts";
+import { whimsicalSettings } from "./settings.ts";
 
-const workingMessages = [
-  ...verbsMessages,
-  ...nonsenseMessages,
-  ...functionalMessages,
-  ...codingMessages,
-  ...fantasyMessages,
-  ...domesticMessages,
-  ...memesMessages,
-  ...starWarsMessages,
-];
+export default function whimsical(pi: ExtensionAPI): void {
+  let pick: ReturnType<typeof createPicker>;
+  let tokens: number | undefined;
+  let event: string | undefined;
+  let compactions = 0;
+  let tools = 0;
+  let failures = 0;
+  let reads = 0;
+  let edits = 0;
 
-export default function (pi: ExtensionAPI): void {
-  let wasHelloThere = false;
-
-  pi.on("session_start", () => {
-    wasHelloThere = false;
+  pi.on("session_start", ({ reason }) => {
+    pick = createPicker(whimsicalSettings(pi.getSettings?.()));
+    tokens = undefined;
+    event = reason === "resume" ? "Previously, on Pi..." : undefined;
+    compactions = 0;
+    tools = 0;
+    failures = 0;
+    reads = 0;
+    edits = 0;
   });
 
-  pi.on("turn_start", (_event, ctx) => {
-    const message = wasHelloThere
-      ? SPECIAL_GENERAL_KENOBI
-      : workingMessages[Math.floor(Math.random() * workingMessages.length)];
+  // Use reported usage rather than asking Pi to project the full session on every turn.
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant") return;
+    tokens =
+      message.stopReason === "error" || message.stopReason === "aborted"
+        ? undefined
+        : calculateContextTokens(message.usage) || undefined;
+  });
 
-    wasHelloThere = message === SPECIAL_HELLO_THERE;
-    ctx.ui.setWorkingMessage(message);
+  pi.on("session_compact", () => {
+    tokens = undefined;
+    compactions++;
+    event =
+      compactions === 1
+        ? "Where did we leave that bookmark?"
+        : "Another chapter in the pocket edition...";
+  });
+
+  pi.on("model_select", ({ source }) => {
+    if (source === "restore") return;
+    tokens = undefined;
+    event = "Trying on a different thinking cap...";
+  });
+
+  pi.on("tool_execution_end", ({ toolName, isError }) => {
+    tools++;
+    failures = isError ? failures + 1 : 0;
+    if (failures === 3) event = "Looking for a different angle...";
+    else if (toolName === "read" && ++reads === 10)
+      event = "Getting familiar with the neighborhood...";
+    else if (toolName === "edit" && ++edits === 10)
+      event = "Leaving tiny pencil marks everywhere...";
+    else if (tools === 20) event = "A little further down the rabbit hole...";
+  });
+
+  pi.on("turn_start", (_turn, ctx) => {
+    ctx.ui.setWorkingMessage(
+      pick({ date: new Date(), tokens, contextWindow: ctx.model?.contextWindow, event }),
+    );
+    event = undefined;
   });
 
   pi.on("agent_end", (_event, ctx) => {
@@ -45,7 +71,6 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", (_event, ctx) => {
-    wasHelloThere = false;
     ctx.ui.setWorkingMessage();
   });
 }
