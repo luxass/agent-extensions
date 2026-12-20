@@ -1,5 +1,15 @@
 # @luxass/pi-whimsical
 
+## 0.2.0
+
+### Minor Changes
+
+- [#150](https://github.com/luxass/agent-extensions/pull/150) [`7a0f5ab`](https://github.com/luxass/agent-extensions/commit/7a0f5abe0851d7baf158a0b28b3725dd75588a21) Thanks [@luxass](https://github.com/luxass)! - Add seasonal greetings and messages based on local time. Use `whimsical.holidays` and `whimsical.timeOfDay` to disable either feature. Christmas messages require `whimsical.christmas` to be on.
+
+- [#150](https://github.com/luxass/agent-extensions/pull/150) [`0b49ab3`](https://github.com/luxass/agent-extensions/commit/0b49ab33329fa32cd6f058899096b528a102fcda) Thanks [@luxass](https://github.com/luxass)! - Add working messages for context usage, token and turn milestones, and session events. Control them independently with `whimsical.context`, `whimsical.milestones`, and `whimsical.events`.
+
+- [#150](https://github.com/luxass/agent-extensions/pull/150) [`b5cdd21`](https://github.com/luxass/agent-extensions/commit/b5cdd210988ef0214868d80b06a9abe5708644f0) Thanks [@luxass](https://github.com/luxass)! - Rotate regular working messages without repeats until the pool runs out. Short stories continue across turns. Use `whimsical.stories` and `whimsical.starWars` to turn those messages off independently.
+
 ## 0.1.4
 
 ### Patch Changes
