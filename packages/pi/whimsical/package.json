@@ -1,7 +1,7 @@
 {
   "name": "@luxass/pi-whimsical",
   "version": "0.1.4",
-  "description": "Rotate Pi working messages with short stories, coding jokes and Star Wars references.",
+  "description": "Rotate Pi working messages with short stories, context milestones and optional calendar greetings.",
   "keywords": [
     "humor",
     "pi",

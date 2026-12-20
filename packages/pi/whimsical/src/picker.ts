@@ -1,3 +1,4 @@
+import { greeting, seasonalMessages, timeMessages } from "./messages/calendar.ts";
 import { contextMessages } from "./messages/context.ts";
 import { tokenMilestones, turnMilestones } from "./messages/milestones.ts";
 import { createRotation } from "./rotation.ts";
@@ -14,6 +15,7 @@ export function createPicker(settings: WhimsicalSettings, random = Math.random) 
   const rotation = createRotation(settings, random);
   let turns = 0;
   let highestMilestone = 0;
+  let greetedOn = "";
   let lastSpecial = 0;
   let firstTurnAt: number | undefined;
   let markedHour = false;
@@ -23,6 +25,11 @@ export function createPicker(settings: WhimsicalSettings, random = Math.random) 
     if (settings.milestones) {
       const anniversary = turnMilestones.get(turns);
       if (anniversary) return anniversary;
+    }
+    if (settings.holidays && greetedOn !== date.toDateString()) {
+      greetedOn = date.toDateString();
+      const message = greeting(date, settings.christmas, settings.starWars);
+      if (message) return message;
     }
     if (settings.milestones && tokens && tokens > highestMilestone) {
       // A large tool result can cross several thresholds. Only announce the highest one.
@@ -54,6 +61,9 @@ export function createPicker(settings: WhimsicalSettings, random = Math.random) 
         const band = Math.floor((tokens / contextWindow) * contextMessages.length);
         choices.push(...contextMessages[Math.min(band, contextMessages.length - 1)]!);
       }
+    } else if (roll < 0.3) {
+      if (settings.holidays) choices.push(...seasonalMessages(date, settings.christmas));
+      if (settings.timeOfDay) choices.push(...timeMessages(date));
     }
     const available = choices.filter((message) => message !== previous);
     return available.length ? available[Math.floor(random() * available.length)] : undefined;

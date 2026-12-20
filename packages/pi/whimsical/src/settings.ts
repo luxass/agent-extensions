@@ -6,6 +6,9 @@ export function whimsicalSettings(settings: unknown) {
   const values = (options && typeof options === "object" ? options : {}) as Record<string, unknown>;
 
   return {
+    holidays: values.holidays !== false,
+    christmas: values.holidays !== false && values.christmas === true,
+    timeOfDay: values.timeOfDay !== false,
     context: values.context !== false,
     milestones: values.milestones !== false,
     events: values.events !== false,
