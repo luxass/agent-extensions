@@ -18,6 +18,8 @@ export interface ParsedQuery {
   terms: string[];
   /** True when a term has an uppercase letter (smart case). */
   caseSensitive: boolean;
+  /** Restrict /find to pinned entries when pin support is available. */
+  pinnedOnly?: true;
   /** Item kinds allowed by a role prefix. Undefined means any kind. */
   kinds?: ItemKind[];
   /** Tool name from t:NAME, tc:NAME, or tr:NAME. */
@@ -154,6 +156,7 @@ interface RawToken {
   text: string;
   /** True when the token began with a quote, which makes it a literal term. */
   literal: boolean;
+  hasQuotes: boolean;
 }
 
 /** Splits on whitespace. Double quotes group words; `u:"two words"` stays one token. */
@@ -161,15 +164,17 @@ function tokenize(input: string): RawToken[] {
   const tokens: RawToken[] = [];
   let current = "";
   let literal = false;
+  let hasQuotes = false;
   let inQuotes = false;
   let started = false;
 
   const finish = (): void => {
     if (started) {
-      tokens.push({ text: current, literal });
+      tokens.push({ text: current, literal, hasQuotes });
     }
     current = "";
     literal = false;
+    hasQuotes = false;
     started = false;
   };
 
@@ -178,6 +183,7 @@ function tokenize(input: string): RawToken[] {
       if (!started) {
         literal = true;
       }
+      hasQuotes = true;
       inQuotes = !inQuotes;
       started = true;
       continue;
@@ -198,8 +204,9 @@ function hasUppercase(text: string): boolean {
 }
 
 /** Parses the query text typed in the picker or passed to the command. */
-export function parseQuery(input: string): ParsedQuery {
+export function parseQuery(input: string, enablePins = false): ParsedQuery {
   const terms: string[] = [];
+  let pinnedOnly = false;
   let kinds: ItemKind[] | undefined;
   let toolName: string | undefined;
   let cwd: string | undefined;
@@ -209,6 +216,10 @@ export function parseQuery(input: string): ParsedQuery {
   const invalidFilterNotes: string[] = [];
 
   for (const token of tokenize(input)) {
+    if (enablePins && !token.hasQuotes && token.text === "is:pinned") {
+      pinnedOnly = true;
+      continue;
+    }
     const colon = token.text.indexOf(":");
     if (colon > 0 && !token.literal) {
       const prefix = token.text.slice(0, colon).toLowerCase();
@@ -259,6 +270,9 @@ export function parseQuery(input: string): ParsedQuery {
     caseSensitive: terms.some(hasUppercase),
     fuzzyText: terms.join(" "),
   };
+  if (pinnedOnly) {
+    parsed.pinnedOnly = true;
+  }
   if (kinds !== undefined) {
     parsed.kinds = kinds;
   }
@@ -287,6 +301,7 @@ export function parseQuery(input: string): ParsedQuery {
 export function isEmptyQuery(query: ParsedQuery): boolean {
   return (
     query.terms.length === 0 &&
+    query.pinnedOnly === undefined &&
     query.kinds === undefined &&
     query.toolName === undefined &&
     query.cwd === undefined &&
@@ -374,8 +389,7 @@ export interface MatchableItem {
 }
 
 /**
- * Applies every query rule except cwd:, name:, since:, and until:. The first
- * two belong to the session, and the time filters need the time of the search.
+ * Checks role, tool name, and terms. The caller handles session, time, and pin filters.
  */
 export function matchesItem(
   item: MatchableItem,

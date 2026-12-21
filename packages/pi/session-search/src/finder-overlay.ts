@@ -9,12 +9,20 @@ import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import {
   type Component,
   type Focusable,
-  Input,
+  type Input,
   matchesKey,
   type TUI,
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import {
+  messageBrowserAction,
+  messageBrowserInput,
+  editMessageQuery,
+  messageColumns,
+  messagePaneLayout,
+  type SessionPins,
+} from "@luxass/message-browser";
 
 import type { AllSessionsOutcome, CurrentSessionSearcher } from "./current-session-search.ts";
 import {
@@ -55,6 +63,7 @@ export interface FinderOptions {
   scope: FinderScope;
   initialQuery: string;
   current: CurrentSessionSearcher;
+  pins?: SessionPins;
   /** Index access for the all-sessions scope. Undefined when the index cannot run. */
   index: { searcher: IndexSearcher; updater: IndexUpdater } | undefined;
   homeDirectory: string;
@@ -229,8 +238,8 @@ export class FinderOverlay implements Component, Focusable {
   private followingIndexUpdate = false;
   /** Shown once when Enter is pressed before the all-sessions results are current. */
   private enterNote: string | undefined;
-  /** Outcome of the last copy, shown until the next key. */
-  private copyNote: { text: string; failed: boolean } | undefined;
+  /** Outcome of the last copy or pin action, shown until the next key. */
+  private actionNote: { text: string; failed: boolean } | undefined;
   /** Increases with every copy, so only the newest copy shows its outcome. */
   private copyGeneration = 0;
   private total = 0;
@@ -281,8 +290,7 @@ export class FinderOverlay implements Component, Focusable {
   constructor(options: FinderOptions) {
     this.options = options;
     this.scope = options.index === undefined ? "current" : options.scope;
-    this.input = new Input({ prompt: "> " });
-    typeInitialQuery(this.input, options.initialQuery);
+    this.input = messageBrowserInput(options.initialQuery);
     if (this.scope === "all") {
       this.startIndexUpdate();
     }
@@ -295,7 +303,14 @@ export class FinderOverlay implements Component, Focusable {
    * on screen, else the typed text.
    */
   get queryText(): string {
-    return this.acceptedQueryText ?? this.resultsRequest?.queryText ?? this.input.getValue();
+    const raw = this.acceptedQueryText ?? this.resultsQueryText();
+    const query = parseQuery(raw, Boolean(this.pins));
+    // Transcript reveal only needs literal terms, not the optional pin filter.
+    return query.pinnedOnly ? query.terms.map((term) => `"${term}"`).join(" ") : raw;
+  }
+
+  private get pins(): SessionPins | undefined {
+    return this.scope === "current" ? this.options.pins : undefined;
   }
 
   get focused(): boolean {
@@ -370,6 +385,7 @@ export class FinderOverlay implements Component, Focusable {
         request.roleFilter,
         CURRENT_RESULT_LIMIT,
         Date.now(),
+        this.pins?.ids,
       );
       this.searching = false;
       this.showResults(request, outcome.hits, outcome.total, false, outcome.fuzzy);
@@ -562,13 +578,18 @@ export class FinderOverlay implements Component, Focusable {
   handleInput(data: string): void {
     const { keybindings } = this.options;
     this.dirty = true;
-    this.copyNote = undefined;
+    this.actionNote = undefined;
     if (
       matchesKey(data, "escape") ||
       matchesKey(data, "ctrl+c") ||
       keybindings.matches(data, "tui.select.cancel")
     ) {
       this.close(undefined);
+      return;
+    }
+    const action = messageBrowserAction(data);
+    if (action === "pin" && this.pins) {
+      this.togglePin(this.pins);
       return;
     }
     // Before Enter, so Alt-Enter never counts as a plain Enter.
@@ -583,20 +604,20 @@ export class FinderOverlay implements Component, Focusable {
       return;
     }
     // Pi's copy key, the one /tree uses to copy the selected message (Ctrl-X by default).
-    if (matchesKey(data, "ctrl+x") || keybindings.matches(data, "app.message.copy")) {
+    if (action === "copy" || keybindings.matches(data, "app.message.copy")) {
       this.copySelected();
       this.requestRender();
       return;
     }
     if (
-      matchesKey(data, "up") ||
+      action === "up" ||
       matchesKey(data, "ctrl+p") ||
       matchesKey(data, "ctrl+k") ||
       keybindings.matches(data, "tui.select.up")
     ) {
       this.select(this.selected - 1);
     } else if (
-      matchesKey(data, "down") ||
+      action === "down" ||
       matchesKey(data, "ctrl+n") ||
       matchesKey(data, "ctrl+j") ||
       keybindings.matches(data, "tui.select.down")
@@ -617,9 +638,7 @@ export class FinderOverlay implements Component, Focusable {
     } else if (matchesKey(data, "ctrl+s")) {
       this.toggleScope();
     } else {
-      const before = this.input.getValue();
-      this.input.handleInput(data);
-      if (this.input.getValue() !== before) {
+      if (editMessageQuery(this.input, data) !== undefined) {
         this.scheduleSearch();
       }
     }
@@ -650,6 +669,20 @@ export class FinderOverlay implements Component, Focusable {
     }
   }
 
+  private togglePin(pins: SessionPins): void {
+    this.flushScheduledSearch();
+    const hit = this.hits[this.selected];
+    if (!hit || !this.resultsAreCurrent() || !this.options.current.owns(hit)) return;
+    try {
+      pins.toggle(hit.entryId);
+      this.runSearch();
+      this.actionNote = { text: pins.ids.has(hit.entryId) ? "Pinned" : "Unpinned", failed: false };
+    } catch {
+      this.actionNote = { text: "Could not update pin", failed: true };
+    }
+    this.requestRender();
+  }
+
   /**
    * Copies the full text of the selected match and keeps the picker open. The
    * status line then says how much was copied, or why copying failed.
@@ -663,7 +696,7 @@ export class FinderOverlay implements Component, Focusable {
     const generation = this.copyGeneration;
     const show = (note: { text: string; failed: boolean }): void => {
       if (!this.closed && generation === this.copyGeneration) {
-        this.copyNote = note;
+        this.actionNote = note;
         this.requestRender();
       }
     };
@@ -853,8 +886,12 @@ export class FinderOverlay implements Component, Focusable {
     // Rows used by borders, the prompt, separators, and the hint line.
     const fixedRows = 7;
     const flexible = Math.max(6, totalHeight - fixedRows);
-    this.listHeight = Math.max(3, Math.floor(flexible * 0.45));
-    this.previewHeight = Math.max(3, flexible - this.listHeight);
+    const layout = messagePaneLayout(inner, 56);
+    const split = layout.split && this.scope === "current";
+    this.listHeight = split ? flexible + 1 : Math.max(3, Math.floor(flexible * 0.45));
+    if (!split && this.pins)
+      this.listHeight = Math.min(this.listHeight, Math.max(1, this.rows.length));
+    this.previewHeight = split ? flexible : Math.max(3, flexible - this.listHeight);
     this.select(this.selected);
 
     const border = (text: string): string => theme.fg("border", text);
@@ -872,9 +909,15 @@ export class FinderOverlay implements Component, Focusable {
     lines.push(border(`╭─${title}${"─".repeat(Math.max(0, inner - visibleWidth(title)))}─╮`));
     lines.push(row(this.input.render(inner)[0] ?? ""));
     lines.push(rule(this.statusText()));
-    lines.push(...this.renderList(inner, side, now));
-    lines.push(rule(this.previewTitle()));
-    lines.push(...this.renderPreview(inner, side));
+    if (split) {
+      const list = this.renderList(layout.listWidth, "", now);
+      const preview = [this.previewTitle(), ...this.renderPreview(layout.previewWidth, "")];
+      lines.push(...messageColumns(list, preview, layout, border(" │ "), this.listHeight).map(row));
+    } else {
+      lines.push(...this.renderList(inner, side, now));
+      lines.push(rule(this.previewTitle()));
+      lines.push(...this.renderPreview(inner, side));
+    }
     lines.push(rule(""));
     lines.push(row(theme.fg("dim", this.hintText())));
     lines.push(border(`╰${"─".repeat(inner + 2)}╯`));
@@ -930,10 +973,11 @@ export class FinderOverlay implements Component, Focusable {
     if (this.enterNote !== undefined) {
       parts.push(theme.fg("warning", this.enterNote));
     }
-    if (this.copyNote !== undefined) {
-      parts.push(theme.fg(this.copyNote.failed ? "error" : "success", this.copyNote.text));
+    if (this.actionNote !== undefined) {
+      parts.push(theme.fg(this.actionNote.failed ? "error" : "success", this.actionNote.text));
     }
-    const typedQuery = parseQuery(this.input.getValue());
+    const typedQuery = parseQuery(this.input.getValue(), Boolean(this.pins));
+    if (typedQuery.pinnedOnly) parts.push("★ pinned");
     // An unreadable since: or until: is ignored; say so instead of matching nothing.
     for (const note of typedQuery.invalidFilterNotes ?? []) {
       parts.push(theme.fg("warning", note));
@@ -949,6 +993,7 @@ export class FinderOverlay implements Component, Focusable {
   }
 
   private hintText(): string {
+    if (this.pins) return "Alt+P pin/unpin · Tab role · ^S scope · ↵ open · ^X copy";
     return "↑↓ move · tab role · ^s scope · ^u/^d preview · enter open · alt+enter insert · ^x copy · esc close";
   }
 
@@ -1048,7 +1093,9 @@ export class FinderOverlay implements Component, Focusable {
   /** A hit's list row after its two-column selection marker, before truncation. */
   private hitLine(hit: SearchHit, age: string, patterns: RegExp[], width: number): string {
     const { theme } = this.options;
-    const roleWidth = 13;
+    const starred = this.pins?.ids.has(hit.entryId);
+    const star = this.pins ? (starred ? theme.fg("warning", "★ ") : "  ") : "";
+    const roleWidth = this.pins ? 11 : 13;
     const role = truncateToWidth(kindLabel(hit), roleWidth, "…", true);
 
     const metaParts: string[] = [];
@@ -1059,11 +1106,14 @@ export class FinderOverlay implements Component, Focusable {
     metaParts.push(age.padStart(3));
     const meta = metaParts.join("  ");
 
-    const snippetWidth = Math.max(4, width - 2 - roleWidth - 1 - visibleWidth(meta) - 2);
+    const snippetWidth = Math.max(
+      4,
+      width - 2 - roleWidth - visibleWidth(star) - 1 - visibleWidth(meta) - 2,
+    );
     const snippet = snippetLine(hit.text, patterns, snippetWidth, this.highlight);
     const gap = " ".repeat(Math.max(1, snippetWidth - visibleWidth(snippet) + 1));
     const roleColored = theme.fg(roleColor(hit.kind), role);
-    return `${roleColored} ${snippet}${gap}${theme.fg("dim", meta)}`;
+    return `${star}${roleColored} ${snippet}${gap}${theme.fg("dim", meta)}`;
   }
 
   /** A session header row; never selected. */
@@ -1091,7 +1141,7 @@ export class FinderOverlay implements Component, Focusable {
   }
 
   private highlightPatterns(): RegExp[] {
-    return termPatterns(parseQuery(this.resultsQueryText()));
+    return termPatterns(parseQuery(this.resultsQueryText(), Boolean(this.pins)));
   }
 
   private previewTitle(): string {
@@ -1164,19 +1214,6 @@ export class FinderOverlay implements Component, Focusable {
 }
 
 /**
- * Types the query from the command line one character at a time, so the
- * cursor ends up after it, as if the user had typed it. Input.setValue()
- * would leave the cursor at the start. Control characters become spaces.
- */
-function typeInitialQuery(input: Input, query: string): void {
-  // oxlint-disable-next-line no-control-regex -- replacing control characters is the point.
-  const printable = query.replace(/[\u0000-\u001f\u007f]/gu, " ");
-  for (const character of printable) {
-    input.handleInput(character);
-  }
-}
-
-/**
  * Status text for the result count: "3 matches", "200+ matches" when the
  * index stopped early, or "showing 500 of 812 matches" when the list is capped.
  * With `sessions`, the grouped list adds where they are: "86 matches in 7 sessions".
@@ -1201,6 +1238,7 @@ export function matchCountText(
 
 /** `content` inside the side borders, cut or padded to `inner` columns. */
 function framedRow(content: string, inner: number, side: string): string {
+  if (!side) return content;
   const fitted = truncateToWidth(content, inner);
   const padding = " ".repeat(Math.max(0, inner - visibleWidth(fitted)));
   return `${side} ${fitted}${padding} ${side}`;

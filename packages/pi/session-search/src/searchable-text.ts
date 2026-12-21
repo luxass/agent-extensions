@@ -6,6 +6,8 @@
  * because the worker parses session files itself.
  */
 
+import { messageContentText as textBlocks } from "@luxass/message-browser/content";
+
 /** What kind of conversation content a searchable item holds. */
 export type ItemKind = "user" | "assistant" | "toolCall" | "toolResult" | "shell";
 
@@ -57,23 +59,6 @@ function readTimestamp(entry: JsonObject, message: JsonObject | undefined): numb
     return message.timestamp;
   }
   return 0;
-}
-
-/** Joins the text blocks of message content. Images and thinking are skipped. */
-function textBlocks(content: unknown): string {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  const parts: string[] = [];
-  for (const block of content) {
-    if (isObject(block) && block.type === "text" && typeof block.text === "string") {
-      parts.push(block.text);
-    }
-  }
-  return parts.join("\n\n");
 }
 
 function formatArgumentValue(value: unknown): string {

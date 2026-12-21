@@ -28,7 +28,8 @@ export interface IndexLocation {
  * Source of the script that starts an index worker. Node refuses to strip
  * TypeScript types from files under node_modules, which is where pi installs
  * packages. The script registers a load hook, scoped to this worker thread and
- * to this package's source folder, that strips the types itself, then imports
+ * to this package's source folder and the shared message content module,
+ * that strips the types itself, then imports
  * index-worker.ts. The type stripping API is experimental in Node 24 and warns
  * once; that warning is dropped because the worker's stderr is captured.
  *
@@ -41,11 +42,12 @@ export function indexWorkerLoaderSource(
   const workerUrl = new URL("./index-worker.ts", sourceFolder).href;
   return `"use strict";
 const { readFileSync, realpathSync } = require("node:fs");
-const { registerHooks, stripTypeScriptTypes } = require("node:module");
+const { createRequire, registerHooks, stripTypeScriptTypes } = require("node:module");
 const { pathToFileURL } = require("node:url");
 // Node resolves symlinks before calling the load hook. Use the same path for both URLs.
 const entry = pathToFileURL(realpathSync(new URL(${JSON.stringify(workerUrl)})));
 const sourceFolderUrl = new URL("./", entry).href;
+const contentUrl = pathToFileURL(realpathSync(createRequire(entry).resolve("@luxass/message-browser/content"))).href;
 const emitWarning = process.emitWarning.bind(process);
 process.emitWarning = (warning, ...rest) => {
   const message = typeof warning === "string" ? warning : warning && warning.message;
@@ -56,7 +58,7 @@ process.emitWarning = (warning, ...rest) => {
 };
 registerHooks({
   load(url, context, nextLoad) {
-    if (url.startsWith(sourceFolderUrl) && url.endsWith(".ts")) {
+    if ((url.startsWith(sourceFolderUrl) || url === contentUrl) && url.endsWith(".ts")) {
       const source = readFileSync(new URL(url), "utf8");
       return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
     }

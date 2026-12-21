@@ -138,6 +138,42 @@ function entryIds(outcome: { hits: Array<{ entryId: string }> }): string[] {
 }
 
 describe("CurrentSessionSearcher filters", () => {
+  it("counts pinned entries before limiting hits and combines pins with other filters", () => {
+    const searcher = datedSession();
+    const pins = new Set(["day", "weeks"]);
+    const outcome = searcher.search("is:pinned", "all", 1, NOW, pins);
+    assert.equal(outcome.total, 2);
+    assert.deepEqual(entryIds(outcome), ["day"]);
+    assert.deepEqual(
+      entryIds(searcher.search("u:deploy is:pinned since:2d", "all", 500, NOW, pins)),
+      ["day"],
+    );
+    assert.equal(searcher.search("deploy", "all", 500, NOW, pins).total, 4);
+  });
+
+  it("restricts fuzzy matches to pinned entries before limiting hits", () => {
+    const pins = new Set(["weeks"]);
+    const outcome = datedSession().search("is:pinned dply", "all", 1, NOW, pins);
+    assert.equal(outcome.fuzzy, true);
+    assert.equal(outcome.total, 1);
+    assert.deepEqual(entryIds(outcome), ["weeks"]);
+  });
+
+  it("distinguishes no pin support from an empty set and keeps /find-all literal", () => {
+    const searcher = new CurrentSessionSearcher({
+      sessionFile: undefined,
+      sessionId: "literal",
+      cwd: "/work",
+      entries: [userEntry("u1", null, "try is:pinned")],
+      activeEntryIds: new Set(["u1"]),
+    });
+    const pins = new Set<string>();
+    assert.deepEqual(entryIds(searcher.search("is:pinned", "all")), ["u1"]);
+    assert.deepEqual(entryIds(searcher.search("is:pinned", "all", 10, NOW, pins)), []);
+    assert.deepEqual(entryIds(searcher.search('"is:pinned"', "all", 10, NOW, pins)), ["u1"]);
+    assert.deepEqual(entryIds(searcher.searchForAllSessions("is:pinned", "all", 10)), ["u1"]);
+  });
+
   it("keeps messages since a relative time, counted back from the given now", () => {
     const searcher = datedSession();
     assert.deepEqual(entryIds(searcher.search("deploy since:2d", "all", 500, NOW)), [

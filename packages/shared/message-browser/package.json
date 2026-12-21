@@ -1,0 +1,39 @@
+{
+  "name": "@luxass/message-browser",
+  "version": "0.0.0",
+  "description": "Shared message display, navigation and pin integration for Pi extensions.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luxass/agent-extensions",
+    "directory": "packages/shared/message-browser"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./display": "./src/display.ts",
+    "./content": "./src/content.ts"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@earendil-works/pi-tui": "catalog:pi"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-tui": "*"
+  }
+}

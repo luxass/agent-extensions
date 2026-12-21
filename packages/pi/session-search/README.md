@@ -19,7 +19,7 @@ To try it from this repository, run `pi -e ./packages/pi/session-search`. It nee
 
 `/find` searches the session you are in, in memory. `/find-all` searches every session on this machine through a local index. Anything after the command becomes the starting query, and results update as you type.
 
-Each row shows what kind of message matched, a snippet with the match highlighted, and how old it is. Rows from other sessions also show the session name or folder, and `branch` marks a match that is not on the branch Pi would open. The preview below the list shows the selected match in context.
+Each row shows what kind of message matched, a snippet with the match highlighted, and how old it is. Rows from other sessions also show the session name or folder, and `branch` marks a match that is not on the branch Pi would open. The preview beside or below the list shows the selected match in context.
 
 In `/find-all`, results are grouped by session. Each group starts with the session name or folder, its match count, and the age of its newest match, and your open session is marked `this session`. One session shows at most 20 matches, and `20+` means it has more: narrow the query or run `/find` in that session to see them.
 
@@ -38,6 +38,14 @@ In `/find-all`, results are grouped by session. Each group starts with the sessi
 | Esc / Ctrl-C                                | Close                                               |
 
 Copy and insert use the whole message, not only the part in the preview. Terminal escape codes and control characters are removed first, but newlines and tabs are kept. Insert adds the text at the cursor, so your draft stays. Ctrl-X is Pi's copy key, the same one `/tree` uses. If you change `app.message.copy`, your key works here too. If the session file has changed since the search, copy and insert fail. Search again to fix this.
+
+### Pin a result
+
+If you also load [Message Pins](../pin/README.md), `/find` marks saved messages with ★. Press Alt+P to pin or unpin the selected message without closing Search. Ctrl+P still moves up. If a reply has several tool calls, the star applies to the whole message.
+
+Run `/find is:pinned` to see saved messages or `/find is:pinned a:deploy` to search saved assistant replies. Use `/pins` to edit labels or read without navigating.
+
+This integration only applies to the current session. In `/find-all` or without Message Pins, `is:pinned` remains a literal search term. To search for that text with both extensions loaded, use `/find "is:pinned"`.
 
 ### Writing a query
 

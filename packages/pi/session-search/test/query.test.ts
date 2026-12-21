@@ -70,6 +70,29 @@ describe("parseQuery", () => {
     assert.deepEqual(query.terms, ["http://example.com"]);
   });
 
+  it("recognizes standalone is:pinned only when enabled", () => {
+    const literal = parseQuery("is:pinned");
+    assert.deepEqual(literal.terms, ["is:pinned"]);
+    assert.equal(literal.pinnedOnly, undefined);
+
+    const pins = parseQuery("is:pinned", true);
+    assert.equal(pins.pinnedOnly, true);
+    assert.deepEqual(pins.terms, []);
+    assert.equal(isEmptyQuery(pins), false);
+
+    const combined = parseQuery("u:deploy is:pinned failed", true);
+    assert.equal(combined.pinnedOnly, true);
+    assert.deepEqual(combined.kinds, ["user", "shell"]);
+    assert.deepEqual(combined.terms, ["deploy", "failed"]);
+    assert.equal(combined.fuzzyText, "deploy failed");
+  });
+
+  it("keeps quoted and embedded is:pinned tokens literal", () => {
+    const query = parseQuery('"is:pinned" is:"pinned" xis:pinned is:pinned!', true);
+    assert.equal(query.pinnedOnly, undefined);
+    assert.deepEqual(query.terms, ["is:pinned", "is:pinned", "xis:pinned", "is:pinned!"]);
+  });
+
   it("knows when a query is empty", () => {
     assert.equal(isEmptyQuery(parseQuery("")), true);
     assert.equal(isEmptyQuery(parseQuery("u:")), false);

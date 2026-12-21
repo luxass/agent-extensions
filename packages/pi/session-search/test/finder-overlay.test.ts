@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { visibleWidth } from "@earendil-works/pi-tui";
+import type { SessionPins } from "@luxass/message-browser";
 
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
 import {
@@ -69,6 +70,7 @@ function makeOverlayWith(setup: {
   scope: "current" | "all";
   index: unknown;
   entries?: unknown[];
+  pins?: SessionPins;
   copyToClipboard?: (text: string) => Promise<void>;
   /** The open session's file; pass `null` for a session without a file. Default /tmp/s.jsonl. */
   sessionFile?: string | null;
@@ -105,6 +107,7 @@ function makeOverlayWith(setup: {
     readMatchText: (hit) => readMatchText(hit, { current, index: undefined }),
     copyToClipboard: setup.copyToClipboard ?? (() => Promise.resolve()),
     scope: setup.scope,
+    pins: setup.pins,
     initialQuery: setup.initialQuery,
     current,
     index: setup.index as never,
@@ -118,6 +121,69 @@ function makeOverlayWith(setup: {
 }
 
 describe("FinderOverlay", () => {
+  it("pins a whole entry, not its individual text and tool matches, without closing", () => {
+    const ids = new Set<string>();
+    const { overlay, result } = makeOverlayWith({
+      initialQuery: "worker",
+      scope: "current",
+      index: undefined,
+      pins: {
+        ids,
+        toggle(id) {
+          ids.add(id);
+        },
+      },
+    });
+    overlay.handleInput(KEYS.down);
+    overlay.handleInput("\x10");
+    overlay.handleInput("\x1bp");
+    assert.deepEqual([...ids], ["a1"]);
+    assert.equal(result(), "open");
+    assert.equal(overlay.render(120).filter((line) => line.includes("★")).length, 2);
+    overlay.dispose();
+  });
+
+  it("updates is:pinned immediately and keeps filter tokens out of transcript reveal", () => {
+    const ids = new Set(["a1", "u1"]);
+    const { overlay } = makeOverlayWith({
+      initialQuery: "is:pinned index",
+      scope: "current",
+      index: undefined,
+      pins: {
+        ids,
+        toggle(id) {
+          ids.delete(id);
+        },
+      },
+    });
+    overlay.handleInput("\x1b[112;3u");
+    assert.deepEqual([...ids], ["u1"]);
+    const frame = overlay.render(100).join("\n");
+    assert.match(frame, /1 match/);
+    assert.doesNotMatch(frame, /SQLite/);
+    overlay.handleInput(KEYS.enter);
+    assert.equal(overlay.queryText, '"index"');
+  });
+
+  it("does not advertise or activate pin controls in /find-all", () => {
+    const { overlay } = makeOverlayWith({
+      initialQuery: "",
+      scope: "all",
+      index: finishedIndex(EMPTY_SUMMARY),
+      pins: {
+        ids: new Set(["u1"]),
+        toggle() {
+          assert.fail("cross-session toggle");
+        },
+      },
+    });
+    overlay.handleInput("\x1bp");
+    const frame = overlay.render(160).join("\n");
+    assert.match(frame, /Find in all sessions/);
+    assert.doesNotMatch(frame, /alt\+p|★|Could not update pin/);
+    overlay.dispose();
+  });
+
   it("renders every line within the given width", () => {
     const { overlay } = makeOverlay("worker");
     for (const width of [60, 100, 160]) {

@@ -14,6 +14,7 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
+import { requestSessionPins } from "@luxass/message-browser";
 
 import { CurrentSessionSearcher } from "./current-session-search.ts";
 import { type FinderResult, type FinderScope, FinderOverlay } from "./finder-overlay.ts";
@@ -104,6 +105,7 @@ async function insertMatch(
 }
 
 async function runFinder(
+  pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   scope: FinderScope,
   args: string,
@@ -145,6 +147,7 @@ async function runFinder(
           scope,
           initialQuery: args.trim(),
           current,
+          pins: requestSessionPins(pi.events, sessionManager.getSessionId()),
           index,
           homeDirectory: homedir(),
         });
@@ -175,14 +178,14 @@ export default function sessionSearch(pi: ExtensionAPI): void {
   pi.registerCommand("find", {
     description: "Search this session, all branches",
     handler: async (args, ctx) => {
-      await runFinder(ctx, "current", args);
+      await runFinder(pi, ctx, "current", args);
     },
   });
 
   pi.registerCommand("find-all", {
     description: "Search every pi session on this machine",
     handler: async (args, ctx) => {
-      await runFinder(ctx, "all", args);
+      await runFinder(pi, ctx, "all", args);
     },
   });
 

@@ -119,8 +119,9 @@ export class CurrentSessionSearcher {
     roleFilter: RoleFilter,
     limit = 500,
     now: number = Date.now(),
+    pinnedIds?: ReadonlySet<string>,
   ): SearchOutcome {
-    const query = parseQuery(queryText);
+    const query = parseQuery(queryText, pinnedIds !== undefined);
     // name: applies to the whole session, so it keeps every message or none.
     if (query.name !== undefined && !sessionNameMatches(this.snapshot.sessionName, query.name)) {
       return { hits: [], total: 0, fuzzy: false };
@@ -129,8 +130,12 @@ export class CurrentSessionSearcher {
     const patterns = termPatterns(query);
     const hits: SearchHit[] = [];
     let total = 0;
+    const candidates =
+      query.pinnedOnly && pinnedIds !== undefined
+        ? this.items.filter((item) => pinnedIds.has(item.entryId))
+        : this.items;
 
-    for (const item of this.items) {
+    for (const item of candidates) {
       if (
         !inTimeRange(item.timestamp, timeRange) ||
         !matchesItem(item, query, roleFilter, patterns)
@@ -144,7 +149,7 @@ export class CurrentSessionSearcher {
     }
 
     if (total === 0 && query.terms.length > 0) {
-      return this.fuzzySearch(query, timeRange, roleFilter, limit);
+      return this.fuzzySearch(candidates, query, timeRange, roleFilter, limit);
     }
     return { hits, total, fuzzy: false };
   }
@@ -188,13 +193,14 @@ export class CurrentSessionSearcher {
 
   /** Fallback when nothing matches literally: fuzzy-match the start of each message. */
   private fuzzySearch(
+    candidates: readonly SearchableItem[],
     query: ParsedQuery,
     timeRange: TimeRange,
     roleFilter: RoleFilter,
     limit: number,
   ): SearchOutcome {
     const scored: Array<{ item: SearchableItem; score: number; order: number }> = [];
-    this.items.forEach((item, order) => {
+    candidates.forEach((item, order) => {
       if (!inTimeRange(item.timestamp, timeRange) || !kindAllowed(item.kind, query, roleFilter)) {
         return;
       }
