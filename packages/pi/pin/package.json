@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-pin",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Pin Pi messages and revisit them in a searchable popup.",
   "keywords": [
     "bookmarks",
