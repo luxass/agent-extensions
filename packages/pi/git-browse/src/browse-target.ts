@@ -85,15 +85,24 @@ async function currentRevision(
 ): Promise<BrowseRevision | undefined> {
   if (request.permalink || !remote.branch) return explicitRevision(repository, remote, "HEAD");
   const tracking = `refs/remotes/${remote.name}/${remote.branch}`;
-  if (await repository.resolveRevision(tracking)) {
-    return { ref: { kind: "branch", name: remote.branch }, tree: "HEAD" };
-  }
+  const tree = await repository.resolveRevision(tracking);
+  if (tree) return { ref: { kind: "branch", name: remote.branch }, tree };
   if (request.kind === "current") return undefined;
-  const fallback = (await repository.defaultBranch(remote.name)) ?? "HEAD";
+
+  const fallback = await repository.defaultBranch(remote.name);
+  const defaultTree =
+    fallback && (await repository.resolveRevision(`refs/remotes/${remote.name}/${fallback}`));
+  if (fallback && defaultTree) {
+    return {
+      ref: { kind: "branch", name: fallback },
+      tree: defaultTree,
+      warning: `No remote-tracking branch for ${remote.branch}. Using ${fallback} instead.`,
+    };
+  }
   return {
-    ref: { kind: "branch", name: fallback },
+    ref: { kind: "branch", name: "HEAD" },
     tree: "HEAD",
-    warning: `No remote-tracking branch for ${remote.branch}. Using ${fallback} instead.`,
+    warning: `Cannot verify the default branch on ${remote.name}. Checking paths against local HEAD instead.`,
   };
 }
 
@@ -140,19 +149,33 @@ export async function resolveBrowseTarget(
   const entry = await repository.pathAtRevision({ value, tree });
   if (entry?.kind === "file") {
     const kind = request.kind === "history" || request.kind === "blame" ? request.kind : "file";
-    return { target: { kind, path: entry.path, ref, lines }, warning };
+    const lineWarning = lines && (await repository.checkLines(tree, entry.path, lines.end));
+    return {
+      target: { kind, path: entry.path, ref, lines },
+      warning: [warning, lineWarning].filter(Boolean).join(" ") || undefined,
+    };
   }
   if (request.kind === "history" || request.kind === "blame" || request.kind === "pick") {
     throw new GitBrowseError(`Expected a tracked file at the selected revision: ${value}`);
   }
-  if (lines) throw new GitBrowseError("Only files support line numbers.");
-  if (entry) return { target: { ...entry, ref }, warning };
-  if (request.revision)
-    throw new GitBrowseError(`Path not found at the selected revision: ${value}`);
+  if (entry) {
+    if (lines) throw new GitBrowseError("Only files support line numbers.");
+    return { target: { ...entry, ref }, warning };
+  }
+  const label = ref.kind === "branch" ? `${remote.name}/${ref.name}` : "the selected revision";
+  if (request.revision || lines) throw new GitBrowseError(`Path not found at ${label}: ${value}`);
 
-  // A path in the current commit takes precedence over a revision with the same name.
+  // Never reinterpret a local-only path as a commit with the same name.
   const sha = await repository.resolveRevision(value);
-  if (!sha)
-    throw new GitBrowseError("Expected a file or directory in HEAD, or a valid Git revision.");
+  if (
+    ref.kind === "branch" &&
+    tree !== "HEAD" &&
+    (await repository.pathAtRevision({ value, tree: "HEAD" }))
+  ) {
+    throw new GitBrowseError(
+      `Path not found at ${label}: ${value}. Use --permalink to link to your local commit.`,
+    );
+  }
+  if (!sha) throw new GitBrowseError(`Expected a path at ${label} or a valid Git revision.`);
   return { target: { kind: "commit", sha }, warning: await commitWarning(repository, remote, sha) };
 }
