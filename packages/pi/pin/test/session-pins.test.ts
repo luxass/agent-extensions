@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { requestSessionPins } from "@luxass/message-browser";
 
+import { requestSessionPins } from "../../session-search/src/pin-integration.ts";
 import registerPins from "../src/index.ts";
 
 test("search discovers pins only for the active session and stale pickers cannot write", () => {

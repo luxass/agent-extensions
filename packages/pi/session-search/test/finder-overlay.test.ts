@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { visibleWidth } from "@earendil-works/pi-tui";
-import type { SessionPins } from "@luxass/message-browser";
 
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
 import {
@@ -14,6 +13,7 @@ import {
 import type { SearchHit } from "../src/hits.ts";
 import type { IndexSearchReply } from "../src/index-client.ts";
 import { readMatchText } from "../src/match-text.ts";
+import type { SessionPins } from "../src/pin-integration.ts";
 import type { RoleFilter } from "../src/query.ts";
 import type { SyncProgress, SyncSummary } from "../src/session-index.ts";
 import { assistantEntry, userEntry } from "./fixtures.ts";

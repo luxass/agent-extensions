@@ -1,5 +1,5 @@
 # @luxass/message-browser
 
-[Message Pins](../../pi/pin/README.md) and [Session Search](../../pi/session-search/README.md) use this library for message text, clipboard cleanup, navigation keys, and responsive previews. Install either extension or both. You do not need to install this library separately.
+Pi extensions use this library to extract message text, clean clipboard text, handle search input, and lay out lists and previews.
 
-The extensions discover each other through Pi's `luxass:session-pins:v1` event when Search opens. Pins owns the session metadata. Search can read the pinned entry IDs and toggle a pin in the active session. The library stores no messages and does not open a database.
+The library stores no messages and does not open a database. Extensions install it as a dependency.

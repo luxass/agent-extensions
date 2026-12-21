@@ -21,7 +21,6 @@ import {
   editMessageQuery,
   messageColumns,
   messagePaneLayout,
-  type SessionPins,
 } from "@luxass/message-browser";
 
 import type { AllSessionsOutcome, CurrentSessionSearcher } from "./current-session-search.ts";
@@ -36,6 +35,7 @@ import {
 import { hitKey, type SearchHit } from "./hits.ts";
 import type { IndexSearcher, IndexUpdater } from "./index-client.ts";
 import { copiedNoteText } from "./match-text.ts";
+import type { SessionPins } from "./pin-integration.ts";
 import { parseQuery, ROLE_FILTERS, type RoleFilter, termPatterns } from "./query.ts";
 import type { SyncProgress } from "./session-index.ts";
 
@@ -588,7 +588,7 @@ export class FinderOverlay implements Component, Focusable {
       return;
     }
     const action = messageBrowserAction(data);
-    if (action === "pin" && this.pins) {
+    if (this.pins && (data === "\x1bp" || matchesKey(data, "alt+p"))) {
       this.togglePin(this.pins);
       return;
     }

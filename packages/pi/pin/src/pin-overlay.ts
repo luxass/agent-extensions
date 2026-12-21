@@ -266,7 +266,7 @@ export function createPinOverlay({
           list.filter("");
           offset = 0;
         } else return done();
-      } else if (action === "pin" || matchesKey(data, "ctrl+p")) {
+      } else if (data === "\x1bp" || matchesKey(data, "alt+p") || matchesKey(data, "ctrl+p")) {
         const previous = list.selected;
         if (previous) {
           try {

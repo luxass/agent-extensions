@@ -1,7 +1,5 @@
 import { Input, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 
-export { provideSessionPins, requestSessionPins, type SessionPins } from "./pins.ts";
-
 /** Widths exclude the outer frame. The separator occupies three terminal cells. */
 export function messagePaneLayout(width: number, minListWidth: number) {
   const listWidth = Math.max(minListWidth, Math.floor(width * 0.41));
@@ -44,7 +42,6 @@ export function editMessageQuery(input: Input, data: string): string | undefined
 }
 
 export function messageBrowserAction(data: string) {
-  if (data === "\x1bp" || matchesKey(data, "alt+p")) return "pin";
   if (matchesKey(data, "ctrl+x")) return "copy";
   if (matchesKey(data, "up")) return "up";
   if (matchesKey(data, "down")) return "down";

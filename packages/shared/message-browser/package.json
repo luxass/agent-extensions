@@ -1,7 +1,7 @@
 {
   "name": "@luxass/message-browser",
   "version": "0.0.0",
-  "description": "Shared message display, navigation and pin integration for Pi extensions.",
+  "description": "Shared message text, navigation keys, and responsive layouts for Pi extensions.",
   "license": "MIT",
   "repository": {
     "type": "git",

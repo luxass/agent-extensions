@@ -14,7 +14,6 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
-import { requestSessionPins } from "@luxass/message-browser";
 
 import { CurrentSessionSearcher } from "./current-session-search.ts";
 import { type FinderResult, type FinderScope, FinderOverlay } from "./finder-overlay.ts";
@@ -22,6 +21,7 @@ import type { SearchHit } from "./hits.ts";
 import { type IndexLocation, IndexSearchService, IndexUpdater } from "./index-client.ts";
 import { type MatchTextSources, readMatchText } from "./match-text.ts";
 import { openHit } from "./open-match.ts";
+import { requestSessionPins } from "./pin-integration.ts";
 
 /** Wait after startup before the background index update, so startup stays quick. */
 const BACKGROUND_INDEX_DELAY_MS = 4000;

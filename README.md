@@ -34,7 +34,7 @@ Extensions for [Pi](https://pi.dev) and [OpenCode](https://opencode.ai), publish
 
 | Package                      | What it does                                                                           | Documentation                                                      |
 | ---------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `@luxass/message-browser`    | Shared message display and optional pin controls for Pi extensions.                    | [Message browser](packages/shared/message-browser/README.md)       |
+| `@luxass/message-browser`    | Shared message text, navigation keys, and responsive layouts for Pi extensions.        | [Message browser](packages/shared/message-browser/README.md)       |
 | `@luxass/herdr-agent-shared` | Report and clear blocked sidebar labels without taking over Herdr lifecycle reporting. | [Herdr agent shared](packages/shared/herdr-agent-shared/README.md) |
 
 These are runtime dependencies for extension authors, not separately installed Pi extensions or OpenCode plugins.

@@ -5,8 +5,8 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { provideSessionPins } from "@luxass/message-browser";
 
+import { registerPinApi } from "./pin-api.ts";
 import {
   pinMessages,
   PIN_ENTRY,
@@ -187,33 +187,6 @@ export default function pin(pi: ExtensionAPI) {
     },
   });
 
-  let active: ExtensionContext | undefined;
-  pi.on("session_start", (_event, ctx) => {
-    active = ctx;
-    status(ctx);
-  });
-  pi.on("session_shutdown", () => {
-    active = undefined;
-  });
-
-  provideSessionPins(pi.events, (sessionId) => {
-    const ctx = active;
-    if (!ctx || ctx.sessionManager.getSessionId() !== sessionId) return undefined;
-    const ids = new Set(sessionPinChanges(ctx.sessionManager.getEntries()).keys());
-    return {
-      ids,
-      toggle(entryId) {
-        if (ctx !== active || ctx.sessionManager.getSessionId() !== sessionId)
-          throw new Error("Cannot change a pin after switching sessions.");
-        const entry = ctx.sessionManager.getEntry(entryId);
-        if (!entry || !pinMessages([entry]).length) throw new Error("Cannot pin this message.");
-        const pinned = !ids.has(entryId);
-        pi.appendEntry(PIN_ENTRY, { targetId: entryId, pinned });
-        if (pinned) ids.add(entryId);
-        else ids.delete(entryId);
-        status(ctx, ids.size);
-      },
-    };
-  });
+  registerPinApi(pi, status);
   pi.on("session_tree", (_event, ctx) => status(ctx));
 }
