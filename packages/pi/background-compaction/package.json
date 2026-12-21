@@ -1,6 +1,6 @@
 {
   "name": "@luxass/pi-background-compaction",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Prepare conversation summaries while Pi works and apply them at the automatic compaction threshold.",
   "keywords": [
     "compaction",

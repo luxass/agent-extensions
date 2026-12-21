@@ -1,5 +1,13 @@
 # @luxass/pi-personal
 
+## 0.5.0
+
+### Minor Changes
+
+- [#152](https://github.com/luxass/agent-extensions/pull/152) [`045d021`](https://github.com/luxass/agent-extensions/commit/045d02107971075f8bd51b2d49a37f27f2d08fc4) Thanks [@luxass](https://github.com/luxass)! - Remove the automatic continuation prompt after compaction. Pi now decides when to resume work. Manual compaction no longer starts an extra turn on its own.
+
+  If you load `src/continue-after-compaction.ts` directly, remove that path from your configuration.
+
 ## 0.4.1
 
 ### Patch Changes
