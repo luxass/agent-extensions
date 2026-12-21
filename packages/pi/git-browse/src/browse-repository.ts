@@ -98,6 +98,44 @@ export function createBrowseRepository(run: BrowseCommandRunner) {
     return Boolean(match);
   }
 
+  // Count lines inside Git so large blobs never go through Pi's output buffer.
+  async function checkLines(tree: string, path: string, end: number) {
+    const pathspec = `:(top,literal)${path}`;
+    const count = await run("git", [
+      "grep",
+      "--no-color",
+      "-a",
+      "-c",
+      "-h",
+      "-e",
+      "^",
+      tree,
+      "--",
+      pathspec,
+    ]);
+    // With ^ every line matches. Status 1 means the blob is empty.
+    const total = !count.killed && count.code === 1 ? 0 : Number(gitOutput(count, "grep"));
+    if (end > total) {
+      throw new GitBrowseError(
+        `${path} has only ${total} ${total === 1 ? "line" : "lines"} at the selected revision.`,
+      );
+    }
+    const diff = await run("git", [
+      "diff",
+      "--quiet",
+      "--no-ext-diff",
+      "--no-textconv",
+      tree,
+      "--",
+      pathspec,
+    ]);
+    if (!diff.killed && diff.code === 1) {
+      return "This file differs from the working tree. Line numbers refer to the linked revision.";
+    }
+    gitOutput(diff, "diff");
+    return undefined;
+  }
+
   async function listFiles(tree: string) {
     const output = await query("ls-tree", "-r", "-z", "--name-only", tree);
     return output.split("\0").filter((path) => path && !/\p{Cc}/u.test(path));
@@ -125,6 +163,7 @@ export function createBrowseRepository(run: BrowseCommandRunner) {
     containsCommit,
     listFiles,
     pathAtRevision,
+    checkLines,
     resolveRevision,
   };
 }

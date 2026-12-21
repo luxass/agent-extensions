@@ -149,11 +149,105 @@ test("file picker uses paths relative to the session and respects cancellation",
   assert.equal(plan.clipboardText, `[src/a #b](${home}/blob/main/src/a%20%23b)`);
 });
 
+function aheadOfRemote(t: TestContext) {
+  const fixture = checkout(t);
+  const { git, cwd } = fixture;
+  git("mv", "src/a #b", "src/new.ts");
+  writeFileSync(join(cwd, "main"), "local\nsecond\n");
+  git("add", "main");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "local edits");
+  return fixture;
+}
+
+test("rejects links to a file added only on the local branch", async (t) => {
+  const { browse } = aheadOfRemote(t);
+
+  await assert.rejects(browse("src/new.ts"), /not found.*origin\/main/i);
+  await assert.rejects(browse("history src/new.ts"), /tracked file/i);
+  await assert.rejects(browse("blame src/new.ts:1"), /tracked file/i);
+});
+
+test("the picker lists the remote tree even after a local rename", async (t) => {
+  const { browse } = aheadOfRemote(t);
+
+  const plan = await browse("pick", "src", (files) => {
+    assert.deepEqual(files, ["a #b"]);
+    return Promise.resolve(files[0]);
+  });
+
+  assert.equal(plan?.url, `${home}/blob/main/src/a%20%23b`);
+});
+
+test("a missing branch uses the remote default tree for files and blame", async (t) => {
+  const { browse, git } = aheadOfRemote(t);
+  git("checkout", "-b", "topic");
+
+  await assert.rejects(browse("src/new.ts"), /not found.*origin\/main/i);
+  const plan = await browse("blame src/a #b:1");
+
+  assert.equal(plan?.url, `${home}/blame/main/src/a%20%23b#L1`);
+  assert.match(plan?.warnings.join(" ") ?? "", /Using main/);
+});
+
+test("permalinks to unpushed files keep the local commit and warn", async (t) => {
+  const { browse, git } = aheadOfRemote(t);
+
+  const plan = await browse("--permalink src/new.ts:1");
+
+  assert.equal(plan?.url, `${home}/blob/${git("rev-parse", "HEAD")}/src/new.ts#L1`);
+  assert.match(plan?.warnings.join(" ") ?? "", /may not work/);
+});
+
+test("checks line bounds against the linked revision, including unterminated lines", async (t) => {
+  const { browse } = aheadOfRemote(t);
+
+  await assert.rejects(browse("main:2"), /only 1 line/i);
+  await assert.rejects(browse("--ref HEAD~1 blame main:1-2"), /only 1 line/i);
+  assert.match((await browse("main:1"))?.warnings.join(" ") ?? "", /working tree/i);
+});
+
+test("warns about unstaged changes for permalink line links without changing the range", async (t) => {
+  const { browse, cwd } = checkout(t);
+  writeFileSync(join(cwd, "src", "a #b"), "inserted\nfirst\nsecond\n");
+
+  const plan = await browse("--permalink a #b:2", "src");
+
+  assert.ok(plan?.url.endsWith("/src/a%20%23b#L2"));
+  assert.match(plan?.warnings.join(" ") ?? "", /working tree/i);
+  await assert.rejects(browse("src/a #b:3"), /only 2 lines/i);
+});
+
+test("rejects a line link into an empty file", async (t) => {
+  const { browse, git, cwd } = checkout(t);
+  writeFileSync(join(cwd, "main"), "");
+  git("add", "main");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "empty file");
+
+  await assert.rejects(browse("--permalink main:1"), /only 0 lines/i);
+});
+
+test("does not mistake a local-only path for a tag of the same name", async (t) => {
+  const { browse, git } = aheadOfRemote(t);
+  git("tag", "src/new.ts");
+
+  await assert.rejects(browse("src/new.ts"), /Use --permalink/);
+});
+
+test("warns when no local tracking data can verify a branch link", async (t) => {
+  const { browse, git } = checkout(t);
+  git("remote", "add", "other", "git@github.com:org/other.git");
+
+  const plan = await browse("--remote other main");
+
+  assert.match(plan?.warnings.join(" ") ?? "", /cannot verify/i);
+});
+
 test("Markdown links preserve the plain URL and escape label and destination delimiters", async (t) => {
   const { browse, git, cwd } = checkout(t);
   writeFileSync(join(cwd, "a[b](c).ts"), "first");
   git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "file");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
   const plan = await browse("--markdown a[b](c).ts:1");
   assert.ok(plan && "clipboardText" in plan);
   assert.equal(plan.url, `${home}/blob/main/a%5Bb%5D(c).ts#L1`);
