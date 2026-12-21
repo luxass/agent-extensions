@@ -54,14 +54,14 @@ test("cancelled work and expired prompts do not use a retry or write logs", asyn
   await host.emit("context_with_system", { messages: [] });
   host.nonBlockingTurn();
   const waiting = host.compact();
-  t.mock.timers.tick(150000);
+  t.mock.timers.tick(90000);
   host.requests.at(-1)!.reject(new Error("provider timed out"));
   assert.equal(await waiting, undefined);
   await host.status();
   assert.match(host.notices.at(-1)!, /1\/2.*provider timeout/);
   assert.match(
     readFileSync(path, "utf8"),
-    /attempt=1.*provider timeout duration_ms=150000 wait_ms=150000/,
+    /attempt=1.*provider timeout duration_ms=90000 wait_ms=90000/,
   );
 });
 

@@ -80,14 +80,25 @@ export function startSummary(
   }
 
   // Release a waiting turn even when the provider ignores cancellation.
-  const aborted = new Promise<undefined>((resolve) => {
-    signal.addEventListener("abort", () => resolve(undefined), { once: true });
+  const aborted = new Promise<FailureReason | undefined>((resolve) => {
+    signal.addEventListener(
+      "abort",
+      () => {
+        resolve(signal.reason === "foreground timeout" ? "foreground timeout" : undefined);
+      },
+      { once: true },
+    );
   });
   const result = Promise.race([generate(), aborted]).catch((error): FailureReason => {
     if (error instanceof InvalidSummaryFormat) return "invalid summary format";
     return oversized(error) ? "summary input too large" : failureReason(error);
   });
-  return { result, cancel: () => controller.abort(), diagnostic };
+  return {
+    result,
+    cancel: () => controller.abort(),
+    expire: () => controller.abort("foreground timeout"),
+    diagnostic,
+  };
 }
 
 // pi-coding-agent doesn't export pi-ai's overflow classifier. Only recover

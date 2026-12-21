@@ -248,6 +248,26 @@ test("a second native overflow stops if further cuts would repeat the same excha
   assert.equal(host.requests.length, 2);
 });
 
+test("foreground timeout releases Pi even if a retry ignores cancellation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const host = recoverableHost();
+  t.mock.timers.tick(180_000);
+  const waiting = host.compact();
+  t.mock.timers.tick(119_999);
+  host.requests[0]!.reject(new Error("prompt is too long"));
+  await setImmediate();
+  assert.equal(host.requests[1]!.signal.aborted, false);
+
+  t.mock.timers.tick(1);
+  assert.equal(await waiting, undefined);
+  assert.ok(host.requests[1]!.signal.aborted);
+  await host.reply("## Goal\nToo late");
+  await host.status();
+  assert.match(host.notices.at(-1)!, /1\/2.*foreground timeout/);
+  assert.match(host.notices.at(-1)!, /Preparation: 300.0s · foreground wait: 120000ms/);
+  assert.equal(await host.compact(), undefined);
+});
+
 test("shutdown releases the waiting turn even when size recovery ignores cancellation", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = recoverableHost();
@@ -257,7 +277,7 @@ test("shutdown releases the waiting turn even when size recovery ignores cancell
   await setImmediate();
   assert.equal(host.requests.length, 2);
   assert.equal(host.requests[1]?.signal.aborted, false);
-  t.mock.timers.tick(60000);
+  t.mock.timers.tick(500);
   await host.emit("session_shutdown");
   assert.equal(await waiting, undefined);
   assert.ok(host.requests[1]?.signal.aborted);

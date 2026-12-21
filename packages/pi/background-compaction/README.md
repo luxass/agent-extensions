@@ -18,7 +18,7 @@ On a 500,000-token model with a small first prompt, preparation starts at 365,00
 
 The extension reserves 15% of the context window or Pi's default reserve, whichever is larger. If you set `compaction.reserveTokens` globally or for the current model, the extension uses your value instead. After compaction, preparation starts halfway from the first measured prompt to the application threshold, but never more than 60,000 tokens early.
 
-The status bar shows when Pi is preparing, ready, waiting, or has applied the summary. If a single turn crosses both thresholds, Pi may have to wait. There is no fixed time limit for the whole preparation. Pi's provider timeout and retry settings apply to individual requests. If a provider stalls, the turn can wait until the provider times out or you cancel. Run `/background-compaction` to see elapsed preparation time and, after completion, how long the foreground turn waited. Manual `/compact`, overflow recovery and Pi's own automatic threshold remain available.
+The status bar shows when Pi is preparing, ready, waiting, or has applied the summary. If a single turn crosses both thresholds, Pi may have to wait. Pi's provider timeout and retry settings apply during background work. Once a turn has to wait, the extension gives the summary up to two more minutes, including retries. If that time runs out, the extension cancels the request and hands control back to Pi. Pi's own compaction can take additional time. Run `/background-compaction` to see elapsed preparation time and, after completion, how long the foreground turn waited. Manual `/compact`, overflow recovery and Pi's own automatic threshold remain available.
 
 ## Cost and reliability
 

@@ -32,7 +32,10 @@ export function failureReason(error: unknown) {
   return "unclassified summary error";
 }
 
-export type FailureReason = ReturnType<typeof failureReason> | "invalid summary format";
+export type FailureReason =
+  | ReturnType<typeof failureReason>
+  | "invalid summary format"
+  | "foreground timeout";
 
 export function logFailure(
   reason: FailureReason,

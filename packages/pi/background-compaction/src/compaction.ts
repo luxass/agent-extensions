@@ -184,12 +184,16 @@ export function createBackgroundCompaction(
       discard(ctx);
       return undefined;
     }
+    // Only time spent blocking Pi counts. Share one deadline across all retries.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     if (state.phase === "preparing") {
       state.waitingSince ??= Date.now();
+      deadline = setTimeout(request.expire, Math.max(0, state.waitingSince + 120_000 - Date.now()));
       show(ctx, "Compaction: waiting…");
     }
     signal?.addEventListener("abort", request.cancel, { once: true });
     const result = await request.result;
+    clearTimeout(deadline);
     signal?.removeEventListener("abort", request.cancel);
     if (!result || typeof result === "string" || !("request" in state) || state.request !== request)
       return undefined;
