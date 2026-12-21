@@ -4,6 +4,10 @@ import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
 import satori from "satori";
 
+import {
+  BackgroundCompactionCover,
+  metadata as backgroundCompactionMetadata,
+} from "./BackgroundCompactionCover.tsx";
 import { BtwCover, metadata as btwMetadata } from "./BtwCover.tsx";
 import { ChartsCover, metadata as chartsMetadata } from "./ChartsCover.tsx";
 import { CostExplorerCover, metadata as costExplorerMetadata } from "./CostExplorerCover.tsx";
@@ -24,6 +28,7 @@ import { metadata as worktreesMetadata, WorktreesCover } from "./WorktreesCover.
 
 const fonts = await loadFonts();
 const covers = [
+  { metadata: backgroundCompactionMetadata, element: <BackgroundCompactionCover /> },
   { metadata: btwMetadata, element: <BtwCover /> },
   { metadata: pinMetadata, element: <PinCover /> },
   { metadata: questionsMetadata, element: <QuestionsCover /> },

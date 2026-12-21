@@ -310,6 +310,12 @@ importers:
         specifier: catalog:schema
         version: 1.4.7
 
+  packages/pi/background-compaction:
+    devDependencies:
+      '@earendil-works/pi-coding-agent':
+        specifier: catalog:pi
+        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.1.8)
+
   packages/pi/btw:
     devDependencies:
       '@earendil-works/pi-ai':
