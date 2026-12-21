@@ -45,6 +45,16 @@ async function resume(host: Awaited<ReturnType<typeof largeSession>>, summary: s
   assert.deepEqual(host.notices, []);
 }
 
+test("an aborted settlement never schedules a paid idle request", async (t) => {
+  const host = compactionHost({ idle: true, contextWindow: 500000, cacheSeconds: 3600 });
+  host.usage.tokens = 220001;
+  host.branch.push(assistant("anchor", "b", 220000));
+  await host.emit("context_with_system", { messages: [] });
+  await host.emit("agent_settled", { aborted: true });
+  t.mock.timers.tick(hour);
+  assert.equal(host.requests.length, 0);
+});
+
 test("request-specific retention overrides the model and resets on the next prompt", async (t) => {
   const host = await largeSession(true, false, { prompt_cache_options: { ttl: "30m" } });
   t.mock.timers.tick(prepareAt / 2);
@@ -115,7 +125,7 @@ test("a cold return never waits for a late idle timer or triggers a paid fallbac
   const host = await largeSession(true);
   t.mock.timers.tick(prepareAt);
   assert.equal(host.requests.length, 1);
-  // Simulate sleep without firing the stream timeout.
+  // Simulate sleep while the idle preparation is still pending.
   t.mock.timers.setTime(Date.now() + hour - prepareAt + 1);
   await host.emit("input", { text: "Continue" });
   assert.equal(host.calls.length, 0);

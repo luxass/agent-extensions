@@ -9,12 +9,19 @@ import type {
 import { cacheLifetimeMs, canPrepareWhileWarm, requestCacheLifetimeMs } from "./cache-window.ts";
 import type { Checkpoint } from "./checkpoint.ts";
 import { createCheckpoint, validCheckpoint } from "./checkpoint.ts";
+import type { FailureReason } from "./failure-log.ts";
+import { logFailure } from "./failure-log.ts";
 import { idleCompaction } from "./idle-compaction.ts";
 import { compactionSchedule, firstPromptTokens, modelKey, preparationStart } from "./scheduling.ts";
 import { withSubagentSnapshot } from "./subagent-snapshot.ts";
 import { startSummary } from "./summary.ts";
 
-type Held = { checkpoint: Checkpoint; request: ReturnType<typeof startSummary> };
+type Held = {
+  checkpoint: Checkpoint;
+  request: ReturnType<typeof startSummary>;
+  started: number;
+  waitingSince?: number;
+};
 type State =
   | { phase: "idle" }
   | ({ phase: "preparing" | "ready" } & Held)
@@ -34,8 +41,11 @@ export function createBackgroundCompaction(
   const idle = idleCompaction();
   let state: State = { phase: "idle" };
   let prompt: Prompt | undefined;
-  let failures = 0;
-  let failedAnchor: string | undefined;
+  let failure:
+    | { reason: FailureReason; count: number; anchor?: string; logged: boolean }
+    | undefined;
+  let skipped: string | undefined;
+  let timing = "";
   let cycleStart: number | undefined;
 
   function discard(ctx: ExtensionContext) {
@@ -48,9 +58,10 @@ export function createBackgroundCompaction(
     idle.cancel();
     discard(ctx);
     prompt = undefined;
-    failures = 0;
-    failedAnchor = undefined;
+    failure = undefined;
+    skipped = undefined;
     cycleStart = undefined;
+    timing = "";
   }
 
   function capture(ctx: ExtensionContext, messages: ContextWithSystemEvent["messages"]) {
@@ -101,35 +112,58 @@ export function createBackgroundCompaction(
       discard(ctx);
     }
     const lifetime = lifetimeFor(ctx);
-    if (
-      !due ||
-      failures >= 2 ||
-      (prompt && prompt.model !== model) ||
-      !canPrepareWhileWarm(lifetime, prompt?.started ?? Date.now(), idleExpiry)
-    )
+    if (!due || failure?.count === 2) return;
+    if (prompt && prompt.model !== model) {
+      skipped = "waiting for a prompt on the selected model";
       return;
+    }
+    if (!canPrepareWhileWarm(lifetime, prompt?.started ?? Date.now(), idleExpiry)) {
+      skipped = "prompt cache near expiry or expired";
+      return;
+    }
     const snapshot = createCheckpoint(branch, model, limits, tokens, idleExpiry !== undefined);
-    if (!snapshot || (failedAnchor && failedAnchor === snapshot.anchorId)) return;
+    if (!snapshot) {
+      skipped = "no safe checkpoint boundary";
+      return;
+    }
+    skipped = undefined;
+    if (failure?.anchor && failure.anchor === snapshot.anchorId) return;
 
     const { checkpoint, preparation, anchorId } = snapshot;
-    const request = startSummary(
-      pi,
-      ctx,
-      branch,
-      preparation,
-      lifetime === 0 ? undefined : prompt?.messages,
-    );
-    state = { phase: "preparing", checkpoint, request };
+    const started = Date.now();
+    timing = "";
+    const request = startSummary(pi, ctx, branch, preparation, prompt?.messages, lifetime === 0);
+    state = { phase: "preparing", checkpoint, request, started };
     show(ctx, "Compaction: preparing…");
     void request.result.then((summary) => {
       if (state.phase !== "preparing" || state.request !== request) return;
-      if (!summary) {
-        failures++;
-        failedAnchor = anchorId;
+      const finished = Date.now();
+      const durationMs = Math.max(0, finished - started);
+      const waitMs = Math.max(0, finished - (state.waitingSince ?? finished));
+      if (summary)
+        timing = `\nPreparation: ${(durationMs / 1000).toFixed(1)}s · foreground wait: ${waitMs}ms\nRequest: ${request.diagnostic.route}`;
+      if (!summary || typeof summary === "string") {
+        if (summary) {
+          const count = (failure?.count ?? 0) + 1;
+          failure = {
+            count,
+            reason: summary,
+            anchor: anchorId,
+            logged: logFailure(summary, count, tokens, checkpoint.idle, durationMs, waitMs),
+          };
+        } else {
+          skipped = "preparation cancelled";
+        }
         discard(ctx);
         return;
       }
-      state = { phase: "ready", checkpoint, request };
+      failure = undefined;
+      if (summary.usage) {
+        const { input, cacheRead, cacheWrite, output, reasoning } = summary.usage;
+        timing += `\nSummary input: ${input + cacheRead + cacheWrite} · cached: ${cacheRead} · output: ${output}`;
+        if (reasoning !== undefined) timing += ` · reasoning: ${reasoning}`;
+      }
+      state = { phase: "ready", checkpoint, request, started };
       show(ctx, "Compaction: ready");
     });
   }
@@ -150,11 +184,15 @@ export function createBackgroundCompaction(
       discard(ctx);
       return undefined;
     }
-    if (state.phase === "preparing") show(ctx, "Compaction: waiting…");
+    if (state.phase === "preparing") {
+      state.waitingSince ??= Date.now();
+      show(ctx, "Compaction: waiting…");
+    }
     signal?.addEventListener("abort", request.cancel, { once: true });
     const result = await request.result;
     signal?.removeEventListener("abort", request.cancel);
-    if (!result || !("request" in state) || state.request !== request) return undefined;
+    if (!result || typeof result === "string" || !("request" in state) || state.request !== request)
+      return undefined;
     const current = ctx.sessionManager.getBranch();
     if (!usable(current)) {
       discard(ctx);
@@ -176,9 +214,15 @@ export function createBackgroundCompaction(
     const expected = state.summary;
     const saved =
       entry ?? ctx.sessionManager.getBranch().findLast((item) => item.type === "compaction");
+    const appliedTiming = timing;
     reset(ctx);
-    if (saved?.summary === expected.summary && saved.firstKeptEntryId === expected.firstKeptEntryId)
+    if (
+      saved?.summary === expected.summary &&
+      saved.firstKeptEntryId === expected.firstKeptEntryId
+    ) {
+      timing = appliedTiming;
       show(ctx, "✓ Background summary applied");
+    }
   }
 
   function settled(ctx: ExtensionContext) {
@@ -226,7 +270,27 @@ export function createBackgroundCompaction(
     resume,
     cancelIdle,
     get phase() {
-      return state.phase;
+      if (state.phase === "preparing" && state.waitingSince !== undefined) return "waiting";
+      return state.phase === "idle" && failure?.count === 2 ? "fallback" : state.phase;
+    },
+    get diagnostics() {
+      if (state.phase === "preparing") {
+        const now = Date.now();
+        const elapsed = `\nRequest: ${state.request.diagnostic.route}\nPreparing for ${Math.floor((now - state.started) / 1000)}s`;
+        return state.waitingSince === undefined
+          ? elapsed
+          : elapsed + ` · foreground wait: ${Math.floor((now - state.waitingSince) / 1000)}s`;
+      }
+      if (state.phase !== "idle") return timing;
+      const lines: string[] = [];
+      if (failure) {
+        const next =
+          failure.count === 2 ? "leaving compaction to Pi" : "waiting for a new snapshot";
+        lines.push(`Preparation failed (${failure.count}/2): ${failure.reason} · ${next}`);
+        if (!failure.logged) lines.push("Could not write the local failure log");
+      }
+      if (skipped) lines.push(`Skipped: ${skipped}`);
+      return lines.map((line) => "\n" + line).join("") + timing;
     },
   };
 }

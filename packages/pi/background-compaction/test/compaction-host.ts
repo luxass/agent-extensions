@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import type {
@@ -9,6 +13,15 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import backgroundCompaction from "../src/index.ts";
+
+const previousDir = process.env.PI_CODING_AGENT_DIR;
+export const agentDir = mkdtempSync(join(tmpdir(), "pi-compaction-"));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+after(() => {
+  if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousDir;
+  rmSync(agentDir, { recursive: true, force: true });
+});
 
 export const timestamp = new Date(0).toISOString();
 
@@ -50,6 +63,7 @@ export function assistant(id: string, parentId: string, input: number): SessionE
 
 interface HostOptions {
   enabled?: boolean;
+  retry?: ReturnType<ExtensionAPI["getSettings"]>["retry"];
   keepRecentTokens?: number;
   idle?: unknown;
   contextWindow?: number;
@@ -63,12 +77,16 @@ interface HostOptions {
 interface SummaryRequest {
   signal: AbortSignal;
   prompt: string;
+  maxRetries?: number;
+  timeoutMs?: number;
+  fail: (message: string) => void;
   resolve: (text: string) => void;
   reject: (error: Error) => void;
 }
 
 export function compactionHost({
   enabled = true,
+  retry,
   keepRecentTokens = 5,
   idle,
   contextWindow = 11000,
@@ -107,16 +125,27 @@ export function compactionHost({
       getSessionDir: () => "/sessions/test",
     },
     modelRegistry: {
-      streamSimple(_model: unknown, context: unknown, { signal }: { signal: AbortSignal }) {
-        const reply = new Promise<string>((resolve, reject) => {
-          requests.push({ signal, prompt: JSON.stringify(context), resolve, reject });
+      streamSimple(
+        _model: unknown,
+        context: unknown,
+        {
+          signal,
+          maxRetries,
+          timeoutMs,
+        }: { signal: AbortSignal; maxRetries?: number; timeoutMs?: number },
+      ) {
+        const reply = new Promise<unknown>((resolve, reject) => {
+          requests.push({
+            signal,
+            maxRetries,
+            timeoutMs,
+            prompt: JSON.stringify(context),
+            resolve: (text) => resolve({ stopReason: "stop", content: [{ type: "text", text }] }),
+            fail: (errorMessage) => resolve({ stopReason: "error", errorMessage, content: [] }),
+            reject,
+          });
         });
-        return {
-          result: async () => ({
-            stopReason: "stop",
-            content: [{ type: "text", text: await reply }],
-          }),
-        };
+        return { result: () => reply };
       },
     },
   };
@@ -130,7 +159,7 @@ export function compactionHost({
       assert.equal(name, "background-compaction");
       status = () => options.handler("", ctx);
     },
-    getSettings: () => ({ compaction: settings, backgroundCompaction: { idle } }),
+    getSettings: () => ({ retry, compaction: settings, backgroundCompaction: { idle } }),
     getThinkingLevel: () => "off",
   } as unknown as ExtensionAPI);
 

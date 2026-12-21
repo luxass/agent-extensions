@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildSessionProjection, compact, convertToLlm } from "@earendil-works/pi-coding-agent";
+import {
+  buildSessionProjection,
+  compact,
+  convertToLlm,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 
 import { prepareCheckpoint } from "../src/checkpoint.ts";
 import { summaryStream } from "../src/summary.ts";
@@ -82,6 +87,9 @@ const preparation = prepareCheckpoint(branch, settings, 10000);
 assert.ok(preparation);
 
 interface Scenario {
+  diagnostic?: { route: string };
+  cacheRead?: number;
+  blockImages?: boolean;
   api?: string;
   entries?: SessionEntry[];
   prep?: Preparation;
@@ -89,12 +97,17 @@ interface Scenario {
   callTool?: boolean;
   maxTokens?: number;
   overflowAt?: number;
+  rejection?: string;
+  supportsImages?: boolean;
   stopReason?: "stop" | "aborted" | "length";
 }
 
 async function summarize(
   transcript: Transcript | undefined,
   {
+    diagnostic,
+    cacheRead,
+    blockImages = false,
     api = "openai-responses",
     entries = branch,
     prep = preparation,
@@ -102,6 +115,8 @@ async function summarize(
     callTool,
     maxTokens = 65536,
     overflowAt,
+    rejection = "context_length_exceeded",
+    supportsImages = false,
     stopReason = "stop",
   }: Scenario = {},
 ) {
@@ -109,7 +124,14 @@ async function summarize(
     messages: Parameters<Stream>[1]["messages"];
     options: NonNullable<Parameters<Stream>[2]>;
   }[] = [];
-  const model = { api, id: "test", provider: "test", contextWindow: 500000, maxTokens };
+  const model = {
+    api,
+    id: "test",
+    provider: "test",
+    contextWindow: 500000,
+    maxTokens,
+    input: supportsImages ? ["text", "image"] : ["text"],
+  };
   const ctx = {
     sessionManager: { getSessionId: () => "main-key" },
     model,
@@ -118,18 +140,29 @@ async function summarize(
       streamSimple(...[target, context, options]: Parameters<Stream>) {
         assert.ok(options);
         assert.equal(target.maxTokens, options.maxTokens);
-        assert.equal(options.maxRetries, 0);
+        assert.equal(options.maxRetries, undefined);
         requests.push({ messages: context.messages, options });
         if (requests.length === overflowAt) {
           return {
-            result: () => ({ stopReason: "error", errorMessage: "context_length_exceeded" }),
+            result: () => ({ stopReason: "error", errorMessage: rejection }),
           };
         }
         return {
           result: () => ({
+            usage:
+              cacheRead === undefined
+                ? undefined
+                : { input: 100, cacheWrite: 0, cacheRead, output: 5 },
             content: callTool
               ? [{ type: "toolCall", name: "read" }]
-              : [{ type: "text", text: "Summary" }],
+              : [
+                  {
+                    type: "text",
+                    text: JSON.stringify(context.messages.at(-1)).includes("## Original Request")
+                      ? "## Original Request\nSummary"
+                      : "## Goal\nSummary",
+                  },
+                ],
             stopReason,
           }),
         };
@@ -138,7 +171,14 @@ async function summarize(
   } as unknown as ExtensionContext;
   assert.ok(prep && ctx.model);
   const controller = new AbortController();
-  const stream = summaryStream(ctx, transcript, entries, prep);
+  const stream = summaryStream(
+    ctx,
+    transcript,
+    entries,
+    prep,
+    SettingsManager.inMemory({ images: { blockImages } }),
+    diagnostic,
+  );
   const result = await compact(
     prep,
     ctx.model,
@@ -189,6 +229,54 @@ test("replays the whole input, including retained messages but not the new respo
   }
 });
 
+test("reports the actual request route independently of cached token counts", async () => {
+  const diagnostic = { route: "" };
+  await summarize(sent, { diagnostic, cacheRead: 1000 });
+  assert.equal(diagnostic.route, "replay · cache hit");
+  await summarize(sent, { diagnostic, cacheRead: 0 });
+  assert.equal(diagnostic.route, "replay · cache miss");
+  await summarize(sent, { diagnostic });
+  assert.equal(diagnostic.route, "replay · cache usage unavailable");
+  await summarize(sent.slice(0, 1), { diagnostic });
+  assert.equal(diagnostic.route, "standalone · captured transcript mismatch");
+  await summarize(sent, { diagnostic, api: "other" });
+  assert.equal(diagnostic.route, "standalone · incompatible adapter or transport");
+  await summarize(sent, { diagnostic, contextWindow: 11001 });
+  assert.equal(diagnostic.route, "standalone · request exceeds budget");
+  await summarize(sent, { diagnostic, overflowAt: 1, cacheRead: 0 });
+  assert.equal(diagnostic.route, "standalone · provider rejected replay");
+});
+
+test("replay preserves request-only context before the exact saved conversation", async () => {
+  const entries = [...branch, ...afterInput];
+  const prep = prepareCheckpoint(entries, settings, 10000, "c");
+  assert.ok(prep);
+  const local = {
+    role: "custom" as const,
+    customType: "request-note",
+    display: false,
+    timestamp: 123,
+    content: "Request-local instructions",
+  };
+  const transcript = [system, local, ...sent.slice(1)];
+  const [request] = await summarize(transcript, { entries, prep, contextWindow: 20000 });
+  assert.ok(request);
+  assert.deepEqual(request.messages.slice(0, -1), convertToLlm(transcript));
+  assert.equal(request.options.sessionId, "main-key");
+  assert.ok((request.options.maxTokens ?? 0) > 4000);
+  assert.doesNotMatch(summaryInstruction(request), /Request-local instructions/);
+  for (const changed of [
+    [{ ...system, content: "changed" }, ...transcript.slice(1)],
+    [system, local, ...sent.slice(2)],
+    [system, sent[1]!, local, sent[2]!],
+    [system, ...sent.slice(1), local],
+    [system, { ...local, display: true }, ...sent.slice(1)],
+    [system, { role: "user" as const, content: "extra", timestamp: 1 }, ...sent.slice(1)],
+    [system, local, sent[1]!, { role: "user" as const, content: "modified", timestamp: 2 }],
+  ])
+    assertNative(await summarize(changed, { entries, prep }));
+});
+
 test("a tool result in the captured input stays in the request, unlike one added later", async () => {
   const entries = [...branch, ...afterInput];
   const transcript = buildSessionProjection(entries).messages;
@@ -215,7 +303,7 @@ test("routes matching requests without continuing the agent's transport or forci
     assert.ok(request);
     const { options } = request;
     assert.equal(options.toolChoice, "none", api);
-    assert.equal(options.maxRetries, 0);
+    assert.equal(options.maxRetries, undefined);
     assert.equal(options.disableContinuation, true);
     assert.equal(options.transport, api.includes("codex") ? "sse" : undefined);
     if (api.startsWith("google-")) {
@@ -246,7 +334,7 @@ test("fits output to the actual request, effective window and model ceiling", as
   assert.ok(native.options.maxTokens && native.options.maxTokens > replay.options.maxTokens);
   assert.ok(native.options.maxTokens < 20000 - 4096);
   for (const transcript of [sent, undefined]) {
-    assert.equal((await summarize(transcript))[0]?.options.maxTokens, 32768);
+    assert.equal((await summarize(transcript))[0]?.options.maxTokens, 65536);
     assert.equal((await summarize(transcript, { maxTokens: 2048 }))[0]?.options.maxTokens, 2048);
   }
 });
@@ -373,7 +461,88 @@ test("disabled, unsupported, edited, omitted or oversized inputs preserve the na
     assertNative(requests);
 });
 
-test("matches the projected checkpoint and preserves Pi's update template", async () => {
+for (const role of ["user", "toolResult"] as const) {
+  test(`replays a measured ${role} image unchanged and falls back only on a media rejection`, async () => {
+    const content = [{ type: "image" as const, data: "AA==", mimeType: "image/png" }];
+    const image: SessionEntry = {
+      type: "message",
+      id: "image",
+      parentId: role === "user" ? "b" : "c",
+      timestamp: time,
+      message:
+        role === "user"
+          ? { role, content, timestamp: 4 }
+          : { role, content, timestamp: 4, toolName: "read", toolCallId: "call", isError: false },
+    };
+    const prior = role === "user" ? branch : [...branch, afterInput[0]!];
+    const transcript = buildSessionProjection([...prior, image]).messages;
+    const entries = [...prior, image, { ...afterInput[0]!, id: "reply", parentId: "image" }];
+    const prep = prepareCheckpoint(entries, settings, 10001, "reply");
+    assert.ok(prep);
+    const scenario = { entries, prep, supportsImages: true };
+    const [replay] = await summarize(transcript, scenario);
+    assert.ok(replay);
+    assert.deepEqual(replay.messages.slice(0, -1), convertToLlm(transcript));
+    assert.equal(replay.options.sessionId, "main-key");
+    assert.equal(replay.options.toolChoice, "none");
+    assertNative(await summarize(transcript, { ...scenario, supportsImages: false }));
+    const diagnostic = { route: "" };
+    const blocked = await summarize(transcript, { ...scenario, blockImages: true, diagnostic });
+    assertNative(blocked);
+    assert.doesNotMatch(JSON.stringify(blocked), /AA==/);
+    assert.equal(diagnostic.route, "standalone · images disabled");
+    const changed = structuredClone(transcript);
+    const last = changed.at(-1);
+    assert.ok(last?.role === "user" || last?.role === "toolResult");
+    last.content = [{ ...content[0]!, data: "AQ==" }];
+    assertNative(await summarize(changed, scenario));
+    const [, fallback] = await summarize(transcript, {
+      ...scenario,
+      overflowAt: 1,
+      rejection: "Too many images",
+    });
+    assert.ok(fallback);
+    assertNative([fallback]);
+    assert.doesNotMatch(JSON.stringify(fallback.messages), /AA==/);
+    await assert.rejects(
+      summarize(transcript, { ...scenario, overflowAt: 1, rejection: "provider unavailable" }),
+      /provider unavailable/,
+    );
+  });
+}
+
+test("cache replay matches the edited prompt, never the unedited transcript", async () => {
+  const edited: SessionEntry[] = [
+    ...branch,
+    {
+      type: "context_edit",
+      id: "omit",
+      parentId: "b",
+      timestamp: time,
+      targetId: "b",
+      replacement: null,
+    },
+    {
+      type: "context_edit",
+      id: "replace",
+      parentId: "omit",
+      timestamp: time,
+      targetId: "a",
+      replacement: { content: "Updated ledger" },
+    },
+  ];
+  const entries = [...edited, { ...afterInput[0]!, parentId: "replace" }];
+  const prep = prepareCheckpoint(entries, settings, 10001, "c");
+  assert.ok(prep);
+  const current = buildSessionProjection(edited).messages;
+  const [request] = await summarize(current, { entries, prep });
+  assert.equal(request?.options.sessionId, "main-key");
+  assert.deepEqual(request.messages.slice(0, -1), current);
+  assert.doesNotMatch(JSON.stringify(request.messages), /Decoy|Retained input/);
+  assertNative(await summarize(sent, { entries, prep }));
+});
+
+test("replays the projected checkpoint exactly once, without an uncached second copy", async () => {
   const entries: SessionEntry[] = [
     ...branch,
     {
@@ -393,8 +562,9 @@ test("matches the projected checkpoint and preserves Pi's update template", asyn
   assert.ok(request);
   assert.deepEqual(request.messages.slice(0, -1), convertToLlm(transcript));
   const instruction = summaryInstruction(request);
-  assert.match(instruction, /<previous-summary>\nOld checkpoint\n<\/previous-summary>/);
-  assert.match(instruction, /NEW conversation messages/);
+  assert.doesNotMatch(instruction, /Old checkpoint|<previous-summary>/);
+  assert.equal(JSON.stringify(request.messages).split("Old checkpoint").length, 2);
+  assert.match(instruction, /Update the earlier checkpoint/);
   assertNative(
     await summarize(transcript, { entries, prep: { ...prep, previousSummary: "Edited" } }),
   );

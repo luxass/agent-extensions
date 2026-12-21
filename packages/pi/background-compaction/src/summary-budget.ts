@@ -15,8 +15,12 @@ const minimumOutput = 1024;
 
 export function summaryOutputLimit(window: number, input: number, limit: number) {
   const room = window - input - margin;
-  const output = Math.floor(Math.min(limit, 32768, room));
+  const output = Math.floor(Math.min(limit, room));
   return output >= Math.min(limit, minimumOutput) && output > 0 ? output : undefined;
+}
+
+export function summaryInputLimit(window: number, outputLimit: number) {
+  return Math.floor(window - margin - Math.min(outputLimit, minimumOutput));
 }
 
 export function summaryInputTokens(context: Context) {
@@ -27,7 +31,7 @@ export function summaryInputTokens(context: Context) {
  * Reduce only Pi's serialized conversation. Match the entire original block
  * so embedded delimiters cannot move the checkpoint or instructions into it.
  */
-export function reduceSummaryInput(context: Context, preparation: Preparation, window: number) {
+export function reduceSummaryInput(context: Context, preparation: Preparation, inputLimit: number) {
   const [system, prompt] = context.messages;
   if (
     context.messages.length !== 2 ||
@@ -42,24 +46,20 @@ export function reduceSummaryInput(context: Context, preparation: Preparation, w
   const split = block.text.startsWith("# Conversation\n");
   const start = split ? "# Conversation\n" : "<conversation>\n";
   const end = split ? "\n\n# Instructions\n" : "\n</conversation>\n\n";
-  const messages = convertToLlm(
-    split ? preparation.turnPrefixMessages : preparation.messagesToSummarize,
-  );
-  const original = serializeConversation(messages);
+  const messages = split ? preparation.turnPrefixMessages : preparation.messagesToSummarize;
+  const original = serializeConversation(convertToLlm(messages));
   if (!original || !block.text.startsWith(start + original + end)) return undefined;
   const suffix = block.text.slice(start.length + original.length);
   const overhead = estimateTokens(system) + Math.ceil((start.length + suffix.length) / 4);
-  // One substantial reduction, even when the provider rejected an apparent fit.
-  const target = Math.min(
-    Math.floor(original.length * 0.7),
-    (window - margin - minimumOutput - overhead) * 4,
-  );
+  const target = (inputLimit - overhead) * 4;
   if (target <= 0) return undefined;
 
   const exchanges: string[][] = [];
   let length = original.length;
   for (const message of messages) {
-    const text = serializeConversation([message]);
+    // Convert separately: Pi maps synthetic context to user and skips excluded
+    // bash executions. Only the source role identifies a real exchange boundary.
+    const text = serializeConversation(convertToLlm([message]));
     if (!text) continue;
     if (!exchanges.length || message.role === "user") exchanges.push([]);
     // Trim large tool inputs, results and replies before dropping user turns.

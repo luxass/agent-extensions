@@ -21,7 +21,10 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
   pi.on("context_with_system", (event, ctx) => compaction.capture(ctx, event.messages));
   pi.on("before_provider_request", (event) => compaction.captureRetention(event.payload));
   pi.on("before_agent_start", (_, ctx) => compaction.cancelIdle(ctx));
-  pi.on("agent_settled", (_, ctx) => compaction.settled(ctx));
+  pi.on("agent_settled", (event, ctx) => {
+    if (event.aborted) compaction.cancelIdle(ctx);
+    else compaction.settled(ctx);
+  });
   pi.on("input", async (event, ctx) => {
     if (event.streamingBehavior || event.text.startsWith("/") || !compaction.resume(ctx)) return;
     await new Promise<void>((resolve) => {
@@ -37,6 +40,12 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
   });
 
   pi.on("turn_end", (event, ctx) => {
+    // Pi checks for recoverable truncation after committing turn-end drafts.
+    // A compaction here would prevent Pi from omitting and retrying the reply.
+    if (event.message.role === "assistant" && event.message.stopReason === "length") {
+      compaction.reset(ctx);
+      return undefined;
+    }
     if (
       event.message.role !== "assistant" ||
       event.message.stopReason === "error" ||
@@ -104,7 +113,7 @@ export default function backgroundCompaction(pi: ExtensionAPI) {
       const { settings, tokens, contextWindow, start, threshold, idleEnabled } =
         compaction.schedule(ctx);
       ctx.ui.notify(
-        `Background compaction: ${settings.enabled ? compaction.phase : "disabled"} · ${tokens ?? "?"}/${contextWindow} tokens · prepare ${start} · apply ${threshold} · idle compaction ${idleEnabled ? "on" : "off"}`,
+        `Background compaction: ${settings.enabled ? compaction.phase : "disabled"} · ${tokens ?? "?"}/${contextWindow} tokens · prepare ${start} · apply ${threshold} · idle compaction ${idleEnabled ? "on" : "off"}${settings.enabled ? compaction.diagnostics : ""}`,
         "info",
       );
     },

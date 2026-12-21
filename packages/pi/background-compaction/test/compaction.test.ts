@@ -88,6 +88,74 @@ test("Pi's threshold waits for the single in-flight request and confirms it via 
   assert.deepEqual(host.notices, []);
 });
 
+test("a truncated reply at the early threshold leaves recovery to Pi, not a held checkpoint", async () => {
+  const host = compactionHost({ contextWindow: 272000, reserves: {} });
+  host.usage.tokens = 180000;
+  host.nonBlockingTurn();
+  await host.reply("## Goal\nBefore truncation");
+  host.usage.tokens = 232000;
+  const truncated = assistant("cut", "b", 231500);
+  assert.ok(truncated.type === "message" && truncated.message.role === "assistant");
+  truncated.message.stopReason = "length";
+  host.branch.push(truncated);
+  assert.equal(await host.emit("turn_end", { entries: [], message: truncated.message }), undefined);
+  assert.equal(await host.compact("threshold", 232000), undefined);
+  assert.equal(host.requests.length, 1);
+  host.branch.push(
+    {
+      type: "context_edit",
+      id: "omit",
+      parentId: "cut",
+      targetId: "cut",
+      replacement: null,
+      timestamp,
+    },
+    assistant("retry", "omit", 231999),
+  );
+  const pending = host.turn();
+  assert.equal(host.requests.length, 2);
+  await host.reply("## Goal\nRecovered");
+  const draft = (await pending)?.entries?.[0];
+  assert.ok(draft?.type === "compaction");
+  assert.equal(draft.firstKeptEntryId, "retry");
+});
+
+test("status distinguishes foreground waiting from background preparation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const host = compactionHost();
+  host.nonBlockingTurn();
+  t.mock.timers.tick(10000);
+  const pending = host.compact();
+  t.mock.timers.tick(3000);
+  await host.status();
+  assert.match(
+    host.notices.at(-1)!,
+    /compaction: waiting .*\nRequest: standalone · no captured request\nPreparing for 13s · foreground wait: 3s/,
+  );
+  await host.reply("## Goal\nFinished");
+  assert.ok((await pending)?.compaction);
+});
+
+test("status retains the request route after applying a checkpoint and clears it on reset", async () => {
+  const host = compactionHost();
+  await host.emit("context_with_system", { messages: [] });
+  await host.emit("before_provider_request", {
+    payload: { prompt_cache_options: { mode: "explicit" } },
+  });
+  host.nonBlockingTurn();
+  await host.reply("## Goal\nWork");
+  await host.status();
+  assert.match(host.notices.at(-1)!, /Request: standalone · cache disabled/);
+  const compactionEntry = (await host.compact())?.compaction;
+  assert.ok(compactionEntry);
+  await host.emit("session_compact", { fromExtension: true, compactionEntry });
+  await host.status();
+  assert.match(host.notices.at(-1)!, /Request: standalone · cache disabled/);
+  await host.emit("session_start");
+  await host.status();
+  assert.doesNotMatch(host.notices.at(-1)!, /Request:/);
+});
+
 test("another checkpoint carries the previous summary and file lists forward", () => {
   const prepared = prepareCheckpoint(
     [

@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { buildSessionProjection, SettingsManager } from "@earendil-works/pi-coding-agent";
 
 export function modelKey(ctx: ExtensionContext) {
   return `${ctx.model?.provider}/${ctx.model?.id}`;
@@ -12,10 +12,10 @@ export function preparationStart(threshold: number, cycleStart = 0) {
 
 export function firstPromptTokens(branch: SessionEntry[], model: string) {
   const start = branch.findLastIndex((entry) => entry.type === "compaction");
-  for (let i = start + 1; i < branch.length; i++) {
-    const entry = branch[i];
-    if (entry?.type !== "message" || entry.message.role !== "assistant") continue;
-    const { provider, model: id, stopReason, usage } = entry.message;
+  const { messages } = buildSessionProjection(branch.slice(start + 1));
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const { provider, model: id, stopReason, usage } = message;
     if (`${provider}/${id}` !== model || stopReason === "aborted" || stopReason === "error")
       continue;
     const input = usage.input + usage.cacheRead + usage.cacheWrite;

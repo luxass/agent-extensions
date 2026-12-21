@@ -42,14 +42,19 @@ export function createCheckpoint(
   tokens: number,
   idle: boolean,
 ) {
+  // Wait for a fresh measurement after an edit, not one from the old prompt.
   const last = branch.findLast(
-    (entry) => entry.type === "message" && entry.message.role === "assistant",
+    (entry) =>
+      entry.type === "context_edit" ||
+      (entry.type === "message" && entry.message.role === "assistant"),
   );
+  if (last?.type === "context_edit") return undefined;
   const anchor =
     last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
   if (
     anchor &&
     (`${anchor.provider}/${anchor.model}` !== model ||
+      anchor.stopReason === "length" ||
       anchor.stopReason === "aborted" ||
       anchor.stopReason === "error")
   )
@@ -96,11 +101,21 @@ export function prepareCheckpoint(
 ): Preparation | undefined {
   const { entries } = buildSessionProjection(branch);
   const previous = entries[0]?.sourceEntry;
-  // findCutPoint reads raw entries. Let Pi handle rewritten context itself.
-  if (entries.some((entry) => entry.sourceEntry.type === "context_edit")) return undefined;
-
-  const history = entries.filter((entry) => entry.sourceEntry.type !== "compaction");
-  const sources = history.map((entry) => entry.sourceEntry);
+  // Pi's public cut and file helpers read raw entries. Give them only visible
+  // messages, with edits already applied, but keep the original IDs for persistence.
+  const history = entries.filter(
+    (entry) => entry.sourceEntry.type !== "compaction" && entry.messages.length > 0,
+  );
+  const sources: SessionEntry[] = [];
+  for (const { sourceEntry, messages } of history) {
+    const [message] = messages;
+    if (!message || messages.length !== 1) return undefined;
+    if (sourceEntry.type === "branch_summary") sources.push(sourceEntry);
+    else {
+      const { id, parentId, timestamp } = sourceEntry;
+      sources.push({ type: "message", id, parentId, timestamp, message });
+    }
+  }
   // For a warm automatic snapshot, summarize the exact input preceding
   // the measured reply. Keep the reply and all subsequent tool results together.
   const cut = anchorId
