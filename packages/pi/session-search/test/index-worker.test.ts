@@ -274,6 +274,10 @@ describe("index worker loader", () => {
         "src",
       );
       cpSync(packageSource, installedSource, { recursive: true });
+      const content = new URL(import.meta.resolve("@luxass/message-browser/content"));
+      const browser = join(temp.path, "node_modules", "@luxass", "message-browser");
+      cpSync(new URL("../package.json", content), join(browser, "package.json"));
+      cpSync(content, join(browser, "src", "content.ts"));
 
       let source = installedSource;
       if (via === "symlink") {

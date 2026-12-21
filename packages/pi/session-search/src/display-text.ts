@@ -4,15 +4,13 @@
  * check the output without a theme.
  */
 
-import {
-  stripTerminalSequences,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { cleanForDisplay, collapseWhitespace, relativeAge } from "@luxass/message-browser/display";
 
 import type { SearchHit } from "./hits.ts";
 import { findTermRanges, bestMatchIndex, type TextRange } from "./query.ts";
+
+export { cleanForDisplay, collapseWhitespace, relativeAge };
 
 /** Short label for the kind of a hit, such as "user" or "call bash". */
 export function kindLabel(hit: Pick<SearchHit, "kind" | "toolName">): string {
@@ -43,33 +41,6 @@ function graphemes(text: string): string[] {
 function shortToolName(name: string): string {
   const separator = name.lastIndexOf("__");
   return separator >= 0 ? name.slice(separator + 2) : name;
-}
-
-/** Compact age such as "now", "5m", "3h", "2d", "7mo", or "1y". */
-export function relativeAge(timestamp: number, now: number): string {
-  if (timestamp <= 0) {
-    return "";
-  }
-  const seconds = Math.max(0, Math.round((now - timestamp) / 1000));
-  if (seconds < 60) {
-    return "now";
-  }
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    return `${hours}h`;
-  }
-  const days = Math.floor(hours / 24);
-  if (days < 30) {
-    return `${days}d`;
-  }
-  if (days < 365) {
-    return `${Math.floor(days / 30)}mo`;
-  }
-  return `${Math.floor(days / 365)}y`;
 }
 
 /** Session name, or its working directory with the home folder shortened to "~". */
@@ -109,20 +80,6 @@ export function truncateStart(text: string, width: number): string {
   return `…${kept}`;
 }
 
-/**
- * Removes terminal escapes and control characters that would break the
- * picker's layout. Tabs become spaces. Newlines stay.
- */
-export function cleanForDisplay(text: string): string {
-  return (
-    stripTerminalSequences(text)
-      .replace(/\r\n?/gu, "\n")
-      .replace(/\t/gu, "    ")
-      // oxlint-disable-next-line no-control-regex -- removing control characters is the point.
-      .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/gu, "")
-  );
-}
-
 /** Wraps each range with `style`. Ranges must be sorted and must not overlap. */
 export function applyRanges(
   text: string,
@@ -148,11 +105,6 @@ export function applyRanges(
 
 /** Most columns of context shown before the first match in a one-line snippet. */
 const SNIPPET_LEAD_COLUMNS = 24;
-
-/** Collapses runs of whitespace, including newlines, to single spaces. */
-function collapseWhitespace(text: string): string {
-  return text.replace(/\s+/gu, " ");
-}
 
 /**
  * Columns of context to keep before the match: at most a third of the width,
@@ -385,7 +337,7 @@ export function sessionGroupHeaderText(
   }
   const separator = " · ";
   const suffix = `${separator}${details.join(separator)}`;
-  const label = cleanForDisplay(header.label).replace(/\s+/gu, " ");
+  const label = collapseWhitespace(cleanForDisplay(header.label));
   const labelWidth = Math.max(8, width - visibleWidth(suffix));
   return truncateToWidth(`${truncateStart(label, labelWidth)}${suffix}`, width, "…");
 }

@@ -32,6 +32,9 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\""
   },
+  "dependencies": {
+    "@luxass/message-browser": "workspace:^"
+  },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "catalog:pi",
     "@earendil-works/pi-tui": "catalog:pi"

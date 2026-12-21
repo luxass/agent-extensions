@@ -14,6 +14,7 @@ Extensions for [Pi](https://pi.dev) and [OpenCode](https://opencode.ai), publish
 | `@luxass/pi-github-gist`           | Browse, read, and edit your GitHub gists through the GitHub CLI.                  | [GitHub Gist](packages/pi/github-gist/README.md)                     |
 | `@luxass/pi-insights`              | Explore local Pi session history.                                                 | [Insights](packages/pi/insights/README.md)                           |
 | `@luxass/pi-charts`                | Use `chart_render` in codemode to draw inline charts and dashboards.              | [Charts](packages/pi/charts/README.md)                               |
+| `@luxass/pi-pin`                   | Pin and search session messages without changing the active conversation.         | [Pin](packages/pi/pin/README.md)                                     |
 | `@luxass/pi-personal`              | Load defaults and extensions tuned to a single personal workflow.                 | [personal](packages/pi/personal/README.md)                           |
 | `@luxass/pi-resources`             | Browse loaded resources, registered tools, and loader diagnostics.                | [Resources](packages/pi/resources/README.md)                         |
 | `@luxass/pi-schedule`              | Run prompts later or on a repeat in the same conversation.                        | [Schedule](packages/pi/schedule/README.md)                           |
@@ -34,6 +35,7 @@ Extensions for [Pi](https://pi.dev) and [OpenCode](https://opencode.ai), publish
 
 | Package                      | What it does                                                                           | Documentation                                                      |
 | ---------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `@luxass/message-browser`    | Shared message text, navigation keys, and responsive layouts for Pi extensions.        | [Message browser](packages/shared/message-browser/README.md)       |
 | `@luxass/herdr-agent-shared` | Report and clear blocked sidebar labels without taking over Herdr lifecycle reporting. | [Herdr agent shared](packages/shared/herdr-agent-shared/README.md) |
 
 These are runtime dependencies for extension authors, not separately installed Pi extensions or OpenCode plugins.

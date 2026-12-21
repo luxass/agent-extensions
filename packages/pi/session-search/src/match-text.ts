@@ -5,7 +5,7 @@
  * the session file through the index worker for other sessions.
  */
 
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { cleanForClipboard as cleanMatchText } from "@luxass/message-browser/display";
 
 import type { CurrentSessionSearcher } from "./current-session-search.ts";
 import type { SearchHit } from "./hits.ts";
@@ -18,19 +18,7 @@ export interface MatchTextSources {
   index: Pick<IndexSearcher, "readItem"> | undefined;
 }
 
-/**
- * Removes terminal escape sequences and control characters, so copied or
- * inserted text cannot drive the terminal. Newlines and tabs stay, and CRLF
- * line ends become LF.
- */
-export function cleanMatchText(text: string): string {
-  return (
-    stripTerminalSequences(text)
-      .replace(/\r\n?/gu, "\n")
-      // oxlint-disable-next-line no-control-regex -- removing control characters is the point.
-      .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, "")
-  );
-}
+export { cleanMatchText };
 
 /**
  * The whole text of the hit's item, cleaned with cleanMatchText(). When the

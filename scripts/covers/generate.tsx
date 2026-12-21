@@ -16,6 +16,7 @@ import { GitBrowseCover, metadata as gitBrowseMetadata } from "./GitBrowseCover.
 import { GithubGistCover, metadata as githubGistMetadata } from "./GithubGistCover.tsx";
 import { InsightsCover, metadata as insightsMetadata } from "./InsightsCover.tsx";
 import { metadata as personalMetadata, PersonalCover } from "./PersonalCover.tsx";
+import { metadata as pinMetadata, PinCover } from "./PinCover.tsx";
 import { metadata as questionsMetadata, QuestionsCover } from "./QuestionsCover.tsx";
 import { metadata as resourcesMetadata, ResourcesCover } from "./ResourcesCover.tsx";
 import { metadata as scheduleMetadata, ScheduleCover } from "./ScheduleCover.tsx";
@@ -29,6 +30,7 @@ const fonts = await loadFonts();
 const covers = [
   { metadata: backgroundCompactionMetadata, element: <BackgroundCompactionCover /> },
   { metadata: btwMetadata, element: <BtwCover /> },
+  { metadata: pinMetadata, element: <PinCover /> },
   { metadata: questionsMetadata, element: <QuestionsCover /> },
   { metadata: costExplorerMetadata, element: <CostExplorerCover /> },
   { metadata: chartsMetadata, element: <ChartsCover /> },
