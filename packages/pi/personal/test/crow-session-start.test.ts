@@ -11,7 +11,7 @@ import type {
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import crow from "../src/crow/index.ts";
+import crow from "../src/relay/crow/index.ts";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 type RefreshOptions = { allowNetwork?: boolean; providers?: string[] };

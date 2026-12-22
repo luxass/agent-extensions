@@ -11,8 +11,8 @@ import {
   matchModelCost,
   MODELS_DEV_CACHE_TTL_MS,
   MODELS_DEV_RETRY_BASE_MS,
-} from "../src/crow/lib.ts";
-import type * as CrowLib from "../src/crow/lib.ts";
+} from "../src/relay/crow/lib.ts";
+import type * as CrowLib from "../src/relay/crow/lib.ts";
 
 /** The models.dev cost of claude-sonnet-9 in the fixture, with a long-context tier. */
 const claudeCost = {
@@ -132,7 +132,9 @@ describe("models.dev cost cache", () => {
     writeCache({ timestamp: Date.now(), costOnly: true, providers: modelsDevPayload() });
     await fetchModelsDevCostMap(agentDir);
 
-    const reloaded = (await import(`../src/crow/lib.ts?reload=${Date.now()}`)) as typeof CrowLib;
+    const reloaded = (await import(
+      `../src/relay/crow/lib.ts?reload=${Date.now()}`
+    )) as typeof CrowLib;
     const catalog = await reloaded.fetchModelsDevCostMap(agentDir);
 
     assert.equal(reloaded.matchModelCost("gpt-5", catalog).input, 1.25);

@@ -22,7 +22,38 @@ The Git interceptor sets non-interactive editor defaults for common Git operatio
 
 The Git interceptor preserves your commit signing settings for commits and rebases. It blocks common signing bypasses, including `--no-gpg-sign`, false values for `commit.gpgsign`, removal of that setting, and indexed Git configuration environment overrides. It also tells the model to stop and ask for help if signing fails. It does not enable signing where you disabled it. These shell checks are safeguards for common commands, not a complete security boundary.
 
-The package also includes Crow provider support, Git and package-manager interceptors, and a worker configuration guard. These defaults suit one workflow and are meant to be edited in place rather than configured through settings.
+The package also includes a package-manager interceptor and a worker configuration guard.
+
+## Relay providers
+
+Crow and Kev load independently. If you have a path filter for `src/crow/index.ts`, update it to `src/relay/crow/index.ts`. Crow's provider ID and login stay the same.
+
+Kev is an optional text classifier for a private System One server. Set `KEV_BASE_URL` to its HTTPS API base (including `/v1`) and supply the bearer token through `KEV_API_KEY`. For example, in fish with 1Password:
+
+```fish
+KEV_BASE_URL=https://kev.example.com/v1 KEV_API_KEY=(op read 'op://Private/Kev/token') pi
+```
+
+Kev does not appear in `/model` or replace TypeSafe's Jev. Ask Pi to use `kev/kev-latest` in Codemode, or call it from a Codemode script:
+
+```js
+const result = await models.classify(
+  { provider: "kev", id: "kev-latest" },
+  {
+    state: "All 42 tests passed.",
+    questions: {
+      passed: {
+        type: "bool",
+        instructions: "Did the tests pass?",
+        criteria: { true: "Passed", false: "Failed" },
+      },
+    },
+  },
+);
+return result.errorMessage ?? result.answers;
+```
+
+Pi sends the supplied state and questions to your server only when you call the classifier. There is no automatic routing.
 
 ## Inline skill mentions
 
