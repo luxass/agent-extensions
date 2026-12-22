@@ -1,9 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { createModels, InMemoryCredentialStore, type Provider } from "@earendil-works/pi-ai";
+import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
 
 import kev from "../src/relay/kev.ts";
+
+test("Pi's extension loader registers Kev as a native classifier", async () => {
+  const entry = fileURLToPath(new URL("../src/relay/kev.ts", import.meta.url));
+  const { errors, runtime } = await discoverAndLoadExtensions(
+    [entry],
+    import.meta.dirname,
+    import.meta.dirname,
+  );
+  assert.deepEqual(errors, []);
+  const [registration] = runtime.pendingNativeProviderRegistrations;
+  assert.equal(registration?.provider.id, "kev");
+  assert.equal(typeof registration.provider.classify, "function");
+});
 
 function loadKev(env: Record<string, string> = {}) {
   const models = createModels({
