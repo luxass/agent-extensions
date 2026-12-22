@@ -1,5 +1,11 @@
 # @luxass/pi-personal
 
+## 0.6.1
+
+### Patch Changes
+
+- [#160](https://github.com/luxass/agent-extensions/pull/160) [`47a1772`](https://github.com/luxass/agent-extensions/commit/47a1772cd8d6e50891afadc404962a700bbe39e1) Thanks [@luxass](https://github.com/luxass)! - Fix Kev failing to register in Pi because the extension loader could not resolve the System One import.
+
 ## 0.6.0
 
 ### Minor Changes
