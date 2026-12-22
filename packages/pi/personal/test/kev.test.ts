@@ -1,54 +1,72 @@
 import assert from "node:assert/strict";
-import { afterEach, test } from "node:test";
+import { test } from "node:test";
 
-import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { createModels, InMemoryCredentialStore, type Provider } from "@earendil-works/pi-ai";
 
 import kev from "../src/relay/kev.ts";
 
-const originalUrl = process.env.KEV_BASE_URL;
-
-afterEach(() => {
-  if (originalUrl === undefined) {
-    delete process.env.KEV_BASE_URL;
-  } else {
-    process.env.KEV_BASE_URL = originalUrl;
-  }
-});
-
-function loadKev() {
-  const providers = new Map<string, ProviderConfig>();
+function loadKev(env: Record<string, string> = {}) {
+  const models = createModels({
+    credentials: new InMemoryCredentialStore(),
+    authContext: { env: async (name) => env[name], fileExists: async () => false },
+  });
   kev({
-    registerProvider(id, config?: ProviderConfig) {
-      assert.ok(typeof id === "string" && config);
-      providers.set(id, config);
+    registerProvider(provider: Provider | string) {
+      assert.ok(typeof provider !== "string");
+      models.setProvider(provider);
     },
   });
-  return providers;
+  return models;
 }
 
-test("Kev stays disabled without a configured endpoint", () => {
-  delete process.env.KEV_BASE_URL;
-  assert.equal(loadKev().size, 0);
-});
-
-test("Kev registers a text classifier without replacing TypeSafe", () => {
-  process.env.KEV_BASE_URL = "https://kev.example.com/v1";
-  const providers = loadKev();
-  assert.deepEqual([...providers.keys()], ["kev"]);
-  const config = providers.get("kev");
-  assert.equal(config?.baseUrl, process.env.KEV_BASE_URL);
-  assert.equal(config?.apiKey, "$KEV_API_KEY");
-  const model = config?.models?.[0];
-  assert.equal(model?.type, "classifier");
-  assert.equal(model.id, "kev-latest");
+test("Kev offers login without environment variables and only exposes a text classifier", async () => {
+  const models = loadKev();
+  assert.equal(await models.checkAuth("kev"), undefined);
+  const model = models.getModelOfType("classifier", "kev", "kev-latest");
+  assert.ok(model);
   assert.deepEqual(model.input, ["text"]);
   assert.equal(model.api, "typesafe-system-one");
-  assert.equal(typeof config.classifiers?.[model.api]?.classify, "function");
+  assert.deepEqual(models.getModels("kev"), []);
+
+  const credential = await models.login("kev", "api_key", {
+    prompt: async ({ type }) =>
+      type === "text" ? "https://kev.example.com" : "!op read 'op://Private/Kev/token'",
+    notify() {},
+  });
+  assert.deepEqual(credential, {
+    type: "api_key",
+    key: "!op read 'op://Private/Kev/token'",
+    env: { KEV_BASE_URL: "https://kev.example.com/v1" },
+  });
+  await models.logout("kev");
+  assert.equal(await models.checkAuth("kev"), undefined);
 });
 
-test("Kev rejects plaintext endpoints and credentials in the URL", () => {
+test("the stored endpoint and key take precedence over ambient settings", async () => {
+  const models = loadKev({ KEV_BASE_URL: "https://other.example.com/v1/", KEV_API_KEY: "ambient" });
+  assert.equal((await models.getAuth("kev"))?.auth.apiKey, "ambient");
+  await models.login("kev", "api_key", {
+    prompt: async ({ type }) => (type === "text" ? "https://kev.example.com/api/v1/" : "saved"),
+    notify() {},
+  });
+  const auth = await models.getAuth("kev");
+  assert.equal(auth?.env?.KEV_BASE_URL, "https://kev.example.com/api/v1");
+  assert.equal(auth?.auth.apiKey, "saved");
+});
+
+test("invalid endpoints fail before requesting the key", async () => {
   for (const url of ["http://kev.example.com/v1", "https://key@kev.example.com/v1"]) {
-    process.env.KEV_BASE_URL = url;
-    assert.throws(loadKev, /KEV_BASE_URL/);
+    const models = loadKev();
+    await assert.rejects(
+      models.login("kev", "api_key", {
+        prompt: async ({ type }) => {
+          assert.equal(type, "text");
+          return url;
+        },
+        notify() {},
+      }),
+      /HTTPS API base/,
+    );
+    assert.equal(await models.checkAuth("kev"), undefined);
   }
 });
