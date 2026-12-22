@@ -16,8 +16,8 @@ import type {
 import {
   estimateTurnContextTokens,
   ProactiveCompactionController,
-} from "../src/crow/auto-compact.ts";
-import type { CliproxyCodexStreamSimple } from "../src/crow/codex-stream.ts";
+} from "../src/relay/crow/auto-compact.ts";
+import type { CliproxyCodexStreamSimple } from "../src/relay/crow/codex-stream.ts";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 
