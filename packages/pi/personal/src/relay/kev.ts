@@ -1,5 +1,5 @@
 import { createProvider, envApiKeyAuth, type ApiKeyAuth } from "@earendil-works/pi-ai";
-import { typesafeSystemOneApi } from "@earendil-works/pi-ai/api/typesafe-system-one.lazy";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 function apiBase(value: string | undefined): string {
@@ -46,7 +46,12 @@ const auth: ApiKeyAuth = {
 };
 
 export default function kev(pi: Pick<ExtensionAPI, "registerProvider">): void {
-  const systemOne = typesafeSystemOneApi();
+  // Pi's extension loader exposes providers/all, not individual api/* modules.
+  const typesafe = builtinProviders().find((provider) => provider.id === "typesafe");
+  const classify = typesafe?.classify?.bind(typesafe);
+  if (!classify) {
+    throw new Error("Kev requires Pi's built-in TypeSafe classifier.");
+  }
   pi.registerProvider(
     createProvider({
       id: "kev",
@@ -70,7 +75,7 @@ export default function kev(pi: Pick<ExtensionAPI, "registerProvider">): void {
           classify(model, context, options) {
             // Resolve the endpoint per call so /login takes effect without a restart.
             const baseUrl = apiBase(options?.env?.KEV_BASE_URL);
-            return systemOne.classify({ ...model, baseUrl }, context, options);
+            return classify({ ...model, baseUrl }, context, options);
           },
         },
       },
