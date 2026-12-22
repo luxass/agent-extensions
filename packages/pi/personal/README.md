@@ -28,11 +28,9 @@ The package also includes a package-manager interceptor and a worker configurati
 
 Crow and Kev load independently. If you have a path filter for `src/crow/index.ts`, update it to `src/relay/crow/index.ts`. Crow's provider ID and login stay the same.
 
-Kev is an optional text classifier for a private System One server. Set `KEV_BASE_URL` to its HTTPS API base (including `/v1`) and supply the bearer token through `KEV_API_KEY`. For example, in fish with 1Password:
+Kev is an optional text classifier for a private System One server. Run `/login` and choose Kev. Enter your HTTPS API base, such as `https://kev.example.com/v1`. A bare hostname with `https://` gets `/v1` automatically. At the secret prompt, enter the bearer key or a trusted Pi key command such as `!op read 'op://Private/Kev/token'`.
 
-```fish
-KEV_BASE_URL=https://kev.example.com/v1 KEV_API_KEY=(op read 'op://Private/Kev/token') pi
-```
+Pi stores the URL and key or command in its local `auth.json`. With a command, the resolved token stays out of that file. Only enter commands you trust: Pi executes them to obtain the key. Use `/logout` to forget the saved connection. For unattended use, `KEV_BASE_URL` and `KEV_API_KEY` still work without a saved login.
 
 Kev does not appear in `/model` or replace TypeSafe's Jev. Ask Pi to use `kev/kev-latest` in Codemode, or call it from a Codemode script:
 
