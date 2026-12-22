@@ -1,5 +1,11 @@
 # @luxass/pi-personal
 
+## 0.6.0
+
+### Minor Changes
+
+- [#157](https://github.com/luxass/agent-extensions/pull/157) [`09ba1ea`](https://github.com/luxass/agent-extensions/commit/09ba1ea545d7d19a9298c4d24ca34e80444c8b0a) Thanks [@luxass](https://github.com/luxass)! - Add an opt-in Kev System One classifier alongside Crow under Relay. Use `/login` to save the Kev endpoint and key or 1Password command in Pi instead of configuring the shell. Update any extension filters for `src/crow/index.ts` to `src/relay/crow/index.ts`.
+
 ## 0.5.0
 
 ### Minor Changes
