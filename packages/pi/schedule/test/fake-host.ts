@@ -104,6 +104,60 @@ export function createFakeHost(entries: FakeEntry[] = []): FakeHost {
   return host;
 }
 
+export interface FakeBashCall {
+  name: string;
+  args: unknown;
+  signal?: AbortSignal;
+  /** Bash reports cumulative output, not deltas. */
+  update: (text: string, truncated?: boolean) => void;
+  finish: (text: string, exitCode?: number) => void;
+  block: (reason: string) => void;
+}
+
+/** Installs a callable Bash tool. The test drives its output and completion independently. */
+export function installFakeBash(host: FakeHost, waitForApproval = false): FakeBashCall[] {
+  const calls: FakeBashCall[] = [];
+  const executeTool: ExtensionToolContext["executeTool"] = (name, args, options) => {
+    return new Promise((resolve) => {
+      const toolCall = { type: "toolCall" as const, id: "watch/1", name, arguments: {} };
+      calls.push({
+        name,
+        args,
+        signal: options?.signal,
+        update(text, truncated) {
+          options?.onUpdate?.({
+            content: [{ type: "text", text }],
+            details: truncated ? { truncation: { truncated: true } } : undefined,
+          });
+        },
+        finish(text, exitCode = 0) {
+          resolve({
+            toolCall,
+            isError: exitCode !== 0,
+            durationMs: 0,
+            result: {
+              content: [{ type: "text", text }],
+              details: undefined,
+              structuredContent: { exit_code: exitCode },
+            },
+          });
+        },
+        block(reason) {
+          resolve({
+            toolCall,
+            isError: true,
+            result: { content: [{ type: "text", text: reason }], details: undefined },
+          });
+        },
+      });
+      // Built-in Bash announces that it passed preflight, even before it receives any output.
+      if (!waitForApproval) options?.onUpdate?.({ content: [], details: undefined });
+    });
+  };
+  Object.assign(host.toolContext, { tools: [{ name: "bash" }], executeTool });
+  return calls;
+}
+
 /** The snapshots of scheduled jobs that the host saved, oldest first. */
 export function savedJobs(host: FakeHost): ScheduledJob[] {
   return host.entries.flatMap((entry) =>

@@ -1,8 +1,19 @@
 import { randomUUID } from "node:crypto";
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
 
 import { formatScheduleDuration, formatScheduleTime } from "./time.ts";
+import {
+  CommandWatch,
+  type WatchedJob,
+  type WatchEvent,
+  type WatchRequest,
+  watchEventText,
+} from "./watches.ts";
 
 /** Custom entry type that saves job snapshots in the session. The last snapshot of a job wins. */
 export const SCHEDULE_JOB_ENTRY = "schedule-job";
@@ -75,7 +86,10 @@ export interface DueJob {
 /** Details of a due message, for its renderer. Not sent to the model. */
 export interface ScheduleDueDetails {
   jobs: DueJob[];
+  watches?: WatchEvent[];
 }
+
+export type PendingJob = ScheduledJob | WatchedJob;
 
 export interface NewScheduledJob {
   name: string;
@@ -117,7 +131,7 @@ function dueJobText(job: DueJob): string {
 }
 
 /**
- * Keeps the session's jobs, runs them when they are due, and saves every change.
+ * Delivers timed jobs and command events together when Pi is idle. Only timed jobs are saved.
  *
  * A due job starts a turn when Pi is idle. While Pi works, due jobs wait until it settles, so a
  * job never interrupts a turn. A repeating job that was due several times while it waited runs
@@ -126,6 +140,7 @@ function dueJobText(job: DueJob): string {
  */
 export class JobScheduler {
   private readonly jobs = new Map<string, ScheduledJob>();
+  private readonly watches = new Map<string, CommandWatch>();
   private readonly listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private busy = false;
@@ -164,35 +179,69 @@ export class JobScheduler {
     this.setTimer(0);
   }
 
-  /** Pending jobs, the next one first. */
+  /** Pending timed jobs, the next one first. */
   pending(): ScheduledJob[] {
     return [...this.jobs.values()]
       .filter((job) => job.status === "pending")
       .toSorted((left, right) => left.dueAt - right.dueAt);
   }
 
-  /** The pending job with this name. */
-  find(name: string): ScheduledJob | undefined {
-    return this.pending().find((job) => job.name === name);
+  /** Timed jobs followed by watches, including results waiting for Pi to become idle. */
+  list(): PendingJob[] {
+    return [...this.pending(), ...Array.from(this.watches.values(), (watch) => watch.job)];
   }
 
-  /** Adds a job. Throws before saving anything if the job is invalid. */
-  add(input: NewScheduledJob): ScheduledJob {
+  find(name: string): PendingJob | undefined {
+    return this.list().find((job) => job.name === name);
+  }
+
+  private validateJob(input: { name: string; prompt: string }): string {
     if (this.closed) throw new Error("The scheduler is shutting down.");
-    const now = Date.now();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A scheduled job needs a non-empty prompt.");
     if (!JOB_NAME_PATTERN.test(input.name)) {
       throw new Error(`Job name "${input.name}" must be lowercase words joined by hyphens.`);
     }
-    if (this.find(input.name)) {
+    const pending = this.list();
+    if (pending.some((job) => job.name === input.name)) {
       throw new Error(`A pending job is already named "${input.name}". Choose another name.`);
     }
-    if (this.pending().length >= MAX_PENDING_JOBS) {
+    if (pending.length >= MAX_PENDING_JOBS) {
       throw new Error(
         `This session already has ${MAX_PENDING_JOBS} pending jobs. Cancel one before adding another.`,
       );
     }
+    return prompt;
+  }
+
+  /** Starts a session-only watch through the calling tool's Bash permissions and hooks. */
+  async watch(input: WatchRequest, ctx: ExtensionToolContext, signal?: AbortSignal): Promise<void> {
+    const prompt = this.validateJob(input);
+    if (!this.runsJobs) throw new Error("Watches require an interactive Pi session or RPC mode.");
+    if (!ctx.tools?.some((tool) => tool.name === "bash")) {
+      throw new Error("Watches require the Bash tool. It is not available in this session.");
+    }
+    if (!input.command.trim()) throw new Error("A watch needs a non-empty command.");
+    if (input.match !== undefined && (input.trigger !== "output" || !input.match.trim())) {
+      throw new Error('Use a non-empty match only with trigger "output".');
+    }
+
+    // Reserve the name before Bash asks for permission. Another call can run in parallel.
+    const watch = new CommandWatch({ ...input, prompt }, () => this.setTimer(0));
+    this.watches.set(input.name, watch);
+    this.notify();
+    try {
+      await watch.start(ctx, signal);
+    } catch (error) {
+      if (this.watches.get(input.name) === watch) this.cancel(input.name);
+      throw error;
+    }
+  }
+
+  /** Adds a job. Throws before saving anything if the job is invalid. */
+  add(input: NewScheduledJob): ScheduledJob {
+    const now = Date.now();
+    const prompt = this.validateJob(input);
     if (input.dueAt <= now) throw new Error("The job's time has already passed.");
     if (input.dueAt - now > MAX_AHEAD_MS) throw new Error("A job can run at most a year ahead.");
     if (input.every !== undefined && input.every < MIN_REPEAT_MS) {
@@ -221,11 +270,17 @@ export class JobScheduler {
   }
 
   /** Cancels a pending job by name. */
-  cancel(name: string): ScheduledJob {
+  cancel(name: string): PendingJob {
     const job = this.find(name);
     if (!job) throw new Error(`No pending job is named "${name}".`);
-    job.status = "cancelled";
-    this.persist(job);
+    if ("command" in job) {
+      this.watches.get(name)?.stop();
+      this.watches.delete(name);
+      this.notify();
+    } else {
+      job.status = "cancelled";
+      this.persist(job);
+    }
     this.check();
     return job;
   }
@@ -248,10 +303,12 @@ export class JobScheduler {
     this.setTimer(0);
   }
 
-  /** Stops the timer. Saved jobs stay pending for the next start of the session. */
+  /** Only timed jobs survive session shutdown. Never restart a command from a saved session. */
   dispose(): void {
     this.closed = true;
     this.clearTimer();
+    for (const watch of this.watches.values()) watch.stop();
+    this.watches.clear();
     this.listeners.clear();
   }
 
@@ -260,24 +317,26 @@ export class JobScheduler {
     if (this.closed || !this.runsJobs) return;
     const now = Date.now();
     const due = this.pending().filter((job) => job.dueAt <= now);
-    if (due.length && !this.busy) {
+    const ready = [...this.watches.values()].filter((watch) => watch.readyAt <= now);
+    if ((due.length || ready.length) && !this.busy) {
       // Compaction and branch summaries can keep Pi busy without an agent run.
       if (!this.ctx.isIdle()) {
         this.setTimer(IDLE_CHECK_MS);
         return;
       }
-      this.run(due, now);
+      this.run(due, ready, now);
     }
     // Due jobs that wait for a busy Pi need no timer: agent_settled checks again.
     const next = Math.min(
       ...this.pending()
         .filter((job) => job.dueAt > now)
         .map((job) => job.dueAt),
+      ...Array.from(this.watches.values(), (watch) => watch.readyAt).filter((time) => time > now),
     );
     if (Number.isFinite(next)) this.setTimer(Math.min(next - now, MAX_TIMER_MS));
   }
 
-  private run(due: ScheduledJob[], now: number): void {
+  private run(due: ScheduledJob[], ready: CommandWatch[], now: number): void {
     const items: DueJob[] = [];
     for (const job of due) {
       const skipped = job.skipIfLate !== undefined && now - job.dueAt > job.skipIfLate;
@@ -304,15 +363,20 @@ export class JobScheduler {
       this.persist(job);
       items.push(item);
     }
+    const watches = ready.map((watch) => {
+      if (watch.ended) this.watches.delete(watch.job.name);
+      return watch.takeEvent(now);
+    });
+    if (watches.length) this.notify();
     this.pi.sendMessage<ScheduleDueDetails>(
       {
         customType: SCHEDULE_DUE_MESSAGE,
-        content: items.map(dueJobText).join("\n\n---\n\n"),
+        content: [...items.map(dueJobText), ...watches.map(watchEventText)].join("\n\n---\n\n"),
         display: true,
-        details: { jobs: items },
+        details: { jobs: items, ...(watches.length ? { watches } : {}) },
       },
-      // Skipped jobs are only reported. The model reads the report with the next prompt.
-      { triggerTurn: items.some((item) => !item.skipped) },
+      // Skipped jobs and a quiet stream closing do not need a model turn.
+      { triggerTurn: items.some((item) => !item.skipped) || watches.some((watch) => watch.prompt) },
     );
   }
 
@@ -331,6 +395,10 @@ export class JobScheduler {
 
   private persist(job: ScheduledJob): void {
     this.pi.appendEntry(SCHEDULE_JOB_ENTRY, { ...job });
+    this.notify();
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) listener();
   }
 }

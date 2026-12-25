@@ -1,6 +1,6 @@
 # @luxass/pi-schedule
 
-Schedule prompts to run later in a [Pi](https://pi.dev) conversation, once or on a repeat. When a job is due, its prompt arrives in the chat and Pi works on it.
+Ask [Pi](https://pi.dev) to act at a set time, when a command finishes, or when new output appears. The result arrives in the same conversation.
 
 ## Install
 
@@ -11,6 +11,21 @@ pi install npm:@luxass/pi-schedule
 To try it from this repository, run `pi -e ./packages/pi/schedule`.
 
 ## Use
+
+### Watch a command
+
+Ask Pi to "watch CI on #57 and tell me when all checks finish" or "watch the deploy log for lines that contain ERROR". Pi starts one background command through its Bash tool. The same Bash permissions and extensions apply. You can keep working while it runs.
+
+The model calls `watch_job` with a name, command, and prompt. The trigger controls when Pi starts a turn:
+
+- `exit` (default) reports the result once, whether the command succeeds or fails. For example, `gh pr checks 57 --watch --interval 15` checks GitHub every 15 seconds without asking the model to check.
+- `output` reports new nonempty lines from standard output and standard error. Use `match` to select lines that contain specific text. The match is literal and case-sensitive. Pi reports the first event as soon as it is idle, then groups new events for 30 seconds. When the command ends, Pi sends any remaining lines. A successful exit with no new lines does not start another turn.
+
+Each report includes up to the last 4,000 characters of output. For noisy streams, filter the output in the command itself. An `output` watch stops if Bash truncates the stream. Pi reports command failures and timeouts even if no line matches.
+
+A watch runs for up to 30 minutes by default. Set `timeout` to a duration from `1s` to `2h`. Watches require Bash and an interactive terminal or RPC session. Cancellation discards pending events. If you quit Pi, reload extensions, or switch sessions, Pi stops the command. It never restarts a watch from session history.
+
+### Schedule a prompt
 
 Ask Pi to do something later, such as "in 20 minutes, check whether CI on #57 is green" or "every 30 minutes, check the deploy log". The model schedules a job with a name, a prompt, and a time:
 
@@ -23,13 +38,15 @@ When a job is due and Pi is idle, its prompt arrives as a message and starts a t
 
 To run an agent at a set time, put the agent in the prompt. With [`@luxass/pi-subagents`](../subagents/README.md), the model can start it when the job runs.
 
-| Control     | Action                                                                 |
-| ----------- | ---------------------------------------------------------------------- |
-| `/schedule` | List pending jobs with their next run, then choose one to cancel.      |
-| Footer      | Shows the next job and its countdown, such as `⏰ check-ci in 12m +1`. |
+### List or cancel jobs
+
+| Control     | Action                                                                               |
+| ----------- | ------------------------------------------------------------------------------------ |
+| `/schedule` | List pending jobs and watches, then choose one to cancel.                            |
+| Footer      | Shows the next timer and the first watch, such as `⏰ standup in 12m · 👀 check-ci`. |
 
 You can also ask the model to list or cancel jobs.
 
-Jobs belong to the session. `/reload` and `/resume` keep them, and `/new` and `/fork` start without them. A job that came due while Pi was closed runs once when you open the session again, and its message says how late it is. If the job has `skip_if_late` and is later than that, it is skipped instead. Jobs run only in the interactive terminal and RPC mode. In print and JSON mode, a scheduled job waits for the next interactive run of the session.
+Timed jobs belong to the session. `/reload` and `/resume` keep them, and `/new` and `/fork` start without them. A job that came due while Pi was closed runs once when you open the session again, and its message says how late it is. If the job has `skip_if_late` and is later than that, it is skipped instead. Jobs run only in the interactive terminal and RPC mode. In print and JSON mode, a scheduled job waits for the next interactive run of the session.
 
-A session can have up to 20 pending jobs, each at most a year ahead.
+A session can have up to 20 pending jobs, including watches. You can schedule a timed job up to a year ahead.

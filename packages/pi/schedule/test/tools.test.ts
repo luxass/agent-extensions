@@ -41,11 +41,11 @@ afterEach(() => {
   mock.timers.reset();
 });
 
-test("registers schedule_job, list_scheduled_jobs, and cancel_scheduled_job", () => {
+test("registers the tools to start, list, and cancel timed jobs and watches", () => {
   const { host } = register();
   assert.deepEqual(
     [...host.tools.keys()],
-    ["schedule_job", "list_scheduled_jobs", "cancel_scheduled_job"],
+    ["schedule_job", "watch_job", "list_scheduled_jobs", "cancel_scheduled_job"],
   );
 });
 
