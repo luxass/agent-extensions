@@ -9,6 +9,7 @@ import type {
 import { formatScheduleDuration, formatScheduleTime } from "./time.ts";
 import {
   CommandWatch,
+  WATCH_CLEANUP_MS,
   type WatchedJob,
   type WatchEvent,
   type WatchRequest,
@@ -141,6 +142,8 @@ function dueJobText(job: DueJob): string {
 export class JobScheduler {
   private readonly jobs = new Map<string, ScheduledJob>();
   private readonly watches = new Map<string, CommandWatch>();
+  /** Includes cancelled commands while Pi finishes their Bash hooks. */
+  private readonly watchRuns = new Set<Promise<void>>();
   private readonly listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private busy = false;
@@ -231,7 +234,11 @@ export class JobScheduler {
     this.watches.set(input.name, watch);
     this.notify();
     try {
-      await watch.start(ctx, signal);
+      await new Promise<void>((resolve, reject) => {
+        const run = watch.run(ctx, signal, resolve, reject);
+        this.watchRuns.add(run);
+        void run.finally(() => this.watchRuns.delete(run));
+      });
     } catch (error) {
       if (this.watches.get(input.name) === watch) this.cancel(input.name);
       throw error;
@@ -304,12 +311,22 @@ export class JobScheduler {
   }
 
   /** Only timed jobs survive session shutdown. Never restart a command from a saved session. */
-  dispose(): void {
+  async dispose(): Promise<void> {
     this.closed = true;
     this.clearTimer();
     for (const watch of this.watches.values()) watch.stop();
     this.watches.clear();
     this.listeners.clear();
+    if (!this.watchRuns.size) return;
+
+    // Keep the old runtime alive for result hooks, but do not hang /reload on an override.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, WATCH_CLEANUP_MS);
+      timer.unref();
+    });
+    await Promise.race([Promise.allSettled(this.watchRuns), deadline]);
+    clearTimeout(timer);
   }
 
   private check(): void {

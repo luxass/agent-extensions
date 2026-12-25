@@ -8,6 +8,7 @@ import {
   parseScheduleDuration,
   parseScheduleTime,
 } from "./time.ts";
+import { WatchDeniedError } from "./watches.ts";
 
 /**
  * Gives the session's scheduler, or nothing before a session has started. The tools are registered
@@ -84,7 +85,7 @@ const watchParameters = Type.Object({
   trigger: Type.Optional(
     Type.Union([Type.Literal("exit"), Type.Literal("output")], {
       description:
-        'Use "exit" (default) for one result when the command ends. Use "output" for new nonempty lines of combined stdout and stderr. Filter noisy streams at the source.',
+        'Use "exit" (default) for one result when the command ends. Use "output" for new nonempty lines of combined stdout and stderr. Pi asks before sharing live lines because result filters run only at exit. Filter noisy streams at the source.',
     }),
   ),
   match: Type.Optional(
@@ -190,7 +191,12 @@ export function registerScheduleTools(pi: ExtensionAPI, getScheduler: JobSchedul
         throw new Error('Give a watch timeout from 1s to 2h, such as "30m".');
       }
       const trigger = params.trigger ?? "exit";
-      await scheduler.watch({ ...params, trigger, timeout }, ctx, signal);
+      try {
+        await scheduler.watch({ ...params, trigger, timeout }, ctx, signal);
+      } catch (error) {
+        if (!(error instanceof WatchDeniedError)) throw error;
+        return { ...toolResult(error.message), isError: true, terminate: true };
+      }
       return toolResult(
         `Started watch ${params.name} (trigger: ${trigger}, timeout: ${formatScheduleDuration(timeout)}). Results arrive automatically. Do not wait for them or check on the watch.`,
       );

@@ -21,9 +21,13 @@ The model calls `watch_job` with a name, command, and prompt. The trigger contro
 - `exit` (default) reports the result once, whether the command succeeds or fails. For example, `gh pr checks 57 --watch --interval 15` checks GitHub every 15 seconds without asking the model to check.
 - `output` reports new nonempty lines from standard output and standard error. Use `match` to select lines that contain specific text. The match is literal and case-sensitive. Pi reports the first event as soon as it is idle, then groups new events for 30 seconds. When the command ends, Pi sends any remaining lines. A successful exit with no new lines does not start another turn.
 
+Pi asks before sharing live lines with the model and saving them to chat history. Extensions that filter the final Bash result cannot filter live lines. If you decline, the command does not start. An `exit` watch shares only the final Bash result, after extensions have filtered it.
+
 Each report includes up to the last 4,000 characters of output. For noisy streams, filter the output in the command itself. An `output` watch stops if Bash truncates the stream. Pi reports command failures and timeouts even if no line matches.
 
-A watch runs for up to 30 minutes by default. Set `timeout` to a duration from `1s` to `2h`. Watches require Bash and an interactive terminal or RPC session. Cancellation discards pending events. If you quit Pi, reload extensions, or switch sessions, Pi stops the command. It never restarts a watch from session history.
+A watch runs for up to 30 minutes by default. Set `timeout` to a duration from `1s` to `2h`. Watches require Bash and an interactive terminal or RPC session. Pi allows up to one minute for approval and the first Bash update. The built-in Bash tool sends that update even for silent commands. A custom Bash tool must do the same.
+
+Cancellation discards pending events. If you quit Pi, reload extensions, or switch sessions, Pi stops the command. It never restarts a watch from session history.
 
 ### Schedule a prompt
 

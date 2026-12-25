@@ -76,6 +76,47 @@ test("waits for Bash permission and returns a denial to the calling turn only", 
   assert.deepEqual(host.sent, []);
 });
 
+test("preserves a Bash blocker's request to terminate the calling turn", async () => {
+  const { host, calls, scheduler, watch } = setup({ waitForApproval: true });
+  const starting = watch();
+  calls[0]!.block("Denied by policy", true);
+  const result = await starting;
+  assert.equal(result.isError, true);
+  assert.equal(result.terminate, true);
+  assert.deepEqual(result.content, [{ type: "text", text: "Denied by policy" }]);
+  assert.deepEqual(scheduler.list(), []);
+  mock.timers.tick(MINUTE);
+  assert.deepEqual(host.sent, []);
+});
+
+test("declining unfiltered live output prevents Bash from running", async () => {
+  const { host, calls, scheduler, watch } = setup();
+  host.toolContext.ui.confirm = async (title, message) => {
+    assert.match(title, /Share live output from watch-ci/);
+    assert.ok(message.includes(ci.command));
+    assert.match(message, /ERROR.*before Bash result filters/);
+    return false;
+  };
+  const result = await watch({ trigger: "output", match: "ERROR" });
+  assert.equal(result.isError, true);
+  assert.equal(result.terminate, true);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(scheduler.list(), []);
+  assert.deepEqual(host.sent, []);
+});
+
+test("exit watches use only the filtered Bash result without a separate confirmation", async () => {
+  const { host, calls, watch } = setup();
+  host.toolContext.ui.confirm = async () => assert.fail("unexpected confirmation");
+  await watch();
+  calls[0]!.update("private progress\n");
+  calls[0]!.finishFiltered("public result");
+  await Promise.resolve();
+  mock.timers.tick(0);
+  assert.equal(host.sent[0]?.details.watches?.[0]?.output, "public result");
+  assert.doesNotMatch(JSON.stringify(host.sent), /private/);
+});
+
 test("aborting before approval drops the watch and does not cancel a replacement", async () => {
   const { host, scheduler, calls, watch } = setup({ waitForApproval: true });
   const parent = new AbortController();
@@ -101,6 +142,19 @@ test("the startup deadline also bounds a pending Bash approval", async () => {
   assert.equal(calls[0]?.signal?.aborted, true);
   assert.deepEqual(scheduler.list(), []);
   mock.timers.tick(SECOND);
+  assert.deepEqual(host.sent, []);
+});
+
+test("bounds startup when an override never acknowledges a silent command", async () => {
+  const { host, calls, scheduler, watch } = setup({ waitForApproval: true });
+  const starting = watch();
+  mock.timers.tick(MINUTE);
+  await assert.rejects(starting, /did not start within 1m/);
+  assert.equal(calls[0]?.signal?.aborted, true);
+  assert.deepEqual(scheduler.list(), []);
+  calls[0].finish("late");
+  await Promise.resolve();
+  mock.timers.tick(0);
   assert.deepEqual(host.sent, []);
 });
 
@@ -159,6 +213,18 @@ test("picks up a final matching line even when Bash sends it only in the result"
   assert.equal(host.sent[0]?.triggerTurn, true);
 });
 
+test("an output watch reports failure without sharing unmatched lines from the result", async () => {
+  const { host, calls, watch } = setup();
+  await watch({ trigger: "output", match: "ERROR" });
+  calls[0]!.finishFiltered("other line\nERROR unavailable", true);
+  await Promise.resolve();
+  mock.timers.tick(0);
+  assert.equal(host.sent[0]?.triggerTurn, true);
+  assert.equal(host.sent[0].details.watches?.[0]?.status, "failed");
+  assert.equal(host.sent[0].details.watches?.[0]?.output, "ERROR unavailable");
+  assert.doesNotMatch(JSON.stringify(host.sent), /other line/);
+});
+
 test("a clean exit after the last output does not start another turn", async () => {
   const { host, calls, watch } = setup();
   await watch({ trigger: "output" });
@@ -201,10 +267,11 @@ test("stops a truncated output stream instead of replaying lines from Bash's rol
 test("timeout stops Bash immediately even during compaction, then reports only once", async () => {
   const { host, scheduler, calls, watch } = setup();
   await watch({ timeout: "45s" });
+  calls[0]!.update("private progress\n");
   host.idle = false;
   mock.timers.tick(45 * SECOND);
   assert.equal(calls[0]?.signal?.aborted, true);
-  calls[0].finish("Command aborted", 1);
+  calls[0].finishFiltered("unit tests passed\nCommand aborted", true);
   await Promise.resolve();
   mock.timers.tick(SECOND);
   assert.equal(host.sent.length, 0);
@@ -212,7 +279,42 @@ test("timeout stops Bash immediately even during compaction, then reports only o
   mock.timers.tick(SECOND);
   assert.equal(host.sent.length, 1);
   assert.match(host.sent[0]!.content, /timed out after 45s/);
+  assert.match(host.sent[0]!.content, /unit tests passed/);
+  assert.doesNotMatch(JSON.stringify(host.sent), /private/);
   assert.deepEqual(scheduler.list(), []);
+});
+
+test("timeout includes a matching partial line from the final Bash flush", async () => {
+  const { host, calls, watch } = setup();
+  await watch({ timeout: "2s", trigger: "output", match: "ERROR" });
+  const call = calls[0]!;
+  call.update("ignored\nERR");
+  mock.timers.tick(2 * SECOND);
+  assert.equal(call.signal?.aborted, true);
+  call.update("ignored\nERROR last line");
+  call.finishFiltered("Command aborted", true);
+  await Promise.resolve();
+  mock.timers.tick(SECOND);
+  assert.equal(host.sent.length, 1);
+  assert.equal(host.sent[0]?.details.watches?.[0]?.output, "ERROR last line");
+  assert.match(host.sent[0].content, /timed out after 2s/);
+});
+
+test("reports a timeout if Bash ignores the abort and discards late results", async () => {
+  const { host, calls, watch } = setup();
+  await watch({ timeout: "2s" });
+  const call = calls[0]!;
+  call.update("private progress\n");
+  mock.timers.tick(2 * SECOND);
+  mock.timers.tick(SECOND);
+  mock.timers.tick(0);
+  assert.equal(host.sent.length, 1);
+  assert.match(host.sent[0]!.content, /timed out after 2s/);
+  assert.doesNotMatch(JSON.stringify(host.sent), /private/);
+  call.finish("too late");
+  await Promise.resolve();
+  mock.timers.tick(0);
+  assert.equal(host.sent.length, 1);
 });
 
 test("list and cancel include watches, and cancellation discards queued and late events", async () => {
@@ -241,15 +343,40 @@ test("session shutdown aborts the command without saving or delivering the watch
   const { host, scheduler, calls, watch } = setup();
   await watch({ trigger: "output" });
   calls[0]!.update("one\n");
-  scheduler.dispose();
+  let stopped = false;
+  const shutdown = scheduler.dispose().then(() => {
+    stopped = true;
+  });
   assert.equal(calls[0]?.signal?.aborted, true);
+  await Promise.resolve();
+  assert.equal(stopped, false);
   calls[0].update("one\ntwo\n");
   calls[0].finish("done");
-  await Promise.resolve();
+  await shutdown;
+  assert.equal(stopped, true);
   mock.timers.tick(60 * MINUTE);
   assert.deepEqual(host.sent, []);
   assert.deepEqual(host.entries, []);
   assert.deepEqual(scheduler.list(), []);
+});
+
+test("shutdown does not hang on a Bash override that ignores cancellation", async () => {
+  const { host, scheduler, calls, watch } = setup();
+  await watch();
+  scheduler.cancel(ci.name);
+  let stopped = false;
+  const shutdown = scheduler.dispose().then(() => {
+    stopped = true;
+  });
+  await Promise.resolve();
+  assert.equal(stopped, false);
+  mock.timers.tick(SECOND);
+  await shutdown;
+  assert.equal(stopped, true);
+  calls[0]!.finish("late");
+  await Promise.resolve();
+  mock.timers.tick(0);
+  assert.deepEqual(host.sent, []);
 });
 
 test("rejects invalid watches or unavailable Bash without starting anything", async () => {

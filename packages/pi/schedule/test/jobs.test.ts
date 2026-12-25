@@ -254,10 +254,10 @@ describe("running jobs", () => {
     assert.throws(() => scheduler.cancel("check-ci"), /No pending job is named "check-ci"/);
   });
 
-  test("stops running jobs after dispose", () => {
+  test("stops running jobs after dispose", async () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE }));
-    scheduler.dispose();
+    await scheduler.dispose();
 
     mock.timers.tick(2 * MINUTE);
     assert.equal(host.sent.length, 0);

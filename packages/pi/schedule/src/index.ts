@@ -9,11 +9,12 @@ export default function piSchedule(pi: ExtensionAPI): void {
   let scheduler: JobScheduler | undefined;
   let removeStatus: (() => void) | undefined;
 
-  function stop(): void {
+  function stop(): Promise<void> | undefined {
     removeStatus?.();
     removeStatus = undefined;
-    scheduler?.dispose();
+    const current = scheduler;
     scheduler = undefined;
+    return current?.dispose();
   }
 
   pi.registerMessageRenderer(SCHEDULE_DUE_MESSAGE, renderScheduleDueMessage);
@@ -24,8 +25,8 @@ export default function piSchedule(pi: ExtensionAPI): void {
   registerScheduleCommand(pi, () => scheduler);
 
   // /new, /resume, /fork, and /reload load a new runtime, so this runs again for each session.
-  pi.on("session_start", (_event, ctx) => {
-    stop();
+  pi.on("session_start", async (_event, ctx) => {
+    await stop();
     // Print and JSON modes exit after their prompt. Their jobs run in the next interactive run.
     scheduler = new JobScheduler(pi, ctx, ctx.sessionManager.getSessionId(), ctx.hasUI);
     scheduler.restore();

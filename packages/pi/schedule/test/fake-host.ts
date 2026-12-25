@@ -92,6 +92,9 @@ export function createFakeHost(entries: FakeEntry[] = []): FakeHost {
       getSessionId: () => FAKE_SESSION_ID,
     },
     ui: {
+      async confirm() {
+        return true;
+      },
       setStatus(key: string, text: string | undefined) {
         host.statuses.set(key, text);
       },
@@ -111,7 +114,9 @@ export interface FakeBashCall {
   /** Bash reports cumulative output, not deltas. */
   update: (text: string, truncated?: boolean) => void;
   finish: (text: string, exitCode?: number) => void;
-  block: (reason: string) => void;
+  /** A tool_result hook that replaces content also removes the original structured output. */
+  finishFiltered: (text: string, isError?: boolean) => void;
+  block: (reason: string, terminate?: boolean) => void;
 }
 
 /** Installs a callable Bash tool. The test drives its output and completion independently. */
@@ -138,15 +143,23 @@ export function installFakeBash(host: FakeHost, waitForApproval = false): FakeBa
             result: {
               content: [{ type: "text", text }],
               details: undefined,
-              structuredContent: { exit_code: exitCode },
+              structuredContent: { exit_code: exitCode, output: text },
             },
           });
         },
-        block(reason) {
+        finishFiltered(text, isError = false) {
+          resolve({
+            toolCall,
+            isError,
+            durationMs: 1,
+            result: { content: [{ type: "text", text }], details: undefined },
+          });
+        },
+        block(reason, terminate) {
           resolve({
             toolCall,
             isError: true,
-            result: { content: [{ type: "text", text: reason }], details: undefined },
+            result: { content: [{ type: "text", text: reason }], details: undefined, terminate },
           });
         },
       });
