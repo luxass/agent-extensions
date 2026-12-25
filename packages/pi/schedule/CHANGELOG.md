@@ -1,5 +1,11 @@
 # @luxass/pi-schedule
 
+## 0.2.0
+
+### Minor Changes
+
+- [#162](https://github.com/luxass/agent-extensions/pull/162) [`17e55c1`](https://github.com/luxass/agent-extensions/commit/17e55c1b593235c820254abce8dc2d5f779a9aac) Thanks [@luxass](https://github.com/luxass)! - Watch a background command for completion or new output without starting a model turn for each status check. Use `/schedule` to see and cancel watches alongside timed jobs.
+
 ## 0.1.1
 
 ### Patch Changes
