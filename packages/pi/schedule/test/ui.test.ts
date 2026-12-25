@@ -5,7 +5,7 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { JobScheduler } from "../src/jobs.ts";
 import { installScheduleStatus, registerScheduleCommand, SCHEDULE_STATUS } from "../src/ui.ts";
-import { createFakeHost, FAKE_SESSION_ID, type FakeHost } from "./fake-host.ts";
+import { createFakeHost, FAKE_SESSION_ID, type FakeHost, installFakeBash } from "./fake-host.ts";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -108,6 +108,33 @@ describe("/schedule", () => {
       scheduler.pending().map((job) => job.name),
       ["check-ci"],
     );
+  });
+
+  test("shows watches alongside timers in the footer and cancels one from /schedule", async () => {
+    const host = createFakeHost();
+    const calls = installFakeBash(host);
+    const scheduler = createScheduler(host);
+    const remove = installScheduleStatus(host.ctx, scheduler);
+    const request = {
+      name: "ci",
+      command: "gh pr checks 57 --watch",
+      prompt: "Report CI.",
+      timeout: 30 * MINUTE,
+      trigger: "exit",
+    } as const;
+    await scheduler.watch(request, host.toolContext);
+    assert.equal(host.statuses.get(SCHEDULE_STATUS), "👀 ci");
+    scheduler.add({ name: "later", prompt: "Later.", dueAt: START + 10 * MINUTE });
+    assert.equal(host.statuses.get(SCHEDULE_STATUS), "⏰ later in 10m · 👀 ci");
+
+    const messages = await runCommand(host, scheduler, {
+      choose: (options) => options.find((option) => option.startsWith("ci · watch exit")),
+      confirm: () => true,
+    });
+    assert.deepEqual(messages, ["Cancelled ci."]);
+    assert.equal(calls[0]?.signal?.aborted, true);
+    assert.equal(host.statuses.get(SCHEDULE_STATUS), "⏰ later in 10m");
+    remove();
   });
 
   test("keeps the job when the confirmation is declined", async () => {

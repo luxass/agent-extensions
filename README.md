@@ -17,7 +17,7 @@ Extensions for [Pi](https://pi.dev) and [OpenCode](https://opencode.ai), publish
 | `@luxass/pi-pin`                   | Pin and search session messages without changing the active conversation.         | [Pin](packages/pi/pin/README.md)                                     |
 | `@luxass/pi-personal`              | Load defaults and extensions tuned to a single personal workflow.                 | [personal](packages/pi/personal/README.md)                           |
 | `@luxass/pi-resources`             | Browse loaded resources, registered tools, and loader diagnostics.                | [Resources](packages/pi/resources/README.md)                         |
-| `@luxass/pi-schedule`              | Run prompts later or on a repeat in the same conversation.                        | [Schedule](packages/pi/schedule/README.md)                           |
+| `@luxass/pi-schedule`              | Run prompts on a schedule or when a background command reports a result.          | [Schedule](packages/pi/schedule/README.md)                           |
 | `@luxass/pi-session-search`        | Search this session or every past session, then jump to a match.                  | [Session search](packages/pi/session-search/README.md)               |
 | `@luxass/pi-subagents`             | Delegate tasks to named agents and follow their conversations.                    | [Subagents](packages/pi/subagents/README.md)                         |
 | `@luxass/pi-voice`                 | Record speech and transcribe it for your prompts.                                 | [Voice](packages/pi/voice/README.md)                                 |
