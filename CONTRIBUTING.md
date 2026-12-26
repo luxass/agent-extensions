@@ -27,16 +27,17 @@ Run `pnpm check` and inspect the packed charts package before committing. Do not
 
 Run these commands from the repository root:
 
-| Command          | Purpose                                                                        |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `pnpm build`     | Build the chart renderer from the pinned mpl submodule.                        |
-| `pnpm typecheck` | Check root tooling configs and every workspace package with TypeScript.        |
-| `pnpm lint`      | Run type-aware Oxlint checks. Errors fail the command.                         |
-| `pnpm lint:fix`  | Apply safe lint fixes, then report remaining issues.                           |
-| `pnpm fmt`       | Format files and sort imports with Oxfmt.                                      |
-| `pnpm fmt:check` | Check formatting without writing files.                                        |
-| `pnpm test`      | Run every package's tests with Node's test runner.                             |
-| `pnpm check`     | Build the renderer, then run lint, formatting checks, typechecking, and tests. |
+| Command           | Purpose                                                                        |
+| ----------------- | ------------------------------------------------------------------------------ |
+| `pnpm build`      | Build the chart renderer from the pinned mpl submodule.                        |
+| `pnpm typecheck`  | Check root tooling configs and every workspace package with TypeScript.        |
+| `pnpm lint`       | Run type-aware Oxlint checks. Errors fail the command.                         |
+| `pnpm lint:fix`   | Apply safe lint fixes, then report remaining issues.                           |
+| `pnpm fmt`        | Format files and sort imports with Oxfmt.                                      |
+| `pnpm fmt:check`  | Check formatting without writing files.                                        |
+| `pnpm test`       | Run all package tests once with Vitest.                                        |
+| `pnpm test:watch` | Rerun affected tests when files change.                                        |
+| `pnpm check`      | Build the renderer, then run lint, formatting checks, typechecking, and tests. |
 
 CI runs the same root lint, formatting, typecheck, and test commands. Checks do not fix files automatically. Root lint and formatting cover the whole repository. Root typechecking checks tooling and runs `tsc` in every workspace package.
 
@@ -49,14 +50,25 @@ pnpm --filter @luxass/pi-voice lint
 
 ## Tests
 
-Tests use Node's built-in test runner, with `node:test` and `node:assert/strict`. There is no other test framework. A package with tests has this setup:
+Import `it`, `expect`, and any hooks from `vitest`. Use `it.each` for table-driven cases. From the root, run one package, one file, or a set of tests in watch mode:
 
-- Tests live in `packages/<group>/<package>/test/` and are named `*.test.ts`. The manifest's `files` field keeps them out of the published package.
-- `tsconfig.json` includes `test/**/*.ts`, so typechecking and type-aware lint cover the tests.
-- `tsconfig.json` sets `"erasableSyntaxOnly": true`. Node runs tests with type stripping, which cannot run enums, namespaces, or constructor parameter properties. With this setting, `tsc` reports them before the tests fail.
-- The package scripts include `"test": "node --test \"test/**/*.test.ts\""`.
+```sh
+pnpm --filter @luxass/pi-schedule test
+pnpm test packages/pi/schedule/test/schedule-session.test.ts
+pnpm test:watch packages/pi/schedule
+```
 
-Test logic that runs without a host: parsing, formatting, state, and code driven through a small fake of the host API. Use `mock.timers` from `node:test` for code that waits, so tests do not sleep. Rendering, commands, and model behavior still need manual testing. The maintainer tests extensions manually in Pi and OpenCode.
+For a package with tests:
+
+- Put `*.test.ts` files in `packages/<group>/<package>/test/`. Keep tests out of the published package's `files` list.
+- Include `test/**/*.ts` in `tsconfig.json` for typechecking and type-aware lint. Keep `"erasableSyntaxOnly": true` for compatibility with Node's type stripping.
+- Declare `"vitest": "catalog:testing"` in `devDependencies` and `"test": "vitest run"` in `scripts`.
+
+Use unit tests for parsing, formatting, and state. Use small host fakes for focused UI tests. For time-dependent code, fake only the timers that the test needs with `vi.useFakeTimers({ toFake: [...] })`. Restore real timers, spies, and environment variables after the test.
+
+For intentional rendering changes, update only the affected file's snapshots. For example, run `pnpm test packages/pi/questions/test/dialog-render.test.ts --update`. Review the snapshot diff for changes to whitespace and terminal colors.
+
+For Pi commands, hooks, and tool calls that need a real session, use [@luxass/pi-test-utils](packages/shared/pi-test-utils/README.md). It runs Pi in print mode with scripted model replies. The maintainer still tests interactive behavior and live providers in Pi and OpenCode.
 
 ## Configuration ownership
 
@@ -65,6 +77,7 @@ Test logic that runs without a host: parsing, formatting, state, and code driven
 - Each package's `tsconfig.json` extends the base and includes `src/**/*.ts`, plus `test/**/*.ts` when the package has tests.
 - `oxlint.config.ts` owns lint rules for the whole repository, including package-local commands.
 - `oxfmt.config.ts` owns formatting and import sorting.
+- `vitest.config.ts` limits the root run to package tests. It excludes the mpl submodule and generated code.
 - `pnpm-workspace.yaml` catalogs pin shared dependency versions.
 
 Oxlint uses type information but leaves compiler diagnostics to `tsc`. Rule severity lives in `oxlint.config.ts`: `error` fails the command, `warn` reports advice, and `off` disables the rule.
