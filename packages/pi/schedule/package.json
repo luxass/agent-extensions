@@ -29,7 +29,7 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/watches.test.ts && vitest run test/jobs.test.ts test/time.test.ts test/tools.test.ts test/ui.test.ts"
+    "test": "vitest run"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "catalog:pi",
