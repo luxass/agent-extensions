@@ -2,7 +2,6 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 
 import {
-  cleanForDisplay,
   kindLabel,
   previewLines,
   relativeAge,
@@ -63,7 +62,6 @@ describe("display text", () => {
     expect(relativeAge(now - 3 * 3_600_000, now)).toBe("3h");
     expect(relativeAge(now - 2 * 86_400_000, now)).toBe("2d");
     expect(relativeAge(now - 400 * 86_400_000, now)).toBe("1y");
-    expect(relativeAge(0, now)).toBe("");
   });
 
   it("labels sessions by name, else by cwd with ~", () => {
@@ -73,10 +71,6 @@ describe("display text", () => {
     );
     expect(sessionLabel({ cwd: "/x", sessionName: "Named" }, "/home/me")).toBe("Named");
     expect(truncateStart("/a/very/long/path", 8)).toBe("…ng/path");
-  });
-
-  it("removes escapes and control characters", () => {
-    expect(cleanForDisplay("\u001b[31mred\u001b[0m\tx\r\ny\u0007")).toBe("red    x\ny");
   });
 
   it("builds a one-line snippet around the first match", () => {

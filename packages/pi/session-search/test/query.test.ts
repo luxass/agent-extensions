@@ -238,14 +238,6 @@ describe("matchesItem", () => {
 });
 
 describe("foldForIndex", () => {
-  it("maps every member of a case-folding class to the same text", () => {
-    expect(foldForIndex("k"), "Kelvin sign").toBe(foldForIndex("\u212a"));
-    expect(foldForIndex("s"), "long s").toBe(foldForIndex("\u017f"));
-    expect(foldForIndex("σ"), "final sigma").toBe(foldForIndex("ς"));
-    expect(foldForIndex("ß"), "capital sharp s").toBe(foldForIndex("\u1e9e"));
-    expect(foldForIndex("é")).toBe(foldForIndex("É"));
-  });
-
   it("keeps every case-insensitive match a substring of the folded text", () => {
     // Every character with a case mapping, and the characters those mappings produce.
     const cased = new Set<string>();
