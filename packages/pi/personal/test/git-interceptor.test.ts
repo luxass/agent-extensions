@@ -17,7 +17,7 @@ function intercept(command: string, toolName = "bash") {
 
 const editor = "GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no ";
 
-for (const command of [
+it.each([
   "git status",
   "git config --get commit.gpgsign",
   "git -C 'my repo' log --grep='--no-verify'",
@@ -33,11 +33,9 @@ for (const command of [
   "rg 'commit.gpgsign false' docs",
   "echo example # git commit --no-verify",
   "echo 'git commit'; git status",
-]) {
-  it(`leaves ${command} unchanged`, () => {
-    expect(intercept(command)).toStrictEqual({ command, result: undefined });
-  });
-}
+])("leaves %s unchanged", (command) => {
+  expect(intercept(command)).toStrictEqual({ command, result: undefined });
+});
 
 it("does not interpret other tools as shell commands", () => {
   const command = "git commit --no-verify";
@@ -98,7 +96,7 @@ it("does not rewrite a heredoc body as a shell command", () => {
   expect(intercept(command).command).toBe(command);
 });
 
-for (const command of [
+it.each([
   "git commit --no-verify",
   "git commit -n -m example",
   "git commit --no-verify>output",
@@ -109,16 +107,13 @@ for (const command of [
   "git commit \\\n  '--no-verify'",
   "bash -c 'git commit --no-verify'",
   'echo "$(git commit --no-verify)"',
-]) {
-  it(`protects hooks in ${command}`, () => {
-    const { result } = intercept(command);
+])("protects hooks in %j", (command) => {
+  const { result } = intercept(command);
+  expect(result?.block).toBe(true);
+  expect(result?.reason).toMatch(/hooks/i);
+});
 
-    expect(result?.block).toBe(true);
-    expect(result?.reason).toMatch(/hooks/i);
-  });
-}
-
-for (const command of [
+it.each([
   "git commit --no-gpg-sign",
   "git -c 'commit.gpgSign=false' commit -m example",
   "git -C app -c commit.gpgsign=off rebase --continue",
@@ -130,11 +125,8 @@ for (const command of [
   "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false git commit",
   "export GIT_CONFIG_KEY_1='commit.gpgsign'; export GIT_CONFIG_VALUE_1=off; git commit",
   "git status | git commit --no-gpg-sign",
-]) {
-  it(`preserves signing in ${command}`, () => {
-    const { result } = intercept(command);
-
-    expect(result?.block).toBe(true);
-    expect(result?.reason).toMatch(/signing/i);
-  });
-}
+])("preserves signing in %s", (command) => {
+  const { result } = intercept(command);
+  expect(result?.block).toBe(true);
+  expect(result?.reason).toMatch(/signing/i);
+});
