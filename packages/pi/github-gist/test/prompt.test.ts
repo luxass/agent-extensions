@@ -6,7 +6,6 @@ import { readingView } from "./viewer-fixture.ts";
 it("p refuses shell mode and keeps a command-like filename out of the prompt prefix", async () => {
   const gist = apiGist("open", { owner: "alice", files: { "!notes\n.md": "hello\n" } });
   const url = "https://gist.github.com/alice/open";
-  gist.html_url = url;
   const { editor, press, closed, view } = await readingView(gist);
   editor.text = "  !existing";
   press("p");

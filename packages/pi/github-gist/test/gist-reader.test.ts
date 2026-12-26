@@ -1,25 +1,18 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 
 import { parseGistDetail } from "../src/gists.ts";
 import { FileBodyCache } from "../src/ui/file-body.ts";
 import { GistReader } from "../src/ui/gist-reader.ts";
-import { apiGist } from "./fixtures.ts";
-
-const theme = {
-  fg: (_color: string, text: string) => text,
-  bg: (_color: string, text: string) => text,
-  bold: (text: string) => text,
-} as Theme;
+import { apiGist, gistTheme } from "./fixtures.ts";
 
 function openReader() {
   const content = "line\n".repeat(100);
   const files = { "a.txt": content, "b.txt": content, "c.txt": content };
   const detail = parseGistDetail(apiGist("g", { files }));
   const reader = new GistReader();
-  const bodies = new FileBodyCache(theme);
+  const bodies = new FileBodyCache(gistTheme);
   reader.show(detail.id);
-  const render = () => reader.render(detail, bodies, 60, 10, theme);
+  const render = () => reader.render(detail, bodies, 60, 10, gistTheme);
   render();
   return { reader, detail, render };
 }
