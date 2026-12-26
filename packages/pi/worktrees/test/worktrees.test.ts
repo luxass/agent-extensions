@@ -8,7 +8,7 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { GitWorktrees, parseWorktreeChanges, worktreeDirectoryName } from "../src/git-worktrees.ts";
 import piWorktreesExtension from "../src/index.ts";
@@ -141,9 +141,10 @@ it("fetch updates and prunes origin and creation prefers the local counterpart o
   await run(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
   const remoteBase = await worktrees.planWorktreeCreation(topic);
   expect(remoteBase.kind === "new" && remoteBase.base).toBe("refs/remotes/origin/trunk");
-  await run(repo, "branch", "trunk");
+  const localTip = await run(repo, "commit-tree", "-p", "main", "-m", "Local trunk", "main^{tree}");
+  await run(repo, "branch", "trunk", localTip);
   const localBase = await worktrees.planWorktreeCreation(topic);
-  expect(localBase.kind === "new" && localBase.base).toBe("refs/heads/trunk");
+  expect(localBase).toMatchObject({ kind: "new", base: "refs/heads/trunk", commit: localTip });
 });
 
 it("count status records once, including renames, conflicts and unusual paths", () => {
@@ -162,35 +163,46 @@ it("count status records once, including renames, conflicts and unusual paths", 
 });
 
 it("show inventory first, bound status checks and discard cancelled results", async () => {
-  const { repo, exec } = await worktreeFixture();
+  const { repo, exec, run } = await worktreeFixture();
+  for (const name of ["one", "two", "three"]) {
+    await run(repo, "worktree", "add", "--detach", `../${name}`);
+  }
   let checks = 0;
   let updates = 0;
   const controller = new AbortController();
+  const cancelled = new Promise<void>((resolve) => {
+    controller.signal.addEventListener("abort", () => resolve());
+  });
   const git = new GitWorktrees(async (command, args, options) => {
     if (args[0] === "status") {
       checks++;
-      if (checks === 3) controller.abort();
-      else
-        await new Promise<void>((resolve) =>
-          controller.signal.addEventListener("abort", () => resolve()),
-        );
+      await cancelled;
+      return execResult("");
     }
     return exec(command, args, options);
   }, repo);
-  const [tree] = await git.listWorktrees();
-  if (!tree) expect.fail("Missing tree");
-  expect(tree.status).toBe("loading");
+  const trees = await git.listWorktrees();
+  const linked = trees[1];
+  if (!linked) expect.fail("Missing linked checkout");
+  expect(trees).toHaveLength(4);
+  expect(linked.status).toBe("loading");
   expect(checks).toBe(0);
-  expect(git.worktreeRemovalBlocker({ ...tree, primary: false, current: false })).toBeTruthy();
-  await git.loadWorktreeStatuses([tree, tree, tree, tree], controller.signal, () => {
+  expect(git.worktreeRemovalBlocker(linked)).toMatch(/status is unavailable/);
+  const loading = git.loadWorktreeStatuses(trees, controller.signal, () => {
     updates++;
   });
+  try {
+    await vi.waitFor(() => expect(checks).toBeGreaterThanOrEqual(3));
+  } finally {
+    controller.abort();
+    await loading;
+  }
   expect(checks).toBe(3);
   expect(updates).toBe(0);
 });
 
 it("a truncated status cannot authorize removal", async () => {
-  const { repo, exec, run } = await worktreeFixture();
+  const { repo, exec, run, worktrees } = await worktreeFixture();
   await run(repo, "worktree", "add", "-b", "partial", "../partial");
   const git = new GitWorktrees(async (command, args, options) => {
     const result = await exec(command, args, options);
@@ -198,9 +210,12 @@ it("a truncated status cannot authorize removal", async () => {
   }, repo);
   const [, target] = await git.listWorktrees();
   if (!target) expect.fail("Missing target");
-  await expect(git.removeWorktree(target, { deleteBranch: false })).rejects.toThrow(
+  const clean = await worktrees.recheckWorktree(target);
+  expect(clean.status).toBe("clean");
+  await expect(git.removeWorktree(clean, { deleteBranch: false })).rejects.toThrow(
     /status is unavailable/,
   );
+  expect(await worktrees.listWorktrees()).toHaveLength(2);
 });
 
 it("removal protects the current, primary, locked, missing, changed, and ignored-file checkouts", async () => {
@@ -221,8 +236,8 @@ it("removal protects the current, primary, locked, missing, changed, and ignored
     /primary checkout/,
   );
 
-  const [, clean] = await worktrees.listWorktrees();
-  if (!clean) expect.fail("Missing clean");
+  const clean = await worktrees.recheckWorktree(current);
+  expect(clean.status).toBe("clean");
   await run(repo, "worktree", "lock", "--reason", "release testing", plan.path);
   expect((await worktrees.listWorktrees())[1]?.lockReason).toBe("release testing");
   await expect(worktrees.removeWorktree(clean, { deleteBranch: true })).rejects.toThrow(
@@ -246,6 +261,7 @@ it("removal protects the current, primary, locked, missing, changed, and ignored
   await expect(worktrees.removeWorktree(missing, { deleteBranch: true })).rejects.toThrow(
     /status is unavailable/,
   );
+  expect(await run(repo, "rev-parse", "--verify", "refs/heads/topic")).toBe(clean.head);
 });
 
 it("removal uses the exact path and Git keeps an unmerged branch", async () => {
@@ -267,12 +283,13 @@ it("removal uses the exact path and Git keeps an unmerged branch", async () => {
   expect(
     (await worktrees.removeWorktree(await target(second), { deleteBranch: true })) ?? "",
   ).toMatch(/Kept local branch after worktree removal: second/);
+  expect((await worktrees.listWorktrees()).map((tree) => tree.path)).toStrictEqual([repo, first]);
   expect(await run(repo, "branch", "--list", "second")).toBe("second");
   await worktrees.removeWorktree(await target(first), { deleteBranch: true });
   expect(await run(repo, "branch", "--list", "first")).toBe("");
 });
 
-it("removal preserves detached commits until a branch or tag contains them", async () => {
+it("removal preserves a detached commit until a branch contains it", async () => {
   const { temp, repo, run, worktrees } = await worktreeFixture();
   const path = join(temp, "detached");
   await run(repo, "worktree", "add", "--detach", path, "main");
@@ -290,7 +307,8 @@ it("removal preserves detached commits until a branch or tag contains them", asy
 
 it("the slash command requires final removal confirmation and keeps the branch by default", async () => {
   const { repo, worktrees, run, exec } = await worktreeFixture();
-  await worktrees.createWorktree(await worktrees.planWorktreeCreation(topic));
+  const plan = await worktrees.planWorktreeCreation(topic);
+  await worktrees.createWorktree(plan);
   let handler: Parameters<ExtensionAPI["registerCommand"]>[1]["handler"] | undefined;
   const pi: Pick<ExtensionAPI, "exec" | "registerCommand"> = {
     exec,
@@ -303,6 +321,7 @@ it("the slash command requires final removal confirmation and keeps the branch b
   if (!handler) expect.fail("Missing handler");
   let selections = 0;
   let confirmRemoval = false;
+  let confirmations = 0;
   const ui: Pick<ExtensionCommandContext["ui"], "custom" | "select" | "notify"> = {
     custom: overlayInput(() => (selections++ === 0 ? ["\x1b[B", "\r"] : ["\x1b"])),
     select: async (title, choices) => {
@@ -311,7 +330,11 @@ it("the slash command requires final removal confirmation and keeps the branch b
         expect(choices).toContain("Copy worktree path");
         return choices.find((choice) => choice === "Remove worktree");
       }
-      if (title.startsWith("Confirm removal")) return choices[confirmRemoval ? 1 : 0];
+      if (title.startsWith("Confirm removal")) {
+        expect(title).toContain(plan.path);
+        confirmations++;
+        return choices[confirmRemoval ? 1 : 0];
+      }
       return choices[1];
     },
     notify: (message, level) => {
@@ -325,10 +348,12 @@ it("the slash command requires final removal confirmation and keeps the branch b
     ui,
   } as ExtensionCommandContext;
   await handler("", ctx);
+  expect(confirmations).toBe(1);
   expect(await worktrees.listWorktrees()).toHaveLength(2);
   selections = 0;
   confirmRemoval = true;
   await handler("", ctx);
+  expect(confirmations).toBe(2);
   expect(await worktrees.listWorktrees()).toHaveLength(1);
   expect(await run(repo, "branch", "--list", "topic")).toBe("topic");
 });
@@ -343,7 +368,7 @@ it("GitHub creation uses the issue suggestion and asks before fetching a PR", as
   let handler: Parameters<ExtensionAPI["registerCommand"]>[1]["handler"] | undefined;
   let kind: "issue" | "pr" = "issue";
   let fetchApproved = false;
-  let fetches = 0;
+  const actions: string[] = [];
   const pi: Pick<ExtensionAPI, "exec" | "registerCommand"> = {
     exec: async (command, args, options) => {
       if (command === "gh") {
@@ -359,12 +384,11 @@ it("GitHub creation uses the issue suggestion and asks before fetching a PR", as
         );
       }
       if (command === "git" && args[0] === "fetch") {
-        expect(fetchApproved).toBeTruthy();
+        actions.push("fetch");
         const [pullRef, fetchedRef] = (args.at(-1) ?? "").split(":");
         expect(pullRef).toBe("refs/pull/42/head");
         if (!fetchedRef) expect.fail("Missing fetchedRef");
         expect(fetchedRef).toMatch(/^refs\/pi-worktrees\/pull\//);
-        fetches++;
         await run(repo, "update-ref", fetchedRef, head);
         return execResult("");
       }
@@ -387,7 +411,10 @@ it("GitHub creation uses the issue suggestion and asks before fetching a PR", as
       return [kind === "issue" ? "i" : "p"];
     }),
     input: async (title) => (title.includes("number in origin") ? "42" : ""),
-    confirm: async (title) => (title === "Fetch pull request head?" ? fetchApproved : true),
+    confirm: async (title) => {
+      actions.push(title);
+      return title === "Fetch pull request head?" ? fetchApproved : true;
+    },
     notify: (message, level) => {
       expect(level, message).toBe("info");
     },
@@ -403,18 +430,20 @@ it("GitHub creation uses the issue suggestion and asks before fetching a PR", as
   expect(await run(repo, "rev-parse", "issue/42-better-worktrees")).toBe(
     await run(repo, "rev-parse", "main"),
   );
-  expect(fetches).toBe(0);
+  expect(actions).toStrictEqual(["Create worktree?"]);
 
   kind = "pr";
+  actions.length = 0;
   selected = false;
   await handler("", ctx);
-  expect(fetches).toBe(0);
+  expect(actions).toStrictEqual(["Fetch pull request head?"]);
   expect(await worktrees.listWorktrees()).toHaveLength(2);
 
   fetchApproved = true;
+  actions.length = 0;
   selected = false;
   await handler("", ctx);
-  expect(fetches).toBe(1);
+  expect(actions).toStrictEqual(["Fetch pull request head?", "fetch", "Create worktree?"]);
   expect(await run(repo, "rev-parse", "pr/42-better-worktrees")).toBe(head);
   expect(await worktrees.listWorktrees()).toHaveLength(3);
 });

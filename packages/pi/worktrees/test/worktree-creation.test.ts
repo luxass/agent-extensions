@@ -35,7 +35,7 @@ async function creationFixture() {
 it.each(["new", "existing"])(
   "creator receives literal %s checkout arguments from the session directory",
   async (kind) => {
-    const { creator, cwd, first, git, calls, worktrees } = await creationFixture();
+    const { repo, creator, cwd, first, git, calls, worktrees } = await creationFixture();
     const branch = kind === "new" ? "feature/foo;$x" : "existing";
     const trees = worktrees(async () => {
       if (kind === "new") await git("worktree", "add", "-b", branch, "--", plan.path, first);
@@ -43,26 +43,33 @@ it.each(["new", "existing"])(
       return 0;
     });
     expect(trees.creator).toBe(creator);
-    const plan = await trees.planWorktreeCreation({ branch, directory: "topic $x", base: "HEAD~" });
+    const plan = await trees.planWorktreeCreation({
+      branch,
+      directory: "topic $x",
+      base: kind === "new" ? "HEAD~" : "HEAD",
+    });
     await trees.createWorktree(plan);
-    expect(calls).toStrictEqual([
-      { command: creator, cwd, args: [kind, plan.path, branch, first] },
-    ]);
+    const path = join(`${repo}.worktrees`, "topic $x");
+    expect(calls).toStrictEqual([{ command: creator, cwd, args: [kind, path, branch, first] }]);
   },
 );
 
-it.each(["new", "existing"])("creator cannot move the expected %s commit", async (kind) => {
-  const { creator, cwd, calls, git, worktrees } = await creationFixture();
-  const branch = kind === "new" ? "topic" : "existing";
-  const trees = worktrees(async () => {
-    await git("worktree", "add", "-B", branch, "--", plan.path, "HEAD");
-    return 0;
-  });
-  const plan = await trees.planWorktreeCreation({ branch, directory: "topic", base: "HEAD~" });
-  await expect(trees.createWorktree(plan)).rejects.toThrow(/wrong commit/);
-  expect(calls).toMatchObject([{ command: creator, cwd }]);
-  expect(await git("-C", plan.path, "rev-parse", "HEAD")).toBe(await git("rev-parse", "HEAD"));
-});
+it.each(["new", "existing"])(
+  "rejects a creator's wrong %s commit without deleting the checkout",
+  async (kind) => {
+    const { creator, cwd, calls, git, worktrees } = await creationFixture();
+    const branch = kind === "new" ? "topic" : "existing";
+    const wrongCommit = await git("rev-parse", "HEAD");
+    const trees = worktrees(async () => {
+      await git("worktree", "add", "-B", branch, "--", plan.path, "HEAD");
+      return 0;
+    });
+    const plan = await trees.planWorktreeCreation({ branch, directory: "topic", base: "HEAD~" });
+    await expect(trees.createWorktree(plan)).rejects.toThrow(/wrong commit/);
+    expect(calls).toMatchObject([{ command: creator, cwd }]);
+    expect(await git("-C", plan.path, "rev-parse", "HEAD")).toBe(wrongCommit);
+  },
+);
 
 const input = { branch: "topic", directory: "topic", base: "HEAD" };
 
@@ -75,7 +82,9 @@ it.each(["path", "branch"])("creator must register the confirmed %s", async (mis
     return 0;
   });
   const plan = await trees.planWorktreeCreation(input);
-  await expect(trees.createWorktree(plan)).rejects.toThrow(/confirmed path|wrong branch/);
+  await expect(trees.createWorktree(plan)).rejects.toThrow(
+    mismatch === "path" ? /confirmed path/ : /wrong branch/,
+  );
   expect(calls).toMatchObject([{ command: creator, cwd }]);
 });
 
@@ -99,13 +108,17 @@ it("creator failures hide output and never fall back to git worktree add", async
 });
 
 it("only an absolute executable file can override Git; empty disables the creator", async () => {
-  const { repo, calls, worktrees } = await creationFixture();
+  const { repo, creator, calls, worktrees } = await creationFixture();
   const file = join(repo, "not executable");
   await writeFile(file, "");
-  for (const executable of ["./creator", repo, file, `${file} --flag`]) {
+  const relative = worktrees(async () => 0, "./creator");
+  const plan = await relative.planWorktreeCreation(input);
+  await expect(relative.createWorktree(plan)).rejects.toThrow(/PI_WORKTREE_CREATOR.*absolute path/);
+  for (const executable of [repo, file, `${creator} --flag`]) {
     const trees = worktrees(async () => 0, executable);
-    const plan = await trees.planWorktreeCreation(input);
-    await expect(trees.createWorktree(plan)).rejects.toThrow(/PI_WORKTREE_CREATOR/);
+    await expect(trees.createWorktree(plan), executable).rejects.toThrow(
+      /PI_WORKTREE_CREATOR.*executable file/,
+    );
   }
   const trees = worktrees(async () => 0, "");
   expect(trees.creator).toBeUndefined();
