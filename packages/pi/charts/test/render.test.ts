@@ -149,6 +149,63 @@ it("dashboard metrics and panels share a canvas and currency formatting", () => 
     expect(chart).toContain(text);
 });
 
+/** The baseline and font size of each line of text above the plots, by its content. */
+function headerText(figure: ReturnType<typeof layoutChart>, lines: string[]) {
+  const texts = figure.toScene().nodes.flatMap((node) => (node.kind === "text" ? [node] : []));
+  return lines.map((line) => {
+    const node = texts.find(({ text }) => text === line);
+    if (!node) expect.fail(`Expected the line "${line}"`);
+    // mpl anchors a block of text at its last line and moves the lines above it by dy.
+    return { line, baseline: node.y + node.dy, size: node.sizePx };
+  });
+}
+
+it("every line of a title, subtitle and metric label has its own room above the plots", () => {
+  const figure = layoutChart(
+    parseChart({
+      title: "Usage\nAll teams",
+      subtitle: "This week\nMonday to Friday",
+      metrics: [{ label: "Spend\nbefore tax", value: 12 }],
+      panels: [bars],
+    }),
+  );
+  const lines = [
+    "Usage",
+    "All teams",
+    "This week",
+    "Monday to Friday",
+    "Spend",
+    "before tax",
+    "12",
+  ];
+  const header = headerText(figure, lines);
+  for (const [index, { line, baseline, size }] of header.entries()) {
+    const above = header[index - 1];
+    // A line reaches about its font size above its baseline.
+    if (above) expect(baseline - above.baseline, line).toBeGreaterThanOrEqual(size);
+  }
+  expect(figure.meta[0]!.tight.y0).toBeGreaterThan(header.at(-1)!.baseline);
+});
+
+it("a legend above an embedded plot starts below the last line of the chart title", () => {
+  const spec = {
+    title: "Chart\nSecond title line",
+    legend: "top",
+    marks: [{ type: "line", label: "Key", y: [1, 2] }],
+  };
+  for (const title of [spec.title, "Chart"]) {
+    const figure = layoutChart(parseChart({ ...spec, title }), undefined, {
+      width: 300,
+      height: 180,
+    });
+    const last = headerText(figure, [title.split("\n").at(-1)!])[0]!;
+    const { legend } = figure.meta[0]!;
+    if (legend.kind !== "some") expect.fail("Expected a legend");
+    // Letters such as "g" reach about a quarter of the font size below the baseline.
+    expect(legend.value.top).toBeGreaterThan(last.baseline + last.size / 4);
+  }
+});
+
 it("heatmaps and donut charts can share a dashboard", () => {
   const spec = parseChart({
     panels: [
