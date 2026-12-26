@@ -24,6 +24,17 @@ The Git interceptor preserves your commit signing settings for commits and rebas
 
 The package also includes a package-manager interceptor and a worker configuration guard.
 
+## GPT fast mode
+
+Use `/fast on` to request priority processing for GPT models on OpenAI or Crow. Priority can cost more.
+Use `/fast off` to stop or `/fast` to toggle. Other providers and models keep their usual settings.
+
+Fast mode starts off unless you pass `--fast`, for example `pi --model crow/gpt-6.3-astra --fast`.
+The command does not change the model or the thinking level.
+
+Use `/fast status` to see the service tier the provider last reported. The footer also shows this tier.
+A priority request does not guarantee priority service. The provider can report `default` or omit the tier.
+
 ## Relay providers
 
 Crow and Kev load independently. If you have a path filter for `src/crow/index.ts`, update it to `src/relay/crow/index.ts`. Crow's provider ID and login stay the same.

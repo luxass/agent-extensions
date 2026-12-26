@@ -49,6 +49,7 @@
       "./src/package-manager-interceptor.ts",
       "./src/worker-configuration-guard.ts",
       "./src/custom-header.ts",
+      "./src/gpt-fast.ts",
       "./src/relay/crow/index.ts",
       "./src/relay/kev.ts",
       "./src/inline-skills/index.ts"
