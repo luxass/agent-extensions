@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import type {
@@ -11,13 +9,14 @@ import type {
   SessionEntry,
   TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
+import { afterAll, expect } from "vitest";
 
 import backgroundCompaction from "../src/index.ts";
 
 const previousDir = process.env.PI_CODING_AGENT_DIR;
 export const agentDir = mkdtempSync(join(tmpdir(), "pi-compaction-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
-after(() => {
+afterAll(() => {
   if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousDir;
   rmSync(agentDir, { recursive: true, force: true });
@@ -156,7 +155,7 @@ export function compactionHost({
       name: string,
       options: { handler: (args: string, context: typeof ctx) => Promise<void> },
     ) {
-      assert.equal(name, "background-compaction");
+      expect(name).toBe("background-compaction");
       status = () => options.handler("", ctx);
     },
     getSettings: () => ({ retry, compaction: settings, backgroundCompaction: { idle } }),
@@ -165,11 +164,11 @@ export function compactionHost({
 
   function emit(name: string, event: unknown = {}) {
     const handler = handlers.get(name);
-    assert.ok(handler, `Missing ${name} handler`);
+    if (!handler) expect.fail(`Missing ${name} handler`);
     return handler(event, ctx);
   }
   function nonBlockingTurn() {
-    assert.equal(turn(), undefined, "Preparation must not block a turn");
+    expect(turn(), "Preparation must not block a turn").toBeUndefined();
   }
   function turn() {
     return emit("turn_end", {
@@ -188,7 +187,7 @@ export function compactionHost({
   }
   async function reply(text: string, index = requests.length - 1) {
     const request = requests[index];
-    assert.ok(request, `Missing summary request ${index}`);
+    if (!request) expect.fail(`Missing summary request ${index}`);
     request.resolve(text);
     await setImmediate();
   }

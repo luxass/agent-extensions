@@ -1,14 +1,16 @@
-import assert from "node:assert/strict";
-import { beforeEach, test } from "node:test";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
 
 const hour = 3600000;
 const prepareAt = 0.9 * hour;
 
-beforeEach((t) => {
-  assert.ok("mock" in t);
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: 1000 });
 });
 
 async function largeSession(idle?: unknown, warm = false, payload?: unknown) {
@@ -34,107 +36,108 @@ async function largeSession(idle?: unknown, warm = false, payload?: unknown) {
 async function resume(host: Awaited<ReturnType<typeof largeSession>>, summary: string) {
   const input = host.emit("input", { text: "Continue" });
   const call = host.calls[0];
-  assert.ok(call?.customInstructions);
+  if (!call?.customInstructions) expect.fail("Missing call.customInstructions");
   const result = await host.compact("manual", host.usage.tokens, call.customInstructions);
-  assert.equal(result?.compaction?.summary, summary);
+  if (!result?.compaction) expect.fail("Expected a compaction result");
+  expect(result.compaction.summary).toBe(summary);
   await host.emit("session_compact", { fromExtension: true, compactionEntry: result.compaction });
   call.onComplete();
   await input;
-  assert.match(host.statuses.at(-1) ?? "", /applied/);
-  assert.equal(host.requests.length, 1);
-  assert.deepEqual(host.notices, []);
+  expect(host.statuses.at(-1) ?? "").toMatch(/applied/);
+  expect(host.requests).toHaveLength(1);
+  expect(host.notices).toStrictEqual([]);
 }
 
-test("an aborted settlement never schedules a paid idle request", async (t) => {
+it("an aborted settlement never schedules a paid idle request", async () => {
   const host = compactionHost({ idle: true, contextWindow: 500000, cacheSeconds: 3600 });
   host.usage.tokens = 220001;
   host.branch.push(assistant("anchor", "b", 220000));
   await host.emit("context_with_system", { messages: [] });
   await host.emit("agent_settled", { aborted: true });
-  t.mock.timers.tick(hour);
-  assert.equal(host.requests.length, 0);
+  vi.advanceTimersByTime(hour);
+  expect(host.requests).toHaveLength(0);
 });
 
-test("request-specific retention overrides the model and resets on the next prompt", async (t) => {
+it("request-specific retention overrides the model and resets on the next prompt", async () => {
   const host = await largeSession(true, false, { prompt_cache_options: { ttl: "30m" } });
-  t.mock.timers.tick(prepareAt / 2);
-  assert.equal(host.requests.length, 1);
+  vi.advanceTimersByTime(prepareAt / 2);
+  expect(host.requests).toHaveLength(1);
   await host.emit("input", { text: "early" });
-  assert.ok(host.requests[0]?.signal.aborted);
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
   await host.emit("context_with_system", { messages: [] });
   await host.emit("agent_settled");
-  t.mock.timers.tick(prepareAt / 2);
-  assert.equal(host.requests.length, 1);
-  t.mock.timers.tick(prepareAt / 2);
-  assert.equal(host.requests.length, 2);
+  vi.advanceTimersByTime(prepareAt / 2);
+  expect(host.requests).toHaveLength(1);
+  vi.advanceTimersByTime(prepareAt / 2);
+  expect(host.requests).toHaveLength(2);
   await host.emit("session_shutdown");
 });
 
-test("an explicit-only cache request does not arm an idle timer", async (t) => {
+it("an explicit-only cache request does not arm an idle timer", async () => {
   const host = await largeSession(true, false, { prompt_cache_options: { mode: "explicit" } });
-  t.mock.timers.tick(prepareAt);
-  assert.equal(host.requests.length, 0);
+  vi.advanceTimersByTime(prepareAt);
+  expect(host.requests).toHaveLength(0);
 });
 
-test("only boolean true enables idle compaction", async (t) => {
+it("only boolean true enables idle compaction", async () => {
   const on = await largeSession(true);
   await on.status();
-  assert.match(on.notices[0] ?? "", /idle compaction on/);
+  expect(on.notices[0] ?? "").toMatch(/idle compaction on/);
   const disabled = [await largeSession(), await largeSession(false), await largeSession("true")];
-  t.mock.timers.tick(prepareAt);
-  assert.equal(on.requests.length, 1);
+  vi.advanceTimersByTime(prepareAt);
+  expect(on.requests).toHaveLength(1);
   for (const host of disabled) {
     await host.status();
-    assert.match(host.notices[0] ?? "", /idle compaction off/);
-    assert.equal(host.requests.length, 0);
+    expect(host.notices[0] ?? "").toMatch(/idle compaction off/);
+    expect(host.requests).toHaveLength(0);
   }
   await on.emit("session_shutdown");
 });
 
-test("shutdown cancels scheduled idle work", async (t) => {
+it("shutdown cancels scheduled idle work", async () => {
   const host = await largeSession(true);
   await host.emit("session_shutdown");
-  t.mock.timers.tick(hour);
-  assert.equal(host.requests.length, 0);
+  vi.advanceTimersByTime(hour);
+  expect(host.requests).toHaveLength(0);
 });
 
-test("idle preparation runs at 90% and applies only on the next cold prompt", async (t) => {
+it("idle preparation runs at 90% and applies only on the next cold prompt", async () => {
   const host = await largeSession(true);
-  t.mock.timers.tick(prepareAt - 1);
-  assert.equal(host.requests.length, 0);
-  t.mock.timers.tick(1);
-  assert.equal(host.requests.length, 1);
+  vi.advanceTimersByTime(prepareAt - 1);
+  expect(host.requests).toHaveLength(0);
+  vi.advanceTimersByTime(1);
+  expect(host.requests).toHaveLength(1);
   const summary = "## Goal\nCold resume";
   await host.reply(summary);
-  t.mock.timers.tick(hour - prepareAt);
-  assert.equal(host.calls.length, 0);
+  vi.advanceTimersByTime(hour - prepareAt);
+  expect(host.calls).toHaveLength(0);
   await resume(host, summary);
   await host.emit("input", { text: "Again" });
-  assert.equal(host.calls.length, 1);
+  expect(host.calls).toHaveLength(1);
 });
 
-test("early return cancels idle-only preparation without calling compact", async (t) => {
+it("early return cancels idle-only preparation without calling compact", async () => {
   const host = await largeSession(true);
-  t.mock.timers.tick(prepareAt);
+  vi.advanceTimersByTime(prepareAt);
   await host.emit("input", { text: "Already back" });
-  assert.ok(host.requests[0]?.signal.aborted);
-  assert.equal(host.calls.length, 0);
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
+  expect(host.calls).toHaveLength(0);
 });
 
-test("a cold return never waits for a late idle timer or triggers a paid fallback", async (t) => {
+it("a cold return never waits for a late idle timer or triggers a paid fallback", async () => {
   const host = await largeSession(true);
-  t.mock.timers.tick(prepareAt);
-  assert.equal(host.requests.length, 1);
+  vi.advanceTimersByTime(prepareAt);
+  expect(host.requests).toHaveLength(1);
   // Simulate sleep while the idle preparation is still pending.
-  t.mock.timers.setTime(Date.now() + hour - prepareAt + 1);
+  vi.setSystemTime(Date.now() + hour - prepareAt + 1);
   await host.emit("input", { text: "Continue" });
-  assert.equal(host.calls.length, 0);
-  assert.ok(host.requests[0]?.signal.aborted);
+  expect(host.calls).toHaveLength(0);
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
 });
 
-test("idle resume rechecks background work before applying a ready summary", async (t) => {
+it("idle resume rechecks background work before applying a ready summary", async () => {
   const host = await largeSession(true);
-  t.mock.timers.tick(prepareAt);
+  vi.advanceTimersByTime(prepareAt);
   await host.reply("## Goal\nDo not apply");
   host.branch.push({
     type: "custom",
@@ -144,16 +147,16 @@ test("idle resume rechecks background work before applying a ready summary", asy
     customType: "subagents-record",
     data: { id: "sub", sessionId: "test", status: "running" },
   });
-  t.mock.timers.tick(hour - prepareAt);
+  vi.advanceTimersByTime(hour - prepareAt);
   await host.emit("input", { text: "Continue" });
-  assert.equal(host.calls.length, 0);
-  assert.ok(host.requests[0]?.signal.aborted);
+  expect(host.calls).toHaveLength(0);
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
 });
 
-test("an idle return reuses an existing warm checkpoint without starting another request", async (t) => {
+it("an idle return reuses an existing warm checkpoint without starting another request", async () => {
   const host = await largeSession(true, true);
   const summary = "## Goal\nReuse";
   await host.reply(summary);
-  t.mock.timers.tick(hour);
+  vi.advanceTimersByTime(hour);
   await resume(host, summary);
 });

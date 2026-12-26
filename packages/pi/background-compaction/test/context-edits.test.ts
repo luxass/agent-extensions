@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { ContextEditEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildSessionContext } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { prepareCheckpoint } from "../src/checkpoint.ts";
 import { firstPromptTokens } from "../src/scheduling.ts";
@@ -21,10 +19,11 @@ function edit(parentId: string, targetId: string, content: string | null): Conte
 
 const settings = { enabled: true, reserveTokens: 1000, keepRecentTokens: 5 };
 
-test("a successful retry after a 503 starts a checkpoint without reviving the failed attempt", async () => {
+it("a successful retry after a 503 starts a checkpoint without reviving the failed attempt", async () => {
   const host = compactionHost();
   const failed = assistant("failed", "b", 2000);
-  assert.ok(failed.type === "message" && failed.message.role === "assistant");
+  if (failed.type !== "message" || failed.message.role !== "assistant")
+    expect.fail("Expected an assistant message");
   failed.message.stopReason = "error";
   failed.message.content = [{ type: "text", text: "503 unavailable" }];
   host.branch.push(
@@ -33,16 +32,16 @@ test("a successful retry after a 503 starts a checkpoint without reviving the fa
     edit("failed", "failed", null),
   );
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 0);
+  expect(host.requests).toHaveLength(0);
   host.branch.push(assistant("retry", "edit-failed", 7900));
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 1);
-  assert.doesNotMatch(host.requests[0]!.prompt, /503 unavailable/);
+  expect(host.requests).toHaveLength(1);
+  expect(host.requests[0]!.prompt).not.toMatch(/503 unavailable/);
   await host.reply("## Goal\nKeep working");
   host.branch.push(user("new", "retry"));
   const result = (await host.compact())?.compaction;
-  assert.ok(result);
-  assert.equal(result.firstKeptEntryId, "retry");
+  if (!result) expect.fail("Missing result");
+  expect(result.firstKeptEntryId).toBe("retry");
   host.branch.push({
     ...result,
     type: "compaction",
@@ -52,18 +51,22 @@ test("a successful retry after a 503 starts a checkpoint without reviving the fa
     firstKeptEntryId: "retry",
   });
   const { messages } = buildSessionContext(host.branch);
-  assert.deepEqual(
-    messages.map((message) => message.role),
-    ["compactionSummary", "assistant", "user"],
-  );
-  assert.doesNotMatch(JSON.stringify(messages), /503 unavailable/);
+  expect(messages.map((message) => message.role)).toStrictEqual([
+    "compactionSummary",
+    "assistant",
+    "user",
+  ]);
+  expect(JSON.stringify(messages)).not.toMatch(/503 unavailable/);
 });
 
-test("idle retention counts the replacement and keeps it visible across a saved cut", () => {
+it("idle retention counts the replacement and keeps it visible across a saved cut", () => {
   const branch = [user("a", null), user("b", "a"), user("c", "b"), edit("c", "c", "x")];
   const prepared = prepareCheckpoint(branch, settings, 8000);
-  assert.equal(prepared?.firstKeptEntryId, "b");
-  assert.deepEqual(prepared.messagesToSummarize, buildSessionContext(branch.slice(0, 1)).messages);
+  if (!prepared) expect.fail("Expected a checkpoint");
+  expect(prepared.firstKeptEntryId).toBe("b");
+  expect(prepared.messagesToSummarize).toStrictEqual(
+    buildSessionContext(branch.slice(0, 1)).messages,
+  );
   const { messages } = buildSessionContext([
     ...branch,
     {
@@ -76,12 +79,13 @@ test("idle retention counts the replacement and keeps it visible across a saved 
       firstKeptEntryId: prepared.firstKeptEntryId,
     },
   ]);
-  assert.partialDeepStrictEqual(messages.at(-1), { role: "user", content: "x" });
+  expect(messages.at(-1)).toMatchObject({ role: "user", content: "x" });
 });
 
-test("hidden tool calls contribute neither files nor prompt tokens; replacements use their latest content", () => {
+it("hidden tool calls contribute neither files nor prompt tokens; replacements use their latest content", () => {
   const call = assistant("tool", "a", 9000);
-  assert.ok(call.type === "message" && call.message.role === "assistant");
+  if (call.type !== "message" || call.message.role !== "assistant")
+    expect.fail("Expected an assistant message");
   call.message.content = [
     { type: "toolCall", id: "read", name: "read", arguments: { path: "hidden.ts" } },
   ];
@@ -93,28 +97,28 @@ test("hidden tool calls contribute neither files nor prompt tokens; replacements
     assistant("reply", "edit-edit-tool", 1234),
   ];
   const prepared = prepareCheckpoint(branch, settings, 1500, "reply");
-  assert.ok(prepared);
-  assert.equal(prepared.fileOps.read.size, 0);
-  assert.equal(prepared.messagesToSummarize.length, 1);
-  assert.partialDeepStrictEqual(prepared.messagesToSummarize[0], {
+  if (!prepared) expect.fail("Missing prepared");
+  expect(prepared.fileOps.read.size).toBe(0);
+  expect(prepared.messagesToSummarize).toHaveLength(1);
+  expect(prepared.messagesToSummarize[0]).toMatchObject({
     role: "user",
     content: "updated",
   });
-  assert.equal(firstPromptTokens(branch, "test/test"), 1234);
-  assert.equal(prepareCheckpoint(branch, settings, 1500, "tool"), undefined);
+  expect(firstPromptTokens(branch, "test/test")).toBe(1234);
+  expect(prepareCheckpoint(branch, settings, 1500, "tool")).toBeUndefined();
 });
 
-test("a subsequent edit invalidates held work but the next response can prepare again", async () => {
+it("a subsequent edit invalidates held work but the next response can prepare again", async () => {
   const host = compactionHost();
   host.nonBlockingTurn();
   host.branch.push(edit("b", "a", "Revised instruction"));
-  assert.equal(await host.compact(), undefined);
-  assert.ok(host.requests[0]?.signal.aborted);
+  expect(await host.compact()).toBeUndefined();
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
   host.branch.push(assistant("response", "edit-b", 7900));
   host.usage.tokens = 9100;
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 2);
-  assert.match(host.requests[1]!.prompt, /Revised instruction/);
+  expect(host.requests).toHaveLength(2);
+  expect(host.requests[1]!.prompt).toMatch(/Revised instruction/);
   await host.reply("## Goal\nRevised", 1);
-  assert.equal((await host.compact())?.compaction?.firstKeptEntryId, "response");
+  expect((await host.compact())?.compaction?.firstKeptEntryId).toBe("response");
 });
