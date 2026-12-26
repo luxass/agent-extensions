@@ -7,7 +7,7 @@ import workerConfigurationGuard, {
 } from "../src/worker-configuration-guard.ts";
 
 describe("isProtectedPath", () => {
-  it("matches the file by name in any directory, with OpenCode's @ prefix or backslashes", () => {
+  it("matches the exact filename with directories, OpenCode's @ prefix or backslashes", () => {
     for (const path of [
       "worker-configuration.d.ts",
       "apps/api/worker-configuration.d.ts",
@@ -33,7 +33,7 @@ describe("isProtectedPath", () => {
 });
 
 describe("findWorkerConfigurationMutation", () => {
-  const blocked: [command: string, mutation: WorkerConfigurationMutation][] = [
+  it.each<[string, WorkerConfigurationMutation]>([
     ["echo '{}' > worker-configuration.d.ts", "output-redirection"],
     ["cat types.d.ts >> apps/api/worker-configuration.d.ts", "output-redirection"],
     ["wrangler types 2> worker-configuration.d.ts", "output-redirection"],
@@ -48,7 +48,6 @@ describe("findWorkerConfigurationMutation", () => {
     ["cp /tmp/types.d.ts worker-configuration.d.ts", "copy-destination"],
     ["mv -f new.d.ts apps/api/worker-configuration.d.ts", "copy-destination"],
     ["ls\nrm worker-configuration.d.ts", "direct-file-command"],
-    // Quotes and escapes are removed before matching, like the shell does.
     ['rm "worker-configuration.d.ts"', "direct-file-command"],
     ["rm 'apps/api/worker-configuration.d.ts'", "direct-file-command"],
     ['rm "worker-"configuration.d.ts', "direct-file-command"],
@@ -58,14 +57,11 @@ describe("findWorkerConfigurationMutation", () => {
     ['echo x > "worker-configuration".d."ts"', "output-redirection"],
     ["cp a.d.ts apps\\\\api\\\\worker-configuration.d.ts", "copy-destination"],
     ['dd if=a of="worker-configuration.d.ts"', "direct-file-command"],
-  ];
-  for (const [command, mutation] of blocked) {
-    it(`blocks ${JSON.stringify(command)}`, () => {
-      expect(findWorkerConfigurationMutation(command)).toBe(mutation);
-    });
-  }
+  ])("blocks %j as %s", (command, mutation) => {
+    expect(findWorkerConfigurationMutation(command)).toBe(mutation);
+  });
 
-  const allowed = [
+  it.each([
     "grep -n Env apps/api/worker-configuration.d.ts",
     "wrangler types",
     "cp worker-configuration.d.ts /tmp/backup.d.ts",
@@ -75,12 +71,9 @@ describe("findWorkerConfigurationMutation", () => {
     "echo worker-configuration.d.ts > notes.txt",
     "rm 'worker configuration.d.ts'",
     "",
-  ];
-  for (const command of allowed) {
-    it(`allows ${JSON.stringify(command)}`, () => {
-      expect(findWorkerConfigurationMutation(command)).toBeUndefined();
-    });
-  }
+  ])("allows %j", (command) => {
+    expect(findWorkerConfigurationMutation(command)).toBeUndefined();
+  });
 });
 
 /** Regular expression tests while checking `command`. The tokenizer runs one per character. */
@@ -106,66 +99,45 @@ describe("findWorkerConfigurationMutation work", () => {
   });
 
   it("still checks a large command that names the file", () => {
-    const command = `cat > apps/api/worker-configuration.d.ts <<'EOF'\n${body}EOF`;
-    expect(findWorkerConfigurationMutation(command)).toBe("output-redirection");
-    const quoted = `cat > "worker-"configuration.d.ts <<'EOF'\n${body}EOF`;
-    expect(findWorkerConfigurationMutation(quoted)).toBe("output-redirection");
+    for (const path of ["apps/api/worker-configuration.d.ts", '"worker-"configuration.d.ts']) {
+      const command = `cat > ${path} <<'EOF'\n${body}EOF`;
+      expect(findWorkerConfigurationMutation(command), path).toBe("output-redirection");
+    }
   });
 });
 
-type Evaluate = (event: {
+interface Permission {
   action: string;
   resources: string[];
   effect?: string;
   message?: string;
-}) => void;
-
-/** Runs the plugin's setup against a fake permission API and returns its evaluate hook. */
-async function evaluateHook(): Promise<Evaluate> {
-  let evaluate: Evaluate | undefined;
-  const ctx = {
-    permission: {
-      hook: async (name: string, handler: Evaluate) => {
-        expect(name).toBe("evaluate");
-        evaluate = handler;
-        return { dispose() {} };
-      },
-    },
-  };
-  await workerConfigurationGuard.setup(ctx as never);
-  if (!evaluate) expect.fail("Missing evaluate");
-  return evaluate;
 }
 
-describe("worker configuration guard plugin", () => {
-  it("denies edits and shell commands that change the file", async () => {
-    const evaluate = await evaluateHook();
-    for (const [action, resource] of [
-      ["edit", "apps/api/worker-configuration.d.ts"],
-      ["shell", "rm worker-configuration.d.ts"],
-    ]) {
-      const event: Parameters<Evaluate>[0] = {
-        action: action!,
-        resources: ["src/index.ts", resource!],
-      };
-      evaluate(event);
-      expect(
-        { effect: event.effect, blocked: event.message?.startsWith("BLOCKED:") },
-        `${action} ${resource}`,
-      ).toStrictEqual({ effect: "deny", blocked: true });
-    }
-  });
+it("the worker configuration guard denies only edits and shell commands that change the file", async () => {
+  const hook = vi.fn(async (_name: string, _handler: (event: Permission) => void) => ({
+    dispose() {},
+  }));
+  await workerConfigurationGuard.setup({ permission: { hook } } as never);
+  expect(hook).toHaveBeenCalledExactlyOnceWith("evaluate", expect.any(Function));
+  const [, evaluate] = hook.mock.calls[0]!;
 
-  it("leaves other permissions alone", async () => {
-    const evaluate = await evaluateHook();
-    for (const [action, resource] of [
-      ["edit", "src/index.ts"],
-      ["shell", "cat worker-configuration.d.ts"],
-      ["read", "worker-configuration.d.ts"],
-    ]) {
-      const event: Parameters<Evaluate>[0] = { action: action!, resources: [resource!] };
-      evaluate(event);
-      expect(event.effect, `${action} ${resource}`).toBeUndefined();
-    }
-  });
+  for (const [action, resource] of [
+    ["edit", "apps/api/worker-configuration.d.ts"],
+    ["shell", "rm worker-configuration.d.ts"],
+  ] as const) {
+    const event: Permission = { action, resources: ["src/index.ts", resource] };
+    evaluate(event);
+    expect(event.effect, resource).toBe("deny");
+    expect(event.message, resource).toMatch(/^BLOCKED:/);
+  }
+
+  for (const [action, resource] of [
+    ["edit", "src/index.ts"],
+    ["shell", "cat worker-configuration.d.ts"],
+    ["read", "worker-configuration.d.ts"],
+  ] as const) {
+    const event: Permission = { action, resources: [resource] };
+    evaluate(event);
+    expect(event.effect, `${action} ${resource}`).toBeUndefined();
+  }
 });
