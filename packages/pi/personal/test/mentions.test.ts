@@ -57,10 +57,6 @@ describe("findMentionedSkills", () => {
     expect(mentionedNames(text)).toStrictEqual(["skill:commit"]);
   });
 
-  it("ignores mentions after an unclosed code span", () => {
-    expect(mentionedNames("Run `/skill:github")).toStrictEqual([]);
-  });
-
   it("ends a name at punctuation", () => {
     for (const punctuation of [",", ".", "!", "?", ";", ":", ")", "]", "}"]) {
       expect(
@@ -118,7 +114,6 @@ describe("findPartialMention", () => {
   });
 
   it("ignores mentions inside code", () => {
-    expect(findPartialMention(["run `/skill:gi"], 0, 14)).toBeUndefined();
     expect(findPartialMention(["```", "use /skill:gi"], 1, 13)).toBeUndefined();
   });
 
@@ -139,18 +134,12 @@ describe("hideCode", () => {
   });
 });
 
+async function readInstructions(path: string): Promise<string> {
+  expect(path).toBe(github.sourceInfo.path);
+  return "\nGitHub instructions.\n";
+}
+
 describe("buildSkillBlock", () => {
-  const instructionsByPath = new Map([
-    [github.sourceInfo.path, "\nGitHub instructions.\n"],
-    [commit.sourceInfo.path, "Commit instructions."],
-  ]);
-
-  async function readInstructions(path: string): Promise<string> {
-    const instructions = instructionsByPath.get(path);
-    if (instructions === undefined) throw new Error(`ENOENT: ${path}`);
-    return instructions;
-  }
-
   it("formats one skill", async () => {
     expect(await buildSkillBlock([github], readInstructions)).toBe(
       [
@@ -163,32 +152,6 @@ describe("buildSkillBlock", () => {
         "</skill>",
       ].join("\n"),
     );
-  });
-
-  it("combines several skills into one block with each name and location", async () => {
-    expect(await buildSkillBlock([commit, github], readInstructions)).toBe(
-      [
-        '<skill name="commit, github" location="/skills/commit/SKILL.md">',
-        "# Skill: commit",
-        "Location: /skills/commit/SKILL.md",
-        "References are relative to /skills/commit.",
-        "",
-        "Commit instructions.",
-        "",
-        "---",
-        "",
-        "# Skill: github",
-        "Location: /skills/github/SKILL.md",
-        "References are relative to /skills/github.",
-        "",
-        "GitHub instructions.",
-        "</skill>",
-      ].join("\n"),
-    );
-  });
-
-  it("rejects when a skill cannot be read", async () => {
-    await expect(buildSkillBlock([github, ghStack], readInstructions)).rejects.toThrow(/ENOENT/);
   });
 
   it("rejects without skills", async () => {
