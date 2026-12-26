@@ -81,24 +81,6 @@ async function setup(t: TestContext) {
   };
 }
 
-it("/chart retains snapshots only for successful interactive tool calls", async (t) => {
-  const { api, ctx, notices, shown, draw, reopen } = await setup(t);
-  const spec = { marks: [{ type: "bar" as const, y: [3] }] };
-  await api.show(ctx, spec);
-  await draw(spec, "print");
-  await reopen();
-  expect(notices.pop()!).toMatch(/chart_render/);
-  await draw(spec);
-  spec.marks.length = 0;
-  await expect(draw(spec)).rejects.toThrow();
-  await reopen();
-  expect(shown).toHaveBeenCalledTimes(2);
-  expect(notices).toStrictEqual([]);
-  setCapabilities({ ...getCapabilities(), images: null });
-  await reopen();
-  expect(notices.pop()!).toMatch(/inline images/);
-});
-
 it("/chart numbers successful renders newest first without reordering them on export", async (t) => {
   const { cwd, draw, reopen, save, api, ctx, notices } = await setup(t);
   const spec = { title: "First", marks: [{ type: "bar" as const, y: [3] }] };
@@ -108,7 +90,8 @@ it("/chart numbers successful renders newest first without reordering them on ex
   await draw(spec, "print");
   await api.show(ctx, spec);
   await api.render(spec);
-  await expect(draw({ marks: [] })).rejects.toThrow();
+  spec.marks.length = 0;
+  await expect(draw(spec)).rejects.toThrow(/marks/);
   for (const [file, args, title] of [
     ["previous.svg", " 2 ", "First"],
     ["latest.svg", "", "Second"],
@@ -119,6 +102,9 @@ it("/chart numbers successful renders newest first without reordering them on ex
   }
   await reopen("3");
   expect(notices.at(-1)!).toMatch(/Only 2 charts/);
+  setCapabilities({ ...getCapabilities(), images: null });
+  await reopen();
+  expect(notices.at(-1)!).toMatch(/inline images/);
 });
 
 it("arrow keys browse a fixed history and save the visible chart, not the starting one", async (t) => {

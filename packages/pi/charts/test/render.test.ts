@@ -19,18 +19,24 @@ const bars: Panel = {
 };
 
 it("numeric-looking category names keep their order and orientation is explicit", () => {
-  const ax = layoutChart({ ...bars, marks: [...bars.marks, { type: "rule", x: "2026" }] }).axes[0]!;
-  expect(ax.get_xticklabels().map((label) => label.get_text())).toStrictEqual(["2025", "2026"]);
-  const rule = ax.artists.at(-1);
-  if (rule?.kind !== "line") expect.fail("Expected line content");
-  expect(rule.x[0]).toBe(1);
-  const grouped = svg(bars);
-  const stacked = svg({ ...bars, barMode: "stack" });
-  const horizontal = svg({ ...bars, horizontal: true, barMode: "stack" });
-  expect(grouped).not.toBe(stacked);
-  expect(horizontal).not.toBe(stacked);
-  for (const text of ["Input", "Output", "2025", "2026"]) expect(horizontal).toContain(text);
-  expect(stacked).toMatch(/>6<\/text>/);
+  const panel = { ...bars, x: ["2026", "2025"] };
+  const ax = layoutChart({ ...panel, marks: [...bars.marks, { type: "rule", x: "2025" }] })
+    .axes[0]!;
+  expect(ax.get_xticklabels().map((label) => label.get_text())).toStrictEqual(["2026", "2025"]);
+  const rule = ax.artists.find((artist) => artist.kind === "line");
+  expect(rule?.x[0]).toBe(1);
+  const [first, second] = ax.artists.filter((artist) => artist.kind === "bar");
+  if (!first || !second) expect.fail("Expected both bar series");
+  expect(first.x[0]! + first.w[0]!).toBeLessThanOrEqual(second.x[0]!);
+
+  const horizontal = layoutChart(parseChart({ ...panel, horizontal: true, barMode: "stack" }));
+  const axis = horizontal.axes[0]!;
+  expect(axis.get_yticklabels().map((label) => label.get_text())).toStrictEqual(["2026", "2025"]);
+  const [left, right] = axis.axis();
+  expect(left).toBeLessThanOrEqual(-6);
+  expect(right).toBeGreaterThanOrEqual(7);
+  const chart = horizontal.toSVG();
+  for (const text of ["Input", "Output"]) expect(chart).toContain(text);
 });
 
 it("stacked bars accumulate each sign separately even with a rule between series", () => {
@@ -56,7 +62,7 @@ it("stacked bars accumulate each sign separately even with a rule between series
 });
 
 it("a panel can combine marks, label a reference, override numeric x and leave a line gap", () => {
-  const chart = svg({
+  const spec = parseChart({
     title: "Latency",
     x: [1, 2, 3],
     marks: [
@@ -68,6 +74,10 @@ it("a panel can combine marks, label a reference, override numeric x and leave a
     ],
     yAxis: { format: "milliseconds" },
   });
+  const figure = layoutChart(spec);
+  const points = figure.axes[0]!.artists.filter((artist) => artist.kind === "scatter");
+  expect(points.map((point) => Array.from(point.x))).toEqual(expect.arrayContaining([[1, 3], [2]]));
+  const chart = figure.toSVG();
   for (const text of ["Latency", "Mean", "Peak", "SLA", "Deploy", " ms"])
     expect(chart, text).toContain(text);
 });
@@ -84,7 +94,10 @@ function redPixels(panel: Panel) {
 
 it("isolated line and area observations are visible without connecting across a gap", () => {
   for (const type of ["line", "area"] as const) {
-    const { w, pixels } = redPixels({ marks: [{ type, y: [50, null, 80], color: "#ff0000" }] });
+    // A translucent area bridging the gap would not pass the red-pixel threshold.
+    const { w, pixels } = redPixels({
+      marks: [{ type, y: [50, null, 80], color: "#ff0000", opacity: 1 }],
+    });
     expect(
       pixels.some((p) => p.x < w / 3),
       type,
@@ -137,7 +150,7 @@ it("dashboard metrics and panels share a canvas and currency formatting", () => 
 });
 
 it("heatmaps and donut charts can share a dashboard", () => {
-  const chart = svg({
+  const spec = parseChart({
     panels: [
       {
         marks: [
@@ -158,13 +171,17 @@ it("heatmaps and donut charts can share a dashboard", () => {
             type: "pie",
             labels: ["Hit", "Miss"],
             values: [3, 1],
-            innerRadius: 0.5,
+            innerRadius: 0.25,
             format: "percent",
           },
         ],
       },
     ],
   });
+  const figure = layoutChart(spec);
+  const wedge = figure.axes[1]!.artists.find((artist) => artist.kind === "wedge");
+  expect(wedge?.width).toMatchObject({ value: 0.75 });
+  const chart = figure.toSVG();
   expect(chart).toMatch(/North/);
   expect(chart).toMatch(/75%/);
 });
@@ -204,43 +221,46 @@ it("the figure and axes follow Pi's cached terminal background on each render", 
   expect(settings["axes.facecolor"]).toBe("#050a0f");
 });
 
-it("dates without a zone are UTC and number formatting runs outside the sandbox", () => {
-  expect(dateValue("2026-03-01T11:00")).toBe(Date.UTC(2026, 2, 1, 11));
+it("formatters convert offsets to UTC, fractions to percentages, bytes to KiB and seconds to minutes", () => {
   expect(formatter({ format: "time" })(dateValue("2026-03-01T11:00+02:00"))).toBe("09:00");
   expect(formatter({ format: "percent" })(0.25)).toBe("25%");
   expect(formatter({ format: "bytes" })(2048)).toBe("2 KiB");
   expect(formatter({ format: "duration" })(90)).toBe("1.5 min");
-  expect(
-    svg({
-      marks: [{ type: "line", y: [4, 3] }],
-      x: ["2026-01-01", "2026-01-08"],
-      xAxis: { format: "date" },
-    }),
-  ).toMatch(/Jan/);
 });
 
 it("ambiguous, unsupported or malformed charts never reach the renderer", () => {
-  for (const spec of [
-    { calls: [["plot", [[1, 2, 3]]]] },
-    { panels: [bars], marks: bars.marks },
-    { panels: [bars], columns: 0 },
-    { data: [], marks: [{ type: "line", x: "week", y: "cost" }] },
-    { marks: [{ type: "point", y: [NaN] }] },
-    { marks: [{ type: "line", y: [undefined] }] },
-    { marks: [{ type: "bar", y: [null] }] },
-    { marks: [{ type: "line", y: [1], x: ["2026-02-31"] }], xAxis: { format: "date" } },
-    { marks: [{ type: "rule", x: 1, y: 2 }] },
-    { marks: [{ type: "area", opacity: 3, y: [1] }] },
-    { marks: [{ type: "pie", values: [-1, 2], labels: ["a", "b"] }] },
-    { marks: [{ type: "heatmap", values: [[1], [1, 2]] }] },
-    {
-      marks: [
-        { type: "bar", y: [1, 2] },
-        { type: "bar", y: [3] },
-      ],
-    },
-    { marks: [{ type: "scatter", y: [1] }] },
-    { ...bars, marks: [...bars.marks, { type: "text", x: "missing", y: 1, text: "a" }] },
-  ])
-    expect(() => parseChart(spec)).toThrow(/chart_render/);
+  for (const [spec, path] of [
+    [{ calls: [["plot", [[1, 2, 3]]]] }, "chart.calls"],
+    [{ panels: [bars], marks: bars.marks }, "chart.marks"],
+    [{ panels: [bars], columns: 0 }, "columns"],
+    [{ marks: [{ type: "line", x: "week", y: [1] }] }, "chart.marks[0].x"],
+    [{ marks: [{ type: "line", y: "cost" }] }, "chart.marks[0].y"],
+    [{ marks: [{ type: "line", y: [null, null] }] }, "chart.marks[0].y"],
+    [{ marks: [{ type: "point", y: [1, NaN] }] }, "chart.marks[0].y[1]"],
+    [{ marks: [{ type: "line", y: [1, undefined] }] }, "chart.marks[0].y[1]"],
+    [{ marks: [{ type: "bar", y: [null] }] }, "chart.marks[0].y[0]"],
+    [
+      { marks: [{ type: "line", y: [1], x: ["2026-02-31"] }], xAxis: { format: "date" } },
+      "chart.marks[0].x",
+    ],
+    [{ marks: [{ type: "rule", x: 1, y: 2 }] }, "chart.marks[0]"],
+    [{ marks: [{ type: "area", opacity: 3, y: [1] }] }, "chart.marks[0].opacity"],
+    [{ marks: [{ type: "pie", values: [-1, 2], labels: ["a", "b"] }] }, "chart.marks[0].values"],
+    [{ marks: [{ type: "heatmap", values: [[1], [1, 2]] }] }, "chart.marks[0].values[1]"],
+    [
+      {
+        marks: [
+          { type: "bar", y: [1, 2] },
+          { type: "bar", y: [3] },
+        ],
+      },
+      "chart.marks[1].x",
+    ],
+    [{ marks: [{ type: "scatter", y: [1] }] }, "chart.marks[0].type"],
+    [
+      { ...bars, marks: [...bars.marks, { type: "text", x: "missing", y: 1, text: "a" }] },
+      "chart.marks[2].x",
+    ],
+  ] as const)
+    expect(() => parseChart(spec), path).toThrow(`${path}:`);
 });

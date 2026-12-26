@@ -14,22 +14,24 @@ it("chart list labels stay on one line and identify untitled charts and dashboar
 
 it("retain only the ten newest renders, including repeated specifications", () => {
   const history: Buffer[] = [];
-  for (let i = 0; i < 100; i++) rememberChart(history, { title: String(i) });
-  rememberChart(history, { title: "99" });
+  const marks = [{ type: "bar", y: [1] }];
+  for (let i = 0; i < 10; i++) rememberChart(history, { title: String(i), marks });
+  rememberChart(history, { title: "9", marks });
   expect(history).toHaveLength(10);
-  expect(deserialize(history[0]!)).toStrictEqual({ title: "99" });
-  expect(deserialize(history[1]!)).toStrictEqual({ title: "99" });
-  expect(deserialize(history[9]!)).toStrictEqual({ title: "91" });
+  expect(deserialize(history[0]!)).toStrictEqual({ title: "9", marks });
+  expect(deserialize(history[1]!)).toStrictEqual({ title: "9", marks });
+  expect(deserialize(history[9]!)).toStrictEqual({ title: "1", marks });
 });
 
 it("the byte limit drops oldest charts first and skips an oversized chart without eviction", () => {
   const history: Buffer[] = [];
-  const mb = 1024 * 1024;
-  const title = "x".repeat(3 * mb);
-  for (const prefix of ["a", "b", "c"]) rememberChart(history, { title: prefix + title });
+  // Four full series take about 3.4 MiB. Titles alone are limited to 200 characters.
+  const samples = Array.from({ length: 100_000 }, (_, i) => i + 0.5);
+  const marks = Array.from({ length: 10 }, () => ({ type: "line", y: [...samples] }));
+  for (const title of ["a", "b", "c"]) rememberChart(history, { title, marks: marks.slice(0, 4) });
   expect(history).toHaveLength(2);
-  expect(deserialize(history[1]!)).toStrictEqual({ title: "b" + title });
+  expect(chartListLabel(history[1]!, 1)).toBe("2  b");
   const retained = history.slice();
-  expect(rememberChart(history, { title: "z".repeat(8 * mb) })).toBe(false);
+  expect(rememberChart(history, { marks })).toBe(false);
   expect(history).toStrictEqual(retained);
 });
