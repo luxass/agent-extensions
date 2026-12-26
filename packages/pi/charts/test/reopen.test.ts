@@ -19,7 +19,9 @@ import type { ChartsApi } from "../src/api.ts";
 import charts from "../src/index.ts";
 import type { chartParameters } from "../src/spec.ts";
 
-function setup(t: TestContext, cwd = tmpdir()) {
+async function setup(t: TestContext) {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-history-"));
+  t.onTestFinished(() => rm(cwd, { recursive: true, force: true }));
   const capabilities = getCapabilities();
   t.onTestFinished(() => setCapabilities(capabilities));
   setCapabilities({ ...capabilities, images: "kitty" });
@@ -47,7 +49,6 @@ function setup(t: TestContext, cwd = tmpdir()) {
     api = value;
   });
   const notices: string[] = [];
-  let filename: string | undefined;
   const shown = vi.fn(() => false);
   const ctx = {
     cwd,
@@ -55,12 +56,13 @@ function setup(t: TestContext, cwd = tmpdir()) {
     ui: {
       notify: (message: string) => notices.push(message),
       custom: shown,
-      input: () => filename,
     },
   } as unknown as ExtensionCommandContext;
+  const reopen = (args = "") => commands.get("chart")!.handler(args, ctx);
   return {
     api,
     ctx,
+    cwd,
     notices,
     shown,
     draw: (input: Parameters<typeof tool.execute>[1], mode = "tui") =>
@@ -68,19 +70,19 @@ function setup(t: TestContext, cwd = tmpdir()) {
         ui: ctx.ui,
         mode,
       } as ExtensionToolContext),
-    reopen: (args = "") => commands.get("chart")!.handler(args, ctx),
+    reopen,
     pick: () => commands.get("charts")!.handler("", ctx),
-    save: async (name?: string, args = "") => {
-      filename = name;
-      shown.mockImplementationOnce(() => true);
-      await commands.get("chart")!.handler(args, ctx);
+    save: (name?: string, args = "") => {
+      ctx.ui.input = async () => name;
+      shown.mockReturnValueOnce(true);
+      return reopen(args);
     },
     emit: (name: string) => handlers.get(name)!.forEach((fn) => fn()),
   };
 }
 
 it("/chart retains snapshots only for successful interactive tool calls", async (t) => {
-  const { api, ctx, notices, shown, draw, reopen } = setup(t);
+  const { api, ctx, notices, shown, draw, reopen } = await setup(t);
   const spec = { marks: [{ type: "bar" as const, y: [3] }] };
   await api.show(ctx, spec);
   await draw(spec, "print");
@@ -98,9 +100,7 @@ it("/chart retains snapshots only for successful interactive tool calls", async 
 });
 
 it("/chart numbers successful renders newest first without reordering them on export", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-history-"));
-  t.onTestFinished(() => rm(cwd, { recursive: true, force: true }));
-  const { draw, reopen, save, api, ctx, notices } = setup(t, cwd);
+  const { cwd, draw, reopen, save, api, ctx, notices } = await setup(t);
   const spec = { title: "First", marks: [{ type: "bar" as const, y: [3] }] };
   await draw(spec);
   spec.title = "Second";
@@ -122,9 +122,7 @@ it("/chart numbers successful renders newest first without reordering them on ex
 });
 
 it("arrow keys browse a fixed history and save the visible chart, not the starting one", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-switch-"));
-  t.onTestFinished(() => rm(cwd, { recursive: true, force: true }));
-  const { ctx, draw, reopen, notices } = setup(t, cwd);
+  const { cwd, ctx, draw, reopen, notices } = await setup(t);
   const drawBar = (title: string, value: number) =>
     draw({
       title,
@@ -177,9 +175,7 @@ it("arrow keys browse a fixed history and save the visible chart, not the starti
 });
 
 it("/charts opens the selected snapshot even if a render finishes while choosing", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-picker-"));
-  t.onTestFinished(() => rm(cwd, { recursive: true, force: true }));
-  const { ctx, draw, pick, shown } = setup(t, cwd);
+  const { cwd, ctx, draw, pick, shown } = await setup(t);
   const drawBuild = (value: number) =>
     draw({ title: "Build", marks: [{ type: "bar", y: [value] }] });
   const first = await drawBuild(1);
@@ -191,7 +187,7 @@ it("/charts opens the selected snapshot even if a render finishes while choosing
     return labels[1];
   };
   ctx.ui.input = async () => "picked.png";
-  shown.mockImplementationOnce(() => true);
+  shown.mockReturnValueOnce(true);
   await pick();
   const block = first.content[0];
   if (block?.type !== "image") expect.fail("Expected image content");
@@ -199,7 +195,7 @@ it("/charts opens the selected snapshot even if a render finishes while choosing
 });
 
 it("/charts handles empty history, cancellation and a branch change during selection", async (t) => {
-  const { ctx, pick, notices, draw, shown, emit } = setup(t);
+  const { ctx, pick, notices, draw, shown, emit } = await setup(t);
   await pick();
   expect(notices.pop()!).toMatch(/chart_render/);
   await draw({ marks: [{ type: "line", y: [1, 2] }] });
@@ -218,7 +214,7 @@ it("/charts handles empty history, cancellation and a branch change during selec
 });
 
 it("invalid history numbers do not open a different chart", async (t) => {
-  const { draw, reopen, notices, shown } = setup(t);
+  const { draw, reopen, notices, shown } = await setup(t);
   await draw({ marks: [{ type: "bar", y: [1] }] });
   for (const args of ["0", "-1", "1.5", "1e0", "1 2", "last"]) {
     await reopen(args);
@@ -230,7 +226,7 @@ it("invalid history numbers do not open a different chart", async (t) => {
 });
 
 it("changing branches and shutdown clear all history, including renders in flight", async (t) => {
-  const { emit, draw, reopen, notices, shown } = setup(t);
+  const { emit, draw, reopen, notices, shown } = await setup(t);
   for (const event of ["session_tree", "session_shutdown"]) {
     const spec = { marks: [{ type: "bar", y: [1] }] };
     await draw(spec);
@@ -245,9 +241,7 @@ it("changing branches and shutdown clear all history, including renders in fligh
 });
 
 it("/chart saves the full original image only to an explicit new PNG or SVG file", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-chart-export-"));
-  t.onTestFinished(() => rm(cwd, { recursive: true, force: true }));
-  const { draw, save, notices } = setup(t, cwd);
+  const { cwd, draw, save, notices } = await setup(t);
   const result = await draw({
     panels: [
       { title: "Changes", marks: [{ type: "bar", y: [3, 5] }] },
