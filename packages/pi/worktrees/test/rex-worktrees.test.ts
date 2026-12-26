@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, it } from "vitest";
 
 import type { PiExec } from "../src/git-worktrees.ts";
 import { canOpenWorktreeInRex, openWorktreeInRex } from "../src/rex-worktrees.ts";
@@ -7,17 +6,17 @@ import { canOpenWorktreeInRex, openWorktreeInRex } from "../src/rex-worktrees.ts
 const path = "/tmp/worktree with spaces; echo not-a-command";
 const env = { REX_BIN_DIR: "/tmp/Rex Bin", REX_SESSION: "session:dev", REX_BLOCK: "block:pi" };
 
-test("Rex actions require a block, not a session variable", () => {
-  assert.equal(canOpenWorktreeInRex({}), false);
-  assert.equal(canOpenWorktreeInRex({ REX_BLOCK: "block:pi" }), true);
-  assert.equal(canOpenWorktreeInRex({ REX_SESSION: "session:dev" }), false);
-  assert.equal(canOpenWorktreeInRex(env), true);
+it("Rex actions require a block, not a session variable", () => {
+  expect(canOpenWorktreeInRex({})).toBe(false);
+  expect(canOpenWorktreeInRex({ REX_BLOCK: "block:pi" })).toBe(true);
+  expect(canOpenWorktreeInRex({ REX_SESSION: "session:dev" })).toBe(false);
+  expect(canOpenWorktreeInRex(env)).toBe(true);
 });
 
-test("lets Rex resolve the session from the current block when REX_SESSION is absent", async () => {
+it("lets Rex resolve the session from the current block when REX_SESSION is absent", async () => {
   const exec: PiExec = async (file, args) => {
-    assert.equal(file, "rex");
-    assert.deepEqual(args, [
+    expect(file).toBe("rex");
+    expect(args).toStrictEqual([
       "--autostart=false",
       "run",
       `--cwd=${path}`,
@@ -30,12 +29,12 @@ test("lets Rex resolve the session from the current block when REX_SESSION is ab
   await openWorktreeInRex(exec, path, { REX_BLOCK: "block:pi" });
 });
 
-test("opens a new Pi tab in the current Rex session and passes paths as arguments", async () => {
+it("opens a new Pi tab in the current Rex session and passes paths as arguments", async () => {
   let called = false;
   const exec: PiExec = async (file, args, options) => {
     called = true;
-    assert.equal(file, "/tmp/Rex Bin/rex");
-    assert.deepEqual(args, [
+    expect(file).toBe("/tmp/Rex Bin/rex");
+    expect(args).toStrictEqual([
       "--autostart=false",
       "run",
       "--session=session:dev",
@@ -44,19 +43,18 @@ test("opens a new Pi tab in the current Rex session and passes paths as argument
       "--",
       "pi",
     ]);
-    assert.equal(options?.timeout, 15_000);
+    expect(options?.timeout).toBe(15_000);
     return { code: 0, stdout: "", stderr: "", killed: false, truncated: false };
   };
   await openWorktreeInRex(exec, path, env);
-  assert.ok(called);
+  expect(called).toBeTruthy();
 });
 
-test("refuses to start Rex outside a Rex pane and reports a failed launch", async () => {
-  await assert.rejects(
-    openWorktreeInRex(async () => assert.fail("must not launch Rex"), path, {}),
-    /inside Rex/,
-  );
-  await assert.rejects(
+it("refuses to start Rex outside a Rex pane and reports a failed launch", async () => {
+  await expect(
+    openWorktreeInRex(async () => expect.fail("must not launch Rex"), path, {}),
+  ).rejects.toThrow(/inside Rex/);
+  await expect(
     openWorktreeInRex(
       async () => ({
         code: 1,
@@ -68,6 +66,5 @@ test("refuses to start Rex outside a Rex pane and reports a failed launch", asyn
       path,
       env,
     ),
-    /could not open a new Pi tab/,
-  );
+  ).rejects.toThrow(/could not open a new Pi tab/);
 });

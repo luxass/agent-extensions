@@ -1,10 +1,10 @@
-import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
+
+import { expect, it, type TestContext } from "vitest";
 
 import { GitWorktrees, type PiExec } from "../src/git-worktrees.ts";
 
@@ -12,7 +12,7 @@ const execFileAsync = promisify(execFile);
 
 async function creationFixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "pi-creator-")));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
   const cwd = join(repo, "nested");
   await mkdir(cwd, { recursive: true });
@@ -53,8 +53,8 @@ async function creationFixture(t: TestContext) {
           code = failure.code;
         }
       } else {
-        assert.equal(command, creator);
-        assert.equal(options?.cwd, cwd);
+        expect(command).toBe(creator);
+        expect(options?.cwd).toBe(cwd);
         calls.push(args);
         code = await onCreate();
         stdout = "private stdout";
@@ -68,7 +68,7 @@ async function creationFixture(t: TestContext) {
 }
 
 for (const kind of ["new", "existing"] as const) {
-  test(`creator receives literal ${kind} checkout arguments from the session directory`, async (t) => {
+  it(`creator receives literal ${kind} checkout arguments from the session directory`, async (t) => {
     const { creator, first, git, calls, worktrees } = await creationFixture(t);
     const branch = kind === "new" ? "feature/foo;$x" : "existing";
     const trees = worktrees(async () => {
@@ -76,13 +76,13 @@ for (const kind of ["new", "existing"] as const) {
       else await git("worktree", "add", "--", plan.path, branch);
       return 0;
     });
-    assert.equal(trees.creator, creator);
+    expect(trees.creator).toBe(creator);
     const plan = await trees.planWorktreeCreation({ branch, directory: "topic $x", base: "HEAD~" });
     await trees.createWorktree(plan);
-    assert.deepEqual(calls, [[kind, plan.path, branch, first]]);
+    expect(calls).toStrictEqual([[kind, plan.path, branch, first]]);
   });
 
-  test(`creator cannot move the expected ${kind} commit`, async (t) => {
+  it(`creator cannot move the expected ${kind} commit`, async (t) => {
     const { git, worktrees } = await creationFixture(t);
     const branch = kind === "new" ? "topic" : "existing";
     const trees = worktrees(async () => {
@@ -90,15 +90,15 @@ for (const kind of ["new", "existing"] as const) {
       return 0;
     });
     const plan = await trees.planWorktreeCreation({ branch, directory: "topic", base: "HEAD~" });
-    await assert.rejects(trees.createWorktree(plan), /wrong commit/);
-    assert.equal(await git("-C", plan.path, "rev-parse", "HEAD"), await git("rev-parse", "HEAD"));
+    await expect(trees.createWorktree(plan)).rejects.toThrow(/wrong commit/);
+    expect(await git("-C", plan.path, "rev-parse", "HEAD")).toBe(await git("rev-parse", "HEAD"));
   });
 }
 
 const input = { branch: "topic", directory: "topic", base: "HEAD" };
 
 for (const mismatch of ["path", "branch"]) {
-  test(`creator must register the confirmed ${mismatch}`, async (t) => {
+  it(`creator must register the confirmed ${mismatch}`, async (t) => {
     const { git, worktrees } = await creationFixture(t);
     const trees = worktrees(async () => {
       const branch = mismatch === "branch" ? "other" : plan.branch;
@@ -107,11 +107,11 @@ for (const mismatch of ["path", "branch"]) {
       return 0;
     });
     const plan = await trees.planWorktreeCreation(input);
-    await assert.rejects(trees.createWorktree(plan), /confirmed path|wrong branch/);
+    await expect(trees.createWorktree(plan)).rejects.toThrow(/confirmed path|wrong branch/);
   });
 }
 
-test("creator failures hide output and never fall back to git worktree add", async (t) => {
+it("creator failures hide output and never fall back to git worktree add", async (t) => {
   const { calls, worktrees } = await creationFixture(t);
   for (const failure of ["throw", "exit"]) {
     const trees = worktrees(async () => {
@@ -119,25 +119,25 @@ test("creator failures hide output and never fall back to git worktree add", asy
       return 1;
     });
     const plan = await trees.planWorktreeCreation(input);
-    await assert.rejects(trees.createWorktree(plan), {
+    await expect(trees.createWorktree(plan)).rejects.toMatchObject({
       message: "Worktree creator failed. Check the destination before retrying.",
     });
-    assert.equal((await trees.listWorktrees()).length, 1);
+    expect(await trees.listWorktrees()).toHaveLength(1);
   }
-  assert.equal(calls.length, 2);
+  expect(calls).toHaveLength(2);
 });
 
-test("only an absolute executable file can override Git; empty disables the creator", async (t) => {
+it("only an absolute executable file can override Git; empty disables the creator", async (t) => {
   const { repo, calls, worktrees } = await creationFixture(t);
   const file = join(repo, "not executable");
   await writeFile(file, "");
   for (const executable of ["./creator", repo, file, `${file} --flag`]) {
     const trees = worktrees(async () => 0, executable);
     const plan = await trees.planWorktreeCreation(input);
-    await assert.rejects(trees.createWorktree(plan), /PI_WORKTREE_CREATOR/);
+    await expect(trees.createWorktree(plan)).rejects.toThrow(/PI_WORKTREE_CREATOR/);
   }
   const trees = worktrees(async () => 0, "");
-  assert.equal(trees.creator, undefined);
+  expect(trees.creator).toBeUndefined();
   await trees.createWorktree(await trees.planWorktreeCreation(input));
-  assert.deepEqual(calls, []);
+  expect(calls).toStrictEqual([]);
 });
