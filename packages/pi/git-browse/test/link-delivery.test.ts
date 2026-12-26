@@ -1,11 +1,10 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, it } from "vitest";
 
 import { deliverBrowseLink } from "../src/link-delivery.ts";
 
 const url = "https://github.com/org/project";
 
-test("explicit copies, SSH and mosh never launch a browser", async () => {
+it("explicit copies, SSH and mosh never launch a browser", async () => {
   const calls: string[] = [];
   for (const env of [{}, { SSH_CONNECTION: "remote" }, { MOSH_IP: "remote" }]) {
     await deliverBrowseLink(
@@ -23,10 +22,10 @@ test("explicit copies, SSH and mosh never launch a browser", async () => {
       },
     );
   }
-  assert.deepEqual(calls, [url, url, url]);
+  expect(calls).toStrictEqual([url, url, url]);
 });
 
-test("browser success leaves the clipboard alone and browser failure falls back to copying", async () => {
+it("browser success leaves the clipboard alone and browser failure falls back to copying", async () => {
   const copied: string[] = [];
   for (const opened of [true, false]) {
     const result = await deliverBrowseLink(
@@ -40,29 +39,29 @@ test("browser success leaves the clipboard alone and browser failure falls back 
         },
       },
     );
-    assert.equal(result.failed, false);
-    assert.deepEqual(copied, opened ? [] : [url]);
+    expect(result.failed).toBe(false);
+    expect(copied).toStrictEqual(opened ? [] : [url]);
   }
 });
 
-test("Markdown goes to the clipboard instead of the browser", async () => {
+it("Markdown goes to the clipboard instead of the browser", async () => {
   const clipboardText = `[PR #17](${url}/pull/17)`;
   const copied: string[] = [];
   await deliverBrowseLink(
     { url: `${url}/pull/17`, copy: true, clipboardText },
     {
       env: {},
-      open: () => assert.fail("Unexpected browser launch"),
+      open: () => expect.fail("Unexpected browser launch"),
       copy(text) {
         copied.push(text);
         return Promise.resolve();
       },
     },
   );
-  assert.deepEqual(copied, [clipboardText]);
+  expect(copied).toStrictEqual([clipboardText]);
 });
 
-test("the URL remains visible if neither destination works", async () => {
+it("the URL remains visible if neither destination works", async () => {
   const result = await deliverBrowseLink(
     { url, copy: false },
     {
@@ -71,6 +70,6 @@ test("the URL remains visible if neither destination works", async () => {
       copy: () => Promise.reject(new Error("clipboard unavailable")),
     },
   );
-  assert.equal(result.failed, true);
-  assert.ok(result.message.includes(url));
+  expect(result.failed).toBe(true);
+  expect(result.message).toContain(url);
 });
