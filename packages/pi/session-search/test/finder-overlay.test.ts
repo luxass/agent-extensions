@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it } from "vitest";
 
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
 import {
@@ -137,9 +135,9 @@ describe("FinderOverlay", () => {
     overlay.handleInput(KEYS.down);
     overlay.handleInput("\x10");
     overlay.handleInput("\x1bp");
-    assert.deepEqual([...ids], ["a1"]);
-    assert.equal(result(), "open");
-    assert.equal(overlay.render(120).filter((line) => line.includes("★")).length, 2);
+    expect([...ids]).toStrictEqual(["a1"]);
+    expect(result()).toBe("open");
+    expect(overlay.render(120).filter((line) => line.includes("★"))).toHaveLength(2);
     overlay.dispose();
   });
 
@@ -157,12 +155,12 @@ describe("FinderOverlay", () => {
       },
     });
     overlay.handleInput("\x1b[112;3u");
-    assert.deepEqual([...ids], ["u1"]);
+    expect([...ids]).toStrictEqual(["u1"]);
     const frame = overlay.render(100).join("\n");
-    assert.match(frame, /1 match/);
-    assert.doesNotMatch(frame, /SQLite/);
+    expect(frame).toMatch(/1 match/);
+    expect(frame).not.toMatch(/SQLite/);
     overlay.handleInput(KEYS.enter);
-    assert.equal(overlay.queryText, '"index"');
+    expect(overlay.queryText).toBe('"index"');
   });
 
   it("does not advertise or activate pin controls in /find-all", () => {
@@ -173,14 +171,14 @@ describe("FinderOverlay", () => {
       pins: {
         ids: new Set(["u1"]),
         toggle() {
-          assert.fail("cross-session toggle");
+          expect.fail("cross-session toggle");
         },
       },
     });
     overlay.handleInput("\x1bp");
     const frame = overlay.render(160).join("\n");
-    assert.match(frame, /Find in all sessions/);
-    assert.doesNotMatch(frame, /alt\+p|★|Could not update pin/);
+    expect(frame).toMatch(/Find in all sessions/);
+    expect(frame).not.toMatch(/alt\+p|★|Could not update pin/);
     overlay.dispose();
   });
 
@@ -188,9 +186,12 @@ describe("FinderOverlay", () => {
     const { overlay } = makeOverlay("worker");
     for (const width of [60, 100, 160]) {
       const lines = overlay.render(width);
-      assert.ok(lines.length >= 14);
+      expect(lines.length).toBeGreaterThanOrEqual(14);
       for (const line of lines) {
-        assert.ok(visibleWidth(line) <= width, `line wider than ${width}: ${JSON.stringify(line)}`);
+        expect(
+          visibleWidth(line),
+          `line wider than ${width}: ${JSON.stringify(line)}`,
+        ).toBeLessThanOrEqual(width);
       }
     }
     overlay.dispose();
@@ -198,21 +199,21 @@ describe("FinderOverlay", () => {
 
   it("shows the match count and opens the selected hit with Enter", () => {
     const { overlay, result } = makeOverlay("worker");
-    assert.match(overlay.render(100).join("\n"), /3 matches/u);
+    expect(overlay.render(100).join("\n")).toMatch(/3 matches/u);
     overlay.handleInput(KEYS.down);
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "a1");
-    assert.equal(overlay.queryText, "worker");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("a1");
+    expect(overlay.queryText).toBe("worker");
   });
 
   it("cycles the role filter with Tab", () => {
     const { overlay } = makeOverlay("worker");
     overlay.handleInput(KEYS.tab);
     const text = overlay.render(100).join("\n");
-    assert.match(text, /\[user\]/u);
-    assert.match(text, /1 match\b/u);
+    expect(text).toMatch(/\[user\]/u);
+    expect(text).toMatch(/1 match\b/u);
     overlay.dispose();
   });
 
@@ -220,8 +221,8 @@ describe("FinderOverlay", () => {
     const { overlay } = makeOverlay("worker");
     overlay.handleInput(KEYS.ctrlS);
     const text = overlay.render(100).join("\n");
-    assert.match(text, /Find in this session/u);
-    assert.match(text, /not available/u);
+    expect(text).toMatch(/Find in this session/u);
+    expect(text).toMatch(/not available/u);
     overlay.dispose();
   });
 
@@ -236,8 +237,8 @@ describe("FinderOverlay", () => {
     // The summary and the search results arrive through promises.
     await new Promise((resolve) => setImmediate(resolve));
     const text = overlay.render(100).join("\n");
-    assert.match(text, /Find in all sessions/u);
-    assert.match(text, /2 file\(s\) could not be indexed/u);
+    expect(text).toMatch(/Find in all sessions/u);
+    expect(text).toMatch(/2 file\(s\) could not be indexed/u);
     overlay.dispose();
   });
 
@@ -245,13 +246,13 @@ describe("FinderOverlay", () => {
     const { overlay } = makeOverlay("zeb");
     overlay.handleInput("r");
     overlay.handleInput("a");
-    assert.ok(overlay.render(80).some((line) => line.includes("> zebra")));
+    expect(overlay.render(80).some((line) => line.includes("> zebra"))).toBeTruthy();
   });
 
   it("closes with Escape and returns nothing", () => {
     const { overlay, result } = makeOverlay("");
     overlay.handleInput(KEYS.escape);
-    assert.equal(result(), undefined);
+    expect(result()).toBeUndefined();
   });
 });
 
@@ -370,9 +371,9 @@ describe("FinderOverlay never opens outdated results", () => {
     typeText(overlay, "picker");
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "u2");
-    assert.equal(overlay.queryText, "picker");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("u2");
+    expect(overlay.queryText).toBe("picker");
   });
 
   it("waits for the all-sessions search of the new input before Enter opens a row", async () => {
@@ -391,13 +392,11 @@ describe("FinderOverlay never opens outdated results", () => {
 
     typeText(overlay, "er");
     overlay.handleInput(KEYS.enter);
-    assert.equal(result(), "open", 'Enter must not open a row of the results for "old"');
-    assert.equal(
-      control.searches.at(-1)?.queryText,
+    expect(result(), 'Enter must not open a row of the results for "old"').toBe("open");
+    expect(control.searches.at(-1)?.queryText, "Enter runs the pending search at once").toBe(
       "older",
-      "Enter runs the pending search at once",
     );
-    assert.match(overlay.render(120).join("\n"), /press Enter again/u);
+    expect(overlay.render(120).join("\n")).toMatch(/press Enter again/u);
 
     control.searches.at(-1)?.resolve({
       hits: [indexHit("e-older", "older text")],
@@ -407,9 +406,9 @@ describe("FinderOverlay never opens outdated results", () => {
     await settle();
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "e-older");
-    assert.equal(overlay.queryText, "older");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("e-older");
+    expect(overlay.queryText).toBe("older");
   });
 
   it("ignores Enter after a role filter change until its results arrive", async () => {
@@ -427,8 +426,8 @@ describe("FinderOverlay never opens outdated results", () => {
     await settle();
     overlay.handleInput(KEYS.tab);
     overlay.handleInput(KEYS.enter);
-    assert.equal(result(), "open");
-    assert.equal(control.searches.length, 2, "Enter does not start a duplicate search");
+    expect(result()).toBe("open");
+    expect(control.searches, "Enter does not start a duplicate search").toHaveLength(2);
     overlay.dispose();
   });
 
@@ -440,7 +439,7 @@ describe("FinderOverlay never opens outdated results", () => {
       index: control.index,
     });
     overlay.handleInput(KEYS.tab);
-    assert.equal(control.searches.length, 2);
+    expect(control.searches).toHaveLength(2);
     // The newer search answers first, then the older one replies and fails late.
     control.searches[1]?.resolve({
       hits: [indexHit("e-new", "first new")],
@@ -455,8 +454,8 @@ describe("FinderOverlay never opens outdated results", () => {
     });
     await settle();
     let text = overlay.render(120).join("\n");
-    assert.match(text, /first new/u);
-    assert.doesNotMatch(text, /first stale/u);
+    expect(text).toMatch(/first new/u);
+    expect(text).not.toMatch(/first stale/u);
 
     overlay.handleInput(KEYS.tab);
     control.searches[2]?.resolve({
@@ -468,13 +467,13 @@ describe("FinderOverlay never opens outdated results", () => {
     control.searches[1]?.reject(new Error("late failure"));
     await settle();
     text = overlay.render(120).join("\n");
-    assert.doesNotMatch(text, /late failure/u);
-    assert.match(text, /first newest/u);
+    expect(text).not.toMatch(/late failure/u);
+    expect(text).toMatch(/first newest/u);
 
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "e-newest");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("e-newest");
   });
 
   it("shows the error of the newest index search", async () => {
@@ -482,7 +481,7 @@ describe("FinderOverlay never opens outdated results", () => {
     const { overlay } = makeOverlayWith({ initialQuery: "x", scope: "all", index: control.index });
     control.searches[0]?.reject(new Error("disk gone"));
     await settle();
-    assert.match(overlay.render(120).join("\n"), /Index search failed: disk gone/u);
+    expect(overlay.render(120).join("\n")).toMatch(/Index search failed: disk gone/u);
     overlay.dispose();
   });
 });
@@ -495,22 +494,24 @@ describe("FinderOverlay joins a running index update", () => {
       scope: "current",
       index: control.index,
     });
-    assert.equal(control.updateCalls(), 0);
+    expect(control.updateCalls()).toBe(0);
 
     overlay.handleInput(KEYS.ctrlS);
-    assert.equal(control.updateCalls(), 1, "joins the running update");
-    assert.equal(control.listeners.size, 1, "listens to its progress");
+    expect(control.updateCalls(), "joins the running update").toBe(1);
+    expect(control.listeners.size, "listens to its progress").toBe(1);
 
     for (const listener of control.listeners) {
       listener({ done: 3, total: 10, changed: false });
     }
-    assert.match(overlay.render(120).join("\n"), /indexing 3\/10/u);
+    expect(overlay.render(120).join("\n")).toMatch(/indexing 3\/10/u);
 
     const searchesBefore = control.searches.length;
     control.finishUpdate({ ...EMPTY_SUMMARY, files: 10, updated: 4 });
     await settle();
-    assert.ok(control.searches.length > searchesBefore, "results refresh when the update ends");
-    assert.doesNotMatch(overlay.render(120).join("\n"), /indexing/u);
+    expect(control.searches.length, "results refresh when the update ends").toBeGreaterThan(
+      searchesBefore,
+    );
+    expect(overlay.render(120).join("\n")).not.toMatch(/indexing/u);
 
     overlay.dispose();
   });
@@ -525,8 +526,8 @@ describe("FinderOverlay joins a running index update", () => {
     overlay.handleInput(KEYS.ctrlS);
     overlay.handleInput(KEYS.ctrlS);
     overlay.handleInput(KEYS.ctrlS);
-    assert.equal(control.updateCalls(), 1);
-    assert.equal(control.listeners.size, 1);
+    expect(control.updateCalls()).toBe(1);
+    expect(control.listeners.size).toBe(1);
     overlay.dispose();
   });
 });
@@ -534,36 +535,36 @@ describe("FinderOverlay joins a running index update", () => {
 describe("FinderOverlay makes filters and caps visible", () => {
   it("says that cwd: only applies to all sessions in /find", () => {
     const { overlay } = makeOverlay("worker cwd:project");
-    assert.match(overlay.render(120).join("\n"), /cwd: applies only to all sessions/u);
+    expect(overlay.render(120).join("\n")).toMatch(/cwd: applies only to all sessions/u);
     overlay.dispose();
   });
 
   it("does not show the cwd note in all sessions", async () => {
     const { overlay } = makeOverlay("worker cwd:project", EMPTY_SUMMARY);
     await settle();
-    assert.doesNotMatch(overlay.render(120).join("\n"), /applies only to all sessions/u);
+    expect(overlay.render(120).join("\n")).not.toMatch(/applies only to all sessions/u);
     overlay.dispose();
   });
 
   it("explains an invalid since: or until: value and ignores the filter in /find", () => {
     const { overlay } = makeOverlay("worker since:yesterday until:2026-13-01");
     const screen = overlay.render(160).join("\n");
-    assert.match(screen, /since: needs a duration like 2d or a date like 2026-11-01/u);
-    assert.match(screen, /until: needs a duration like 2d or a date like 2026-11-01/u);
-    assert.match(screen, /\b3 matches\b/u, "the invalid filters do not hide matches");
+    expect(screen).toMatch(/since: needs a duration like 2d or a date like 2026-11-01/u);
+    expect(screen).toMatch(/until: needs a duration like 2d or a date like 2026-11-01/u);
+    expect(screen, "the invalid filters do not hide matches").toMatch(/\b3 matches\b/u);
     overlay.dispose();
   });
 
   it("explains an invalid since: value in all sessions too", async () => {
     const { overlay } = makeOverlay("worker since:2x", EMPTY_SUMMARY);
     await settle();
-    assert.match(overlay.render(160).join("\n"), /since: needs a duration like 2d/u);
+    expect(overlay.render(160).join("\n")).toMatch(/since: needs a duration like 2d/u);
     overlay.dispose();
   });
 
   it("shows no note for valid time filters", () => {
     const { overlay } = makeOverlay("worker since:2d until:2026-11-01");
-    assert.doesNotMatch(overlay.render(160).join("\n"), /needs a duration/u);
+    expect(overlay.render(160).join("\n")).not.toMatch(/needs a duration/u);
     overlay.dispose();
   });
 
@@ -577,18 +578,18 @@ describe("FinderOverlay makes filters and caps visible", () => {
       index: undefined,
       entries,
     });
-    assert.match(overlay.render(120).join("\n"), /showing 500 of 520 matches/u);
+    expect(overlay.render(120).join("\n")).toMatch(/showing 500 of 520 matches/u);
     overlay.dispose();
   });
 
   it("formats match counts", () => {
-    assert.equal(matchCountText(1, 1, false), "1 match");
-    assert.equal(matchCountText(3, 3, false), "3 matches");
-    assert.equal(matchCountText(200, 200, true), "200+ matches");
-    assert.equal(matchCountText(500, 812, false), "showing 500 of 812 matches");
-    assert.equal(matchCountText(86, 86, false, 7), "86 matches in 7 sessions");
-    assert.equal(matchCountText(1, 1, false, 1), "1 match in 1 session");
-    assert.equal(matchCountText(200, 200, true, 12), "200+ matches in 12 sessions");
+    expect(matchCountText(1, 1, false)).toBe("1 match");
+    expect(matchCountText(3, 3, false)).toBe("3 matches");
+    expect(matchCountText(200, 200, true)).toBe("200+ matches");
+    expect(matchCountText(500, 812, false)).toBe("showing 500 of 812 matches");
+    expect(matchCountText(86, 86, false, 7)).toBe("86 matches in 7 sessions");
+    expect(matchCountText(1, 1, false, 1)).toBe("1 match in 1 session");
+    expect(matchCountText(200, 200, true, 12)).toBe("200+ matches in 12 sessions");
   });
 });
 
@@ -611,7 +612,7 @@ function entryAt(entry: Record<string, unknown>, minutesAgo: number): Record<str
 /** The visible list row with the selection marker. */
 function selectedLine(overlay: FinderOverlay): string {
   const line = overlay.render(100).find((each) => each.includes("▸"));
-  assert.ok(line !== undefined, "a row is selected");
+  if (line === undefined) expect.fail("a row is selected");
   return line;
 }
 
@@ -659,17 +660,11 @@ describe("groupHitsBySession", () => {
       sessionHit("b", "b1", 2),
     ];
     const grouped = groupHitsBySession(hits, ["/tmp/a.jsonl"]);
-    assert.deepEqual(
-      grouped.hits.map((hit) => hit.entryId),
-      ["b0", "b1", "a0", "a1"],
-    );
-    assert.deepEqual(
-      grouped.groups.map((group) => [group.key, group.hitCount, group.capped]),
-      [
-        ["/tmp/b.jsonl", 2, false],
-        ["/tmp/a.jsonl", 2, true],
-      ],
-    );
+    expect(grouped.hits.map((hit) => hit.entryId)).toStrictEqual(["b0", "b1", "a0", "a1"]);
+    expect(grouped.groups.map((group) => [group.key, group.hitCount, group.capped])).toStrictEqual([
+      ["/tmp/b.jsonl", 2, false],
+      ["/tmp/a.jsonl", 2, true],
+    ]);
   });
 });
 
@@ -683,18 +678,21 @@ describe("FinderOverlay groups all-sessions results by session", () => {
     );
     for (const width of [40, 60, 100, 160]) {
       for (const line of overlay.render(width)) {
-        assert.ok(visibleWidth(line) <= width, `line wider than ${width}: ${JSON.stringify(line)}`);
+        expect(
+          visibleWidth(line),
+          `line wider than ${width}: ${JSON.stringify(line)}`,
+        ).toBeLessThanOrEqual(width);
       }
     }
     const lines = overlay.render(100);
     const text = lines.join("\n");
-    assert.match(text, /3 matches in 2 sessions/u);
-    assert.match(text, /~\/work\/a · 2\+ matches · 3m/u);
-    assert.match(text, /│ \/work · this session · 1 match · 1h/u);
+    expect(text).toMatch(/3 matches in 2 sessions/u);
+    expect(text).toMatch(/~\/work\/a · 2\+ matches · 3m/u);
+    expect(text).toMatch(/│ \/work · this session · 1 match · 1h/u);
     const hitLines = lines.filter((line) => /user\s+text of/u.test(line));
-    assert.equal(hitLines.length, 3);
+    expect(hitLines).toHaveLength(3);
     for (const line of hitLines) {
-      assert.doesNotMatch(line, /~\/work/u, "hit rows leave the session to the header");
+      expect(line, "hit rows leave the session to the header").not.toMatch(/~\/work/u);
     }
     overlay.dispose();
   });
@@ -709,44 +707,46 @@ describe("FinderOverlay groups all-sessions results by session", () => {
     const visited: string[] = [];
     for (let step = 0; step < 6; step += 1) {
       const line = selectedLine(overlay);
-      assert.doesNotMatch(line, /match/u, "the selected row is not a header");
+      expect(line, "the selected row is not a header").not.toMatch(/match/u);
       visited.push(/text of (\w+)/u.exec(line)?.[1] ?? "?");
       overlay.handleInput(KEYS.down);
     }
-    assert.deepEqual(visited, ["a0", "b0", "b1", "c0", "c0", "c0"]);
+    expect(visited).toStrictEqual(["a0", "b0", "b1", "c0", "c0", "c0"]);
     overlay.handleInput(KEYS.up);
     overlay.handleInput(KEYS.up);
     overlay.handleInput(KEYS.up);
     overlay.handleInput(KEYS.up);
-    assert.match(selectedLine(overlay), /text of a0/u, "Up stops at the first hit, not its header");
+    expect(selectedLine(overlay), "Up stops at the first hit, not its header").toMatch(
+      /text of a0/u,
+    );
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "a0");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("a0");
   });
 
   it("pages by rows across groups, skipping headers and keeping the header in view", async () => {
     const { overlay } = await groupedOverlay(fiveSessions());
     // A 30-row terminal gives a list of 7 rows. Rows: 0 header a, 1-4 a0-a3, 5 header b, 6-9 b0-b3, ...
     overlay.handleInput(KEYS.pageDown);
-    assert.match(selectedLine(overlay), /text of b2/u);
+    expect(selectedLine(overlay)).toMatch(/text of b2/u);
     // Row 8 + 7 = 15 is the header of d, so the page lands on d's first hit.
     overlay.handleInput(KEYS.pageDown);
-    assert.match(selectedLine(overlay), /text of d0/u);
-    assert.match(overlay.render(100).join("\n"), /~\/work\/d · 4 matches/u);
+    expect(selectedLine(overlay)).toMatch(/text of d0/u);
+    expect(overlay.render(100).join("\n")).toMatch(/~\/work\/d · 4 matches/u);
     overlay.handleInput(KEYS.pageDown);
     overlay.handleInput(KEYS.pageDown);
-    assert.match(selectedLine(overlay), /text of e3/u, "paging stops at the last hit");
+    expect(selectedLine(overlay), "paging stops at the last hit").toMatch(/text of e3/u);
     overlay.handleInput(KEYS.pageUp);
-    assert.match(selectedLine(overlay), /text of d1/u);
+    expect(selectedLine(overlay)).toMatch(/text of d1/u);
     // Row 17 - 7 = 10 is the header of c, so the page lands on c's first hit.
     overlay.handleInput(KEYS.pageUp);
-    assert.match(selectedLine(overlay), /text of c0/u);
+    expect(selectedLine(overlay)).toMatch(/text of c0/u);
     overlay.handleInput(KEYS.pageUp);
-    assert.match(selectedLine(overlay), /text of a3/u);
+    expect(selectedLine(overlay)).toMatch(/text of a3/u);
     overlay.handleInput(KEYS.pageUp);
-    assert.match(selectedLine(overlay), /text of a0/u, "paging up stops at the first hit");
-    assert.match(overlay.render(100).join("\n"), /~\/work\/a · 4 matches/u);
+    expect(selectedLine(overlay), "paging up stops at the first hit").toMatch(/text of a0/u);
+    expect(overlay.render(100).join("\n")).toMatch(/~\/work\/a · 4 matches/u);
     overlay.dispose();
   });
 
@@ -755,14 +755,14 @@ describe("FinderOverlay groups all-sessions results by session", () => {
     for (let step = 0; step < 16; step += 1) {
       overlay.handleInput(KEYS.down);
     }
-    assert.match(selectedLine(overlay), /text of e0/u);
-    assert.doesNotMatch(overlay.render(100).join("\n"), /~\/work\/c · /u);
+    expect(selectedLine(overlay)).toMatch(/text of e0/u);
+    expect(overlay.render(100).join("\n")).not.toMatch(/~\/work\/c · /u);
     // Up from d0 reaches c3, four rows below the header of c, so the header fits and shows.
     for (let step = 0; step < 5; step += 1) {
       overlay.handleInput(KEYS.up);
     }
-    assert.match(selectedLine(overlay), /text of c3/u);
-    assert.match(overlay.render(100).join("\n"), /~\/work\/c · 4 matches/u);
+    expect(selectedLine(overlay)).toMatch(/text of c3/u);
+    expect(overlay.render(100).join("\n")).toMatch(/~\/work\/c · 4 matches/u);
     overlay.dispose();
   });
 
@@ -774,13 +774,13 @@ describe("FinderOverlay groups all-sessions results by session", () => {
     ]);
     overlay.handleInput(KEYS.down);
     overlay.handleInput(KEYS.down);
-    assert.match(selectedLine(overlay), /text of b1/u);
+    expect(selectedLine(overlay)).toMatch(/text of b1/u);
 
     for (const listener of control.listeners) {
       listener({ done: 1, total: 2, changed: true });
     }
     await settle();
-    assert.equal(control.searches.length, 2, "new index data refreshes the results");
+    expect(control.searches, "new index data refreshes the results").toHaveLength(2);
     control.searches[1]?.resolve({
       hits: [
         sessionHit("n", "n0", 0),
@@ -792,25 +792,23 @@ describe("FinderOverlay groups all-sessions results by session", () => {
       sessionsWithMore: [],
     });
     await settle();
-    assert.match(selectedLine(overlay), /text of b1/u);
+    expect(selectedLine(overlay)).toMatch(/text of b1/u);
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "b1");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("b1");
   });
 
   it("keeps /find a flat list without session headers", () => {
     const { overlay } = makeOverlay("worker");
     const lines = overlay.render(100);
     const text = lines.join("\n");
-    assert.match(text, /3 matches/u);
-    assert.doesNotMatch(text, /in \d+ session/u);
-    assert.doesNotMatch(text, /\/work · /u, "no session header");
+    expect(text).toMatch(/3 matches/u);
+    expect(text).not.toMatch(/in \d+ session/u);
+    expect(text, "no session header").not.toMatch(/\/work · /u);
     overlay.handleInput(KEYS.down);
-    assert.match(
-      selectedLine(overlay),
+    expect(selectedLine(overlay), "Down moves to the second hit, not past a header").toMatch(
       /assistant/u,
-      "Down moves to the second hit, not past a header",
     );
     overlay.dispose();
   });
@@ -836,11 +834,11 @@ describe("FinderOverlay copies and inserts matches", () => {
     });
     overlay.handleInput(CTRL_X);
     await settle();
-    assert.deepEqual(copied, [longText], "the whole message, not the preview window");
-    assert.equal(closedWith(), "open");
-    assert.match(overlay.render(120).join("\n"), /Copied 10,008 characters/u);
+    expect(copied, "the whole message, not the preview window").toStrictEqual([longText]);
+    expect(closedWith()).toBe("open");
+    expect(overlay.render(120).join("\n")).toMatch(/Copied 10,008 characters/u);
     overlay.handleInput(KEYS.down);
-    assert.doesNotMatch(overlay.render(120).join("\n"), /Copied/u, "the note goes on the next key");
+    expect(overlay.render(120).join("\n"), "the note goes on the next key").not.toMatch(/Copied/u);
     overlay.dispose();
   });
 
@@ -864,7 +862,7 @@ describe("FinderOverlay copies and inserts matches", () => {
     });
     overlay.handleInput(CTRL_X);
     await settle();
-    assert.deepEqual(copied, ["red\tcell\nnext line"]);
+    expect(copied).toStrictEqual(["red\tcell\nnext line"]);
     overlay.dispose();
   });
 
@@ -877,8 +875,8 @@ describe("FinderOverlay copies and inserts matches", () => {
     });
     overlay.handleInput(CTRL_X);
     await settle();
-    assert.equal(closedWith(), "open");
-    assert.match(overlay.render(120).join("\n"), /Copy failed: no clipboard tool found/u);
+    expect(closedWith()).toBe("open");
+    expect(overlay.render(120).join("\n")).toMatch(/Copy failed: no clipboard tool found/u);
     overlay.dispose();
   });
 
@@ -887,17 +885,17 @@ describe("FinderOverlay copies and inserts matches", () => {
     overlay.handleInput(KEYS.down);
     overlay.handleInput(ALT_ENTER);
     const closed = closedWith();
-    assert.ok(closed !== "open" && closed !== undefined);
-    assert.equal(closed.action, "insert");
-    assert.equal(closed.hit.entryId, "a1");
+    if (closed === "open" || closed === undefined) expect.fail("Expected a search result");
+    expect(closed.action).toBe("insert");
+    expect(closed.hit.entryId).toBe("a1");
   });
 
   it("closes with the open action on Enter", () => {
     const { overlay, closedWith } = makeOverlay("worker");
     overlay.handleInput(KEYS.enter);
     const closed = closedWith();
-    assert.ok(closed !== "open" && closed !== undefined);
-    assert.equal(closed.action, "open");
+    if (closed === "open" || closed === undefined) expect.fail("Expected a search result");
+    expect(closed.action).toBe("open");
   });
 });
 
@@ -937,13 +935,13 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
       indexHits: [{ ...sessionHit("a", "a0", 5), text: "deploy old" }],
     });
     const shown = text();
-    assert.match(shown, /2 matches in 2 sessions/u);
-    assert.match(shown, /\/work · this session · 1 match/u);
-    assert.match(shown, /deploy the fresh build/u);
+    expect(shown).toMatch(/2 matches in 2 sessions/u);
+    expect(shown).toMatch(/\/work · this session · 1 match/u);
+    expect(shown).toMatch(/deploy the fresh build/u);
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "fresh", "the newest hit, from the open session, comes first");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId, "the newest hit, from the open session, comes first").toBe("fresh");
   });
 
   it("replaces the index's hits of the open session instead of listing them twice", async () => {
@@ -960,12 +958,12 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
       sessionsWithMore: ["/tmp/s.jsonl"],
     });
     const shown = text();
-    assert.match(shown, /3 matches in 2 sessions/u);
-    assert.match(shown, /this session · 2 matches/u, "not capped by the index's stale cap");
-    assert.doesNotMatch(shown, /stale copy/u);
+    expect(shown).toMatch(/3 matches in 2 sessions/u);
+    expect(shown, "not capped by the index's stale cap").toMatch(/this session · 2 matches/u);
+    expect(shown).not.toMatch(/stale copy/u);
     const lines = overlay.render(120);
     const order = lines.flatMap((line) => /user\s+deploy (\w+)/u.exec(line)?.[1] ?? []);
-    assert.deepEqual(order, ["again", "now", "elsewhere"], "groups stay newest first");
+    expect(order, "groups stay newest first").toStrictEqual(["again", "now", "elsewhere"]);
     overlay.dispose();
   });
 
@@ -980,8 +978,8 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
       truncated: true,
     });
     const shown = text();
-    assert.match(shown, /21\+ matches in 2 sessions/u);
-    assert.match(shown, /this session · 20\+ matches/u);
+    expect(shown).toMatch(/21\+ matches in 2 sessions/u);
+    expect(shown).toMatch(/this session · 20\+ matches/u);
     overlay.dispose();
   });
 
@@ -989,8 +987,8 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
     const entries = [entryAt(userEntry("u1", null, "deploy here"), 0)];
     const indexHits = [{ ...sessionHit("other", "o0", 5), text: "deploy there" }];
     const excluded = await mergedOverlay({ query: "deploy cwd:other", entries, indexHits });
-    assert.doesNotMatch(excluded.text(), /deploy here/u);
-    assert.match(excluded.text(), /1 match in 1 session/u);
+    expect(excluded.text()).not.toMatch(/deploy here/u);
+    expect(excluded.text()).toMatch(/1 match in 1 session/u);
     excluded.overlay.dispose();
 
     const included = await mergedOverlay({
@@ -999,7 +997,7 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
       indexHits: [],
       cwd: "/work/project",
     });
-    assert.match(included.text(), /deploy here/u);
+    expect(included.text()).toMatch(/deploy here/u);
     included.overlay.dispose();
   });
 
@@ -1012,15 +1010,15 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
       ],
       indexHits: [],
     });
-    assert.match(text(), /2 matches in 1 session/u);
+    expect(text()).toMatch(/2 matches in 1 session/u);
     overlay.handleInput(KEYS.tab);
-    assert.equal(control.searches.at(-1)?.roleFilter, "user");
+    expect(control.searches.at(-1)?.roleFilter).toBe("user");
     control.searches.at(-1)?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
     await settle();
     const shown = text();
-    assert.match(shown, /1 match in 1 session/u);
-    assert.match(shown, /please deploy/u);
-    assert.doesNotMatch(shown, /deploy done/u);
+    expect(shown).toMatch(/1 match in 1 session/u);
+    expect(shown).toMatch(/please deploy/u);
+    expect(shown).not.toMatch(/deploy done/u);
     overlay.dispose();
   });
 
@@ -1036,19 +1034,19 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
       ],
     });
     const shown = text();
-    assert.match(shown, /2 matches in 2 sessions/u);
-    assert.match(shown, /\/work · this session · 1 match/u);
-    assert.doesNotMatch(shown, /same id elsewhere/u);
+    expect(shown).toMatch(/2 matches in 2 sessions/u);
+    expect(shown).toMatch(/\/work · this session · 1 match/u);
+    expect(shown).not.toMatch(/same id elsewhere/u);
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "u1");
-    assert.equal(hit.sessionFile, undefined);
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("u1");
+    expect(hit.sessionFile).toBeUndefined();
   });
 
   it("asks the index to leave out the open session's file", async () => {
     const saved = await mergedOverlay({ query: "deploy", entries: [], indexHits: [] });
-    assert.equal(saved.control.searches[0]?.excludeSessionFile, "/tmp/s.jsonl");
+    expect(saved.control.searches[0]?.excludeSessionFile).toBe("/tmp/s.jsonl");
     saved.overlay.dispose();
 
     // An unsaved session has no file; its indexed copies are dropped by session id.
@@ -1058,7 +1056,7 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
       indexHits: [],
       sessionFile: null,
     });
-    assert.equal(unsaved.control.searches[0]?.excludeSessionFile, undefined);
+    expect(unsaved.control.searches[0]?.excludeSessionFile).toBeUndefined();
     unsaved.overlay.dispose();
   });
 
@@ -1075,18 +1073,18 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
     });
     typeText(overlay, " first");
     overlay.handleInput(KEYS.enter);
-    assert.equal(result(), "open", "Enter waits for the search of the new input");
+    expect(result(), "Enter waits for the search of the new input").toBe("open");
     control.searches[0]?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
     await settle();
-    assert.doesNotMatch(overlay.render(120).join("\n"), /deploy second/u);
+    expect(overlay.render(120).join("\n")).not.toMatch(/deploy second/u);
     overlay.handleInput(KEYS.enter);
-    assert.equal(result(), "open", "the stale reply did not make the results current");
+    expect(result(), "the stale reply did not make the results current").toBe("open");
 
     control.searches.at(-1)?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
     await settle();
     overlay.handleInput(KEYS.enter);
     const hit = result();
-    assert.ok(hit !== "open" && hit !== undefined);
-    assert.equal(hit.entryId, "u1");
+    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
+    expect(hit.entryId).toBe("u1");
   });
 });
