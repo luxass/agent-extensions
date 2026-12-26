@@ -53,6 +53,7 @@ it.each([openai, crow])(
     await emit("fast", "off");
     expect(request()).toBeUndefined();
     await emit("fast", "");
+    expect(request()).toMatchObject({ service_tier: "priority" });
     emit("session_start");
     expect(request()).toBeUndefined();
   },
@@ -66,15 +67,21 @@ it.each(["priority", "default", undefined])("shows the reported tier: %s", async
   expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast");
   await emit("fast", "status");
   expect(ctx.ui.notify).toHaveBeenLastCalledWith(
-    expect.stringContaining(tier ?? "did not report"),
+    expect.stringContaining(tier ? `reported ${tier}.` : "did not report a tier."),
     "info",
   );
   expect(request()).toMatchObject({ service_tier: "priority" });
 });
 
-it("estimates streaming speed, then uses output tokens minus reasoning over the visible stream", () => {
+it.each([
+  { model: openai, type: "response.completed" },
+  { model: openai, type: "response.incomplete" },
+  { model: crow, type: "response.done" },
+])("replaces the speed estimate and previous tier on $type", async ({ model, type }) => {
   using now = vi.spyOn(performance, "now").mockReturnValue(0);
-  const { ctx, stream, request } = setup(openai, true);
+  const { ctx, emit, stream, request } = setup(model, true);
+  request();
+  stream({ type: "response.completed", response: { service_tier: "priority" } });
   request();
   const chunk = { type: "response.output_text.delta", delta: "a".repeat(80) };
   stream(chunk);
@@ -87,13 +94,18 @@ it("estimates streaming speed, then uses output tokens minus reasoning over the 
 
   now.mockReturnValue(1400);
   stream({
-    type: "response.completed",
+    type,
     response: {
       service_tier: "default",
       usage: { output_tokens: 96, output_tokens_details: { reasoning_tokens: 20 } },
     },
   });
   expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast · 76 tok/s");
+  await emit("fast", "status");
+  expect(ctx.ui.notify).toHaveBeenLastCalledWith(
+    expect.stringContaining("reported default."),
+    "info",
+  );
   request();
   expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast");
 });
@@ -119,13 +131,26 @@ it.each([
   { ...openai, provider: "other" },
   { ...openai, api: "openai-completions" },
   { ...crow, id: "not-gpt" },
-])("pauses on unsupported models and ignores late reports: $provider/$id", (other) => {
-  const { ctx, emit, request, stream } = setup(openai, true);
+])("pauses on unsupported models: $provider/$id", (other) => {
+  const { ctx, emit, request } = setup(openai, true);
   ctx.model = other;
   emit("model_select");
   expect(request({ ...payload, model: other.id })).toBeUndefined();
   expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", undefined);
-  ctx.ui.setStatus.mockClear();
-  stream({ type: "response.completed", response: { service_tier: "priority" } });
-  expect(ctx.ui.setStatus).not.toHaveBeenCalled();
 });
+
+it.each([crow, { ...openai, id: "gpt-5" }])(
+  "ignores a late report after switching to $provider/$id",
+  async (next) => {
+    const { ctx, emit, request, stream } = setup(openai, true);
+    request();
+    ctx.model = next;
+    emit("model_select");
+    stream({ type: "response.completed", response: { service_tier: "priority" } });
+    await emit("fast", "status");
+    expect(ctx.ui.notify).toHaveBeenLastCalledWith(
+      "Fast mode requests priority processing. It can cost more.",
+      "info",
+    );
+  },
+);
