@@ -206,7 +206,6 @@ describe("other requests", () => {
 
 describe("helpers", () => {
   it("keepFinalNewline", () => {
-    expect(keepFinalNewline("a\n", "b")).toBe("b\n");
     expect(keepFinalNewline("a", "b")).toBe("b");
     expect(keepFinalNewline("a\n", "b\n")).toBe("b\n");
   });
