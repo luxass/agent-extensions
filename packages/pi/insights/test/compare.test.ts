@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
 
 import {
   type ExtensionAPI,
@@ -12,6 +10,7 @@ import {
   type SessionInfo,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { expect, it, vi, type TestContext } from "vitest";
 
 import { analyze, tokenCount } from "../../cost-explorer/src/analysis.ts";
 import { sampleSession } from "../../cost-explorer/test/fixtures.ts";
@@ -22,20 +21,19 @@ import {
   summarizeComparisonSession,
 } from "../src/session-compare.ts";
 
-test("comparison includes all branches and usage sources but counts only assistant requests", () => {
+it("comparison includes all branches and usage sources but counts only assistant requests", () => {
   const { entries, branchIds } = sampleSession();
   const analysis = analyze(entries, branchIds);
   const summary = summarizeComparisonSession(entries, 0);
-  assert.ok(analysis.offBranchCost > 0);
-  assert.deepEqual(summary.total, analysis.total);
-  assert.equal(summary.requests, 36);
-  assert.ok(analysis.total.count > summary.requests);
-  assert.equal(summary.failed, analysis.failedCount);
-  assert.equal(summary.unpriced, 6);
-  assert.equal(summary.attempts, 36);
-  assert.equal(summary.results, 36);
-  assert.equal(
-    summary.errors,
+  expect(analysis.offBranchCost).toBeGreaterThan(0);
+  expect(summary.total).toStrictEqual(analysis.total);
+  expect(summary.requests).toBe(36);
+  expect(analysis.total.count).toBeGreaterThan(summary.requests);
+  expect(summary.failed).toBe(analysis.failedCount);
+  expect(summary.unpriced).toBe(6);
+  expect(summary.attempts).toBe(36);
+  expect(summary.results).toBe(36);
+  expect(summary.errors).toBe(
     entries.filter(
       (entry) =>
         entry.type === "message" && entry.message.role === "toolResult" && entry.message.isError,
@@ -43,26 +41,28 @@ test("comparison includes all branches and usage sources but counts only assista
   );
 });
 
-test("span includes gaps; only complete sets of measured durations appear in the dashboard", () => {
+it("span includes gaps; only complete sets of measured durations appear in the dashboard", () => {
   const { entries } = sampleSession(1, 2);
   const first = entries[1];
   const last = entries.at(-1);
-  assert.ok(first?.type === "message" && first.message.role === "assistant");
-  assert.ok(last?.type === "message" && last.message.role === "assistant");
+  if (first?.type !== "message" || first.message.role !== "assistant")
+    expect.fail("Expected an assistant message");
+  if (last?.type !== "message" || last.message.role !== "assistant")
+    expect.fail("Expected an assistant message");
   first.message.durationMs = 0;
   const partial = summarizeComparisonSession(entries.slice(0, 2), 1);
-  assert.equal(partial.requestMs, 0);
-  assert.equal(partial.toolMs, undefined);
-  assert.equal(partial.attempts, 1);
-  assert.equal(partial.results, 0);
-  assert.equal(partial.errors, 0);
-  assert.equal(summarizeComparisonSession(entries, 1).requestMs, undefined);
+  expect(partial.requestMs).toBe(0);
+  expect(partial.toolMs).toBeUndefined();
+  expect(partial.attempts).toBe(1);
+  expect(partial.results).toBe(0);
+  expect(partial.errors).toBe(0);
+  expect(summarizeComparisonSession(entries, 1).requestMs).toBeUndefined();
   last.message.durationMs = 1250;
   const complete = summarizeComparisonSession(entries, 0);
-  assert.equal(complete.spanMs, 123_000);
-  assert.equal(complete.toolMs, 620);
+  expect(complete.spanMs).toBe(123_000);
+  expect(complete.toolMs).toBe(620);
   const spec = buildComparisonSpec(complete, partial);
-  assert.deepEqual(spec.metrics, [
+  expect(spec.metrics).toStrictEqual([
     { label: "Current · span", value: 123, format: "duration" },
     { label: "Current · request sum", value: 1.25, format: "duration" },
     { label: "Current · tool sum", value: 0.62, format: "duration" },
@@ -72,45 +72,47 @@ test("span includes gaps; only complete sets of measured durations appear in the
   last.timestamp = "invalid";
   last.message.durationMs = -1;
   const invalid = summarizeComparisonSession(entries, 1);
-  assert.equal(invalid.spanMs, undefined);
-  assert.equal(invalid.requestMs, undefined);
+  expect(invalid.spanMs).toBeUndefined();
+  expect(invalid.requestMs).toBeUndefined();
 });
 
-test("missing usage is not a zero bar and unpriced records stay visible", () => {
+it("missing usage is not a zero bar and unpriced records stay visible", () => {
   const empty = summarizeComparisonSession([], 0);
   const saved = summarizeComparisonSession(sampleSession(3, 1).entries, 1);
   const spec = buildComparisonSpec(empty, saved);
-  assert.equal(spec.metrics?.length, 1);
-  assert.match(spec.subtitle, /Current: no usage/);
-  assert.match(spec.subtitle, /Saved 1: 1 with tokens but \$0/);
-  assert.ok(saved.total);
-  assert.deepEqual(spec.panels[0]?.marks[0]?.y, [saved.total.cost.total]);
+  expect(spec.metrics?.length).toBe(1);
+  expect(spec.subtitle).toMatch(/Current: no usage/);
+  expect(spec.subtitle).toMatch(/Saved 1: 1 with tokens but \$0/);
+  if (!saved.total) expect.fail("Missing saved.total");
+  expect(spec.panels[0]?.marks[0]?.y).toStrictEqual([saved.total.cost.total]);
   const bars = spec.panels[1]!.marks;
-  assert.deepEqual(
-    bars.map((bar) => bar.y),
-    [[saved.total.input], [saved.total.output], [saved.total.cacheRead], [saved.total.cacheWrite]],
-  );
-  assert.equal(
-    bars.reduce((sum, bar) => sum + bar.y[0]!, 0),
-    tokenCount(saved.total),
-  );
-  assert.equal(buildComparisonSpec(empty, summarizeComparisonSession([], 1)).metrics, undefined);
+  expect(bars.map((bar) => bar.y)).toStrictEqual([
+    [saved.total.input],
+    [saved.total.output],
+    [saved.total.cacheRead],
+    [saved.total.cacheWrite],
+  ]);
+  expect(bars.reduce((sum, bar) => sum + bar.y[0]!, 0)).toBe(tokenCount(saved.total));
+  expect(buildComparisonSpec(empty, summarizeComparisonSession([], 1)).metrics).toBeUndefined();
 });
 
 async function fakePi(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "pi-compare-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const cwd = join(directory, "private-project");
   const sessions: SessionInfo[] = [];
-  const list = t.mock.method(SessionManager, "list", async () => sessions);
+  const list = vi.spyOn(SessionManager, "list").mockImplementation(async () => sessions);
+  t.onTestFinished(() => {
+    list.mockRestore();
+  });
   const controller = new AbortController();
-  const open = t.mock.fn(async (_ctx: ExtensionCommandContext, _tab: string) => {});
+  const open = vi.fn(async (_ctx: ExtensionCommandContext, _tab: string) => {});
   const commands = new Map<string, RegisteredCommand>();
   const notifications: string[] = [];
   const selections: string[][] = [];
   const signals: AbortSignal[] = [];
   const picks: number[] = [];
-  const getEntries = t.mock.fn(() => sampleSession(1, 2).entries);
+  const getEntries = vi.fn(() => sampleSession(1, 2).entries);
   const ctx = {
     hasUI: true,
     mode: "tui",
@@ -138,7 +140,7 @@ async function fakePi(t: TestContext) {
     open,
   );
   const command = commands.get("compare");
-  assert.ok(command);
+  if (!command) expect.fail("Missing command");
   function add(id: string) {
     const session = {
       id,
@@ -185,116 +187,111 @@ async function save(session: SessionInfo, entries: SessionEntry[]) {
   return text;
 }
 
-test("/compare opens the Compare tab without listing sessions and skips non-UI contexts", async (t) => {
+it("/compare opens the Compare tab without listing sessions and skips non-UI contexts", async (t) => {
   const host = await fakePi(t);
-  assert.equal(host.tab.label, "Compare");
+  expect(host.tab.label).toBe("Compare");
   await host.run();
-  assert.deepEqual(host.open.mock.calls[0]?.arguments, [host.ctx, host.tab.label]);
+  expect(host.open.mock.calls[0]).toStrictEqual([host.ctx, host.tab.label]);
   host.ctx.hasUI = false;
   await host.run();
-  assert.equal(host.open.mock.callCount(), 1);
-  assert.equal(host.list.mock.callCount(), 0);
+  expect(host.open).toHaveBeenCalledTimes(1);
+  expect(host.list).toHaveBeenCalledTimes(0);
 });
 
-test("Compare defaults to memory, reads only the selected history and returns only aggregates", async (t) => {
+it("Compare defaults to memory, reads only the selected history and returns only aggregates", async (t) => {
   const host = await fakePi(t);
   host.add("live");
   host.add("different-project").cwd = join(host.directory, "other");
   const selected = host.add("private-id");
   const text = await save(selected, sampleSession(4, 1).entries);
   host.add("not-read");
-  assert.equal(host.list.mock.callCount(), 0);
+  expect(host.list).toHaveBeenCalledTimes(0);
   const page = await host.load();
-  assert.deepEqual(host.list.mock.calls[0]?.arguments.slice(0, 2), [host.ctx.cwd, host.directory]);
-  assert.deepEqual(host.signals, [host.controller.signal, host.controller.signal]);
+  expect(host.list.mock.calls[0]?.slice(0, 2)).toStrictEqual([host.ctx.cwd, host.directory]);
+  expect(host.signals).toStrictEqual([host.controller.signal, host.controller.signal]);
   const [first, second] = host.selections;
-  assert.ok(first && second);
-  assert.equal(first.length, 3);
-  assert.match(first[0]!, /^Current/);
-  assert.deepEqual(second, first.slice(1));
-  assert.match(second[0]!, /^Saved 1 .*Private name$/);
-  assert.equal(host.getEntries.mock.callCount(), 1);
-  assert.deepEqual(host.notifications, []);
-  assert.deepEqual(page.sections[0]?.columns, ["Current", "Saved 1"]);
-  assert.equal(await page.action?.run(), "refresh");
+  if (!first || !second) expect.fail("Expected two session selections");
+  expect(first).toHaveLength(3);
+  expect(first[0]!).toMatch(/^Current/);
+  expect(second).toStrictEqual(first.slice(1));
+  expect(second[0]!).toMatch(/^Saved 1 .*Private name$/);
+  expect(host.getEntries).toHaveBeenCalledTimes(1);
+  expect(host.notifications).toStrictEqual([]);
+  expect(page.sections[0]?.columns).toStrictEqual(["Current", "Saved 1"]);
+  expect(await page.action?.run()).toBe("refresh");
   const spec = page.chart as ReturnType<typeof buildComparisonSpec>;
-  assert.match(spec.title, /Current vs Saved 1 .*not a benchmark/);
-  assert.deepEqual(
-    spec.panels.map((panel) => panel.yAxis.format),
-    ["currency", "compact", "integer", "integer"],
-  );
-  assert.deepEqual(spec.panels[2]?.marks[0]?.y, [2, 4]);
-  assert.deepEqual(spec.panels[3]?.marks[0]?.y, [1, 0]);
-  assert.doesNotMatch(
-    JSON.stringify(page),
+  expect(spec.title).toMatch(/Current vs Saved 1 .*not a benchmark/);
+  expect(spec.panels.map((panel) => panel.yAxis.format)).toStrictEqual([
+    "currency",
+    "compact",
+    "integer",
+    "integer",
+  ]);
+  expect(spec.panels[2]?.marks[0]?.y).toStrictEqual([2, 4]);
+  expect(spec.panels[3]?.marks[0]?.y).toStrictEqual([1, 0]);
+  expect(JSON.stringify(page)).not.toMatch(
     /private|jsonl|Prompt|Working on|claude|bash|review|scout/i,
   );
-  assert.equal(await readFile(selected.path, "utf8"), text);
+  expect(await readFile(selected.path, "utf8")).toBe(text);
 });
 
-test("two saved sessions keep picker order in native columns without a chart viewer", async (t) => {
+it("two saved sessions keep picker order in native columns without a chart viewer", async (t) => {
   const host = await fakePi(t);
   await save(host.add("one"), sampleSession(1, 1).entries);
   await save(host.add("two"), sampleSession(2, 1).entries);
   host.picks.push(2, 1);
   const page = await host.load();
   const section = page.sections[0];
-  assert.ok(section);
-  assert.equal(section.title, "Session history");
-  assert.deepEqual(section.columns, ["Saved 2", "Saved 1"]);
-  assert.equal(section.rows.length, 15);
-  assert.deepEqual(
-    section.rows.find((row) => row.label === "Model requests"),
-    {
-      label: "Model requests",
-      detail: "2",
-      value: "1",
-    },
-  );
-  assert.deepEqual(
-    section.rows.find((row) => row.label === "Request time (sum)"),
-    {
-      label: "Request time (sum)",
-      detail: "n/a",
-      value: "n/a",
-    },
-  );
-  assert.doesNotMatch(JSON.stringify(page), /private|jsonl/i);
-  assert.deepEqual(host.notifications, []);
-  assert.equal(host.getEntries.mock.callCount(), 0);
+  if (!section) expect.fail("Missing section");
+  expect(section.title).toBe("Session history");
+  expect(section.columns).toStrictEqual(["Saved 2", "Saved 1"]);
+  expect(section.rows).toHaveLength(15);
+  expect(section.rows.find((row) => row.label === "Model requests")).toStrictEqual({
+    label: "Model requests",
+    detail: "2",
+    value: "1",
+  });
+  expect(section.rows.find((row) => row.label === "Request time (sum)")).toStrictEqual({
+    label: "Request time (sum)",
+    detail: "n/a",
+    value: "n/a",
+  });
+  expect(JSON.stringify(page)).not.toMatch(/private|jsonl/i);
+  expect(host.notifications).toStrictEqual([]);
+  expect(host.getEntries).toHaveBeenCalledTimes(0);
 });
 
-test("empty lists and either cancelled picker offer reselection without analysis", async (t) => {
+it("empty lists and either cancelled picker offer reselection without analysis", async (t) => {
   const host = await fakePi(t);
   const empty = await host.load();
-  assert.match(empty.subtitle, /No other saved sessions/);
+  expect(empty.subtitle).toMatch(/No other saved sessions/);
   host.add("unreadable");
   host.picks.push(-1, 0, -1);
   for (const page of [empty, await host.load(), await host.load()]) {
-    assert.deepEqual(page.sections, []);
-    assert.equal(page.chart, undefined);
-    assert.equal(page.warning, undefined);
-    assert.equal(await page.action?.run(), "refresh");
+    expect(page.sections).toStrictEqual([]);
+    expect(page.chart).toBeUndefined();
+    expect(page.warning).toBeUndefined();
+    expect(await page.action?.run()).toBe("refresh");
   }
-  assert.equal(host.selections.length, 3);
-  assert.equal(host.getEntries.mock.callCount(), 0);
-  assert.deepEqual(host.notifications, []);
+  expect(host.selections).toHaveLength(3);
+  expect(host.getEntries).toHaveBeenCalledTimes(0);
+  expect(host.notifications).toStrictEqual([]);
 });
 
-test("shutdown or session changes during discovery never open a stale picker", async (t) => {
+it("shutdown or session changes during discovery never open a stale picker", async (t) => {
   const host = await fakePi(t);
   host.add("saved");
   const pending = host.load();
   host.controller.abort();
-  assert.equal((await pending).chart, undefined);
+  expect((await pending).chart).toBeUndefined();
   const replaced = host.tab.load(new AbortController().signal);
   host.ctx.sessionManager.getSessionId = () => "replacement";
   await replaced;
-  assert.deepEqual(host.selections, []);
-  assert.deepEqual(host.notifications, []);
+  expect(host.selections).toStrictEqual([]);
+  expect(host.notifications).toStrictEqual([]);
 });
 
-test("aborting the first picker prevents the second picker and any analysis", async (t) => {
+it("aborting the first picker prevents the second picker and any analysis", async (t) => {
   const host = await fakePi(t);
   host.add("saved");
   const select = host.ctx.ui.select.bind(host.ctx.ui);
@@ -304,14 +301,14 @@ test("aborting the first picker prevents the second picker and any analysis", as
     return result;
   };
   const page = await host.load();
-  assert.equal(host.selections.length, 1);
-  assert.equal(host.getEntries.mock.callCount(), 0);
-  assert.equal(page.chart, undefined);
-  assert.equal(page.warning, undefined);
-  assert.deepEqual(host.notifications, []);
+  expect(host.selections).toHaveLength(1);
+  expect(host.getEntries).toHaveBeenCalledTimes(0);
+  expect(page.chart).toBeUndefined();
+  expect(page.warning).toBeUndefined();
+  expect(host.notifications).toStrictEqual([]);
 });
 
-test("missing, replaced and truncated files fail without exposing paths or partial totals", async (t) => {
+it("missing, replaced and truncated files fail without exposing paths or partial totals", async (t) => {
   const host = await fakePi(t);
   const session = host.add("private-id");
   const pages = [await host.load()];
@@ -324,12 +321,12 @@ test("missing, replaced and truncated files fail without exposing paths or parti
   session.messageCount = 8;
   await save(session, sampleSession(1, 1).entries);
   pages.push(await host.load());
-  assert.deepEqual(host.notifications, []);
+  expect(host.notifications).toStrictEqual([]);
   for (const page of pages) {
-    assert.match(page.warning!, /Could not read/);
-    assert.doesNotMatch(JSON.stringify(page), /private|jsonl|Recorded cost/i);
-    assert.equal(page.chart, undefined);
-    assert.deepEqual(page.sections, []);
-    assert.equal(await page.action?.run(), "refresh");
+    expect(page.warning!).toMatch(/Could not read/);
+    expect(JSON.stringify(page)).not.toMatch(/private|jsonl|Recorded cost/i);
+    expect(page.chart).toBeUndefined();
+    expect(page.sections).toStrictEqual([]);
+    expect(await page.action?.run()).toBe("refresh");
   }
 });

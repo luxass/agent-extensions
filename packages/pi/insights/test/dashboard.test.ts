@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
@@ -10,6 +7,7 @@ import {
   TUI_KEYBINDINGS,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { expect, it, vi } from "vitest";
 
 import { dashboardLines } from "../src/dashboard-layout.ts";
 import { openDashboard, type DashboardPage, type DashboardTab } from "../src/dashboard.ts";
@@ -40,19 +38,16 @@ function sample(): DashboardPage {
   };
 }
 
-test("aligned values, responsive ranking columns and narrow terminals", () => {
+it("aligned values, responsive ranking columns and narrow terminals", () => {
   for (const width of [1, 16, 42, 87, 88, 110]) {
     const lines = dashboardLines(sample(), width);
-    assert.ok(lines.every((line) => visibleWidth(line) <= width));
+    expect(lines.every((line) => visibleWidth(line) <= width)).toBeTruthy();
     if (width < 42) continue;
     const days = lines.filter((line) => line.startsWith("Dec"));
-    assert.equal(days.length, 2);
-    assert.equal(visibleWidth(days[0]!), visibleWidth(days[1]!));
-    assert.match(days[0]!, /^Dec 11  ▄/);
-    assert.equal(
-      lines.some((line) => /Projects +Models/.test(line)),
-      width >= 88,
-    );
+    expect(days).toHaveLength(2);
+    expect(visibleWidth(days[0]!)).toBe(visibleWidth(days[1]!));
+    expect(days[0]!).toMatch(/^Dec 11  ▄/);
+    expect(lines.some((line) => /Projects +Models/.test(line))).toBe(width >= 88);
   }
 });
 
@@ -102,7 +97,7 @@ function host(inputs: string[], provider?: unknown) {
           const lines = [...component.render(100)];
           frames.push(lines);
           const input = inputs.shift();
-          assert.ok(input, "panel did not close");
+          if (!input) expect.fail("panel did not close");
           if (input === "shutdown") stop?.();
           else component.handleInput?.(input);
           if (result) break;
@@ -119,7 +114,7 @@ function host(inputs: string[], provider?: unknown) {
   };
 }
 
-test("tabs load lazily, wrap, reuse snapshots and refresh on demand", async () => {
+it("tabs load lazily, wrap, reuse snapshots and refresh on demand", async () => {
   const calls: string[] = [];
   const tabs = ["Overview", "Projects", "Trace"].map((label) => ({
     label,
@@ -130,15 +125,14 @@ test("tabs load lazily, wrap, reuse snapshots and refresh on demand", async () =
   }));
   const app = host(["\x1b[D", "\t", "r", "shutdown"]);
   await app.run(tabs);
-  assert.deepEqual(calls, ["Overview", "Trace", "Overview"]);
-  assert.ok(app.stopped());
-  assert.deepEqual(
-    app.frames[0]!.filter((line) => line.startsWith("Warning:")),
-    ["Warning: 2 skipped"],
-  );
+  expect(calls).toStrictEqual(["Overview", "Trace", "Overview"]);
+  expect(app.stopped()).toBeTruthy();
+  expect(app.frames[0]!.filter((line) => line.startsWith("Warning:"))).toStrictEqual([
+    "Warning: 2 skipped",
+  ]);
 });
 
-test("scroll a long report with a fixed heading and footer, then run its action", async () => {
+it("scroll a long report with a fixed heading and footer, then run its action", async () => {
   const page = sample();
   page.sections[0]!.rows = Array.from({ length: 30 }, (_, i) => ({
     label: "Day " + i,
@@ -154,47 +148,47 @@ test("scroll a long report with a fixed heading and footer, then run its action"
   };
   const app = host(["\x1b[6~", "\r"]);
   await app.run([{ label: "Overview", load: () => page }]);
-  assert.ok(ran);
-  assert.doesNotMatch(app.frames[0]!.join("\n"), /Day 29/);
-  assert.match(app.frames[1]!.join("\n"), /Day 29/);
-  assert.equal(app.frames[1]![0], app.frames[0]![0]);
-  assert.match(app.frames[1]!.at(-1)!, /Esc Close/);
+  expect(ran).toBeTruthy();
+  expect(app.frames[0]!.join("\n")).not.toMatch(/Day 29/);
+  expect(app.frames[1]!.join("\n")).toMatch(/Day 29/);
+  expect(app.frames[1]![0]).toBe(app.frames[0]![0]);
+  expect(app.frames[1]!.at(-1)!).toMatch(/Esc Close/);
 });
 
-test("embed just the plots, retain native metrics and rankings and switch to the next plot", async (t) => {
+it("embed just the plots, retain native metrics and rankings and switch to the next plot", async (t) => {
   const capabilities = getCapabilities();
-  t.after(() => setCapabilities(capabilities));
+  t.onTestFinished(() => setCapabilities(capabilities));
   setCapabilities({ ...capabilities, images: "kitty" });
   const tabs = [{ label: "Overview", load: sample }];
-  const dispose = t.mock.fn();
+  const dispose = vi.fn();
   const plot = { render: () => ["single"], invalidate() {}, dispose };
   const app = host(["]", "c", "q"], {
     async createComponent(spec: unknown) {
-      assert.deepEqual(spec, { marks: [] });
+      expect(spec).toStrictEqual({ marks: [] });
       return plot;
     },
     createGrid({ children }: { children: unknown[] }) {
-      assert.equal(children.length, 2);
+      expect(children).toHaveLength(2);
       return { ...plot, render: () => ["pair"] };
     },
   });
   await app.run(tabs);
   const first = app.frames[0]!.join("\n");
-  assert.match(first, /Builds +Time/);
-  assert.match(first, /pair/);
-  assert.match(first, /2.02B/);
-  assert.match(first, /Projects +Models/);
-  assert.doesNotMatch(first, /Daily spend/);
-  assert.match(app.frames[1]!.join("\n"), /single/);
-  assert.match(app.frames[2]!.join("\n"), /Daily spend/);
-  assert.equal(dispose.mock.callCount(), 4);
+  expect(first).toMatch(/Builds +Time/);
+  expect(first).toMatch(/pair/);
+  expect(first).toMatch(/2.02B/);
+  expect(first).toMatch(/Projects +Models/);
+  expect(first).not.toMatch(/Daily spend/);
+  expect(app.frames[1]!.join("\n")).toMatch(/single/);
+  expect(app.frames[2]!.join("\n")).toMatch(/Daily spend/);
+  expect(dispose).toHaveBeenCalledTimes(4);
 });
 
-test("old or failing chart providers retain native data without calling the legacy renderer", async (t) => {
+it("old or failing chart providers retain native data without calling the legacy renderer", async (t) => {
   const capabilities = getCapabilities();
-  t.after(() => setCapabilities(capabilities));
+  t.onTestFinished(() => setCapabilities(capabilities));
   setCapabilities({ ...capabilities, images: "kitty" });
-  const render = t.mock.fn();
+  const render = vi.fn();
   for (const provider of [
     { render },
     {
@@ -213,7 +207,7 @@ test("old or failing chart providers retain native data without calling the lega
   ]) {
     const app = host(["q"], provider);
     await app.run([{ label: "Overview", load: sample }]);
-    assert.match(app.frames[0]!.join("\n"), /Daily spend/);
+    expect(app.frames[0]!.join("\n")).toMatch(/Daily spend/);
   }
-  assert.equal(render.mock.callCount(), 0);
+  expect(render).toHaveBeenCalledTimes(0);
 });
