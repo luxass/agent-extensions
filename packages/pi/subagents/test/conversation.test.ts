@@ -2,9 +2,10 @@ import { initTheme, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { Text, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import type { SubagentManager, SubagentRecord } from "../src/manager.ts";
 import { SubagentConversation } from "../src/ui/conversation.ts";
-import { countingTheme, sampleRecord, sampleTranscript } from "./fixtures.ts";
+import { sampleRecord, sampleTranscript } from "./fixtures.ts";
 
 // Pi's message components draw with Pi's theme.
 initTheme("dark");

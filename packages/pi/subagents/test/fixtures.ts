@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { AgentSession, AgentSessionEvent, Theme } from "@earendil-works/pi-coding-agent";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 import type { SubagentRecord } from "../src/manager.ts";
 
@@ -34,16 +34,6 @@ export function sampleRecord(fields: Partial<SubagentRecord> = {}): SubagentReco
   };
 }
 
-/** A long Markdown answer that starts with a blank line and a code fence marker. */
-export function sampleAnswer(paragraphs = 40): string {
-  const body = Array.from(
-    { length: paragraphs },
-    (_, index) =>
-      `Finding ${index + 1}: the **session token** in \`auth/${index}.ts\` is checked twice.`,
-  );
-  return ["", "```", ...body, "```"].join("\n");
-}
-
 /** An assistant reply as the events carry it. */
 export function assistantMessage(text: string): AssistantMessage {
   return {
@@ -62,55 +52,6 @@ export function assistantMessage(text: string): AssistantMessage {
     },
     stopReason: "stop",
     timestamp: 0,
-  };
-}
-
-/** One streamed chunk of an assistant reply. */
-export function messageUpdate(text: string): AgentSessionEvent {
-  return {
-    type: "message_update",
-    message: assistantMessage(text),
-    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text.slice(-4) },
-  } as AgentSessionEvent;
-}
-
-/** Distinct SGR codes per color, so styling shows in output and widths stay correct. */
-function sgr(open: string, close: string, text: string): string {
-  return `\u001b[${open}m${text}\u001b[${close}m`;
-}
-
-/** A 256-color code derived from the color's name, so it does not depend on the order of calls. */
-function colorCode(color: string): number {
-  let hash = 7;
-  for (let index = 0; index < color.length; index += 1) {
-    hash = (hash * 31 + color.charCodeAt(index)) % 216;
-  }
-  return 16 + hash;
-}
-
-/** A theme that styles text with real escape codes and counts every styling call. */
-export function countingTheme(): { theme: Theme; calls: () => number; reset: () => void } {
-  let calls = 0;
-  const theme = {
-    fg: (color: string, text: string) => {
-      calls += 1;
-      return sgr(`38;5;${colorCode(color)}`, "39", text);
-    },
-    bg: (color: string, text: string) => {
-      calls += 1;
-      return sgr(`48;5;${colorCode(color)}`, "49", text);
-    },
-    bold: (text: string) => {
-      calls += 1;
-      return sgr("1", "22", text);
-    },
-  };
-  return {
-    theme: theme as unknown as Theme,
-    calls: () => calls,
-    reset: () => {
-      calls = 0;
-    },
   };
 }
 

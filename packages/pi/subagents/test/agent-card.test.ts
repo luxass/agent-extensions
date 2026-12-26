@@ -1,9 +1,10 @@
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import type { SubagentRecord } from "../src/manager.ts";
 import { AgentCardBody } from "../src/ui/agent-card.ts";
-import { countingTheme, sampleAnswer, sampleRecord } from "./fixtures.ts";
+import { sampleRecord } from "./fixtures.ts";
 
 // Expanded cards draw Markdown with Pi's theme.
 initTheme("dark");
@@ -23,29 +24,36 @@ function card(record: SubagentRecord, expanded = false) {
 }
 
 describe("finished agent card", () => {
-  it("shows the status, counters, and the first line of words", () => {
-    const { body } = card(sampleRecord({ result: sampleAnswer() }));
-    expect(plain(body.render(WIDTH))).toStrictEqual([
+  const result = [
+    "",
+    "```",
+    ...Array.from(
+      { length: 40 },
+      (_, index) =>
+        `Finding ${index + 1}: the **session token** in \`auth/${index}.ts\` is checked twice.`,
+    ),
+    "```",
+  ].join("\n");
+
+  it("shows the status, counters, and first line and reuses them on later frames", () => {
+    const { body, counter } = card(sampleRecord({ result }));
+    const first = body.render(WIDTH);
+    expect(plain(first)).toStrictEqual([
       "✓ completed · ↻4 · 7 tool uses · 16.3k tokens (12%) · 2m 04s",
       "  Finding 1: the **session token** in `auth/0.ts` is checked twice. (ctrl+o to expand)",
     ]);
-  });
-
-  it("returns the same lines on later frames without styling anything", () => {
-    const { body, counter } = card(sampleRecord({ result: sampleAnswer() }));
-    const first = body.render(WIDTH);
-    counter.reset();
+    const calls = counter.calls();
     for (let frame = 0; frame < 20; frame++) expect(body.render(WIDTH)).toBe(first);
-    expect(counter.calls()).toBe(0);
+    expect(counter.calls()).toBe(calls);
   });
 
   it("an expanded card returns the same lines until it is invalidated", () => {
-    const { body, counter } = card(sampleRecord({ result: sampleAnswer() }), true);
+    const { body, counter } = card(sampleRecord({ result }), true);
     const first = body.render(WIDTH);
     expect(first.length).toBeGreaterThan(40);
-    counter.reset();
+    const calls = counter.calls();
     expect(body.render(WIDTH)).toBe(first);
-    expect(counter.calls()).toBe(0);
+    expect(counter.calls()).toBe(calls);
 
     body.invalidate();
     const redrawn = body.render(WIDTH);
@@ -94,10 +102,10 @@ describe("working agent card", () => {
   it("reuses its lines until the spinner moves", () => {
     const { body, counter } = runningCard();
     const first = body.render(WIDTH);
-    counter.reset();
+    const calls = counter.calls();
     vi.advanceTimersByTime(10);
     expect(body.render(WIDTH)).toBe(first);
-    expect(counter.calls()).toBe(0);
+    expect(counter.calls()).toBe(calls);
 
     vi.advanceTimersByTime(80);
     const next = body.render(WIDTH);

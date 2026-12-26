@@ -3,7 +3,16 @@ import { describe, expect, it } from "vitest";
 
 import { applySubagentEvent, type SubagentManager } from "../src/manager.ts";
 import { registerAgentTool } from "../src/tools.ts";
-import { assistantMessage, messageUpdate, sampleRecord } from "./fixtures.ts";
+import { assistantMessage, sampleRecord } from "./fixtures.ts";
+
+/** One streamed chunk of an assistant reply. */
+function messageUpdate(text: string): AgentSessionEvent {
+  return {
+    type: "message_update",
+    message: assistantMessage(text),
+    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text.slice(-4) },
+  } as AgentSessionEvent;
+}
 
 function runningRecord() {
   return sampleRecord({
