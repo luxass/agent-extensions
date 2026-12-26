@@ -1,32 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { JobScheduler, MAX_PENDING_JOBS } from "../src/jobs.ts";
-import { registerScheduleTools } from "../src/tools.ts";
-import { createFakeHost, FAKE_SESSION_ID, installFakeBash } from "./fake-host.ts";
+import { MAX_PENDING_JOBS } from "../src/jobs.ts";
+import { installFakeBash, MINUTE, registerTools, SECOND } from "./fake-host.ts";
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
 const ci = { name: "watch-ci", prompt: "Report CI for PR 57.", command: "gh pr checks 57 --watch" };
 
 function setup(options: { interactive?: boolean; waitForApproval?: boolean } = {}) {
-  const host = createFakeHost();
-  const scheduler = new JobScheduler(
-    host.pi,
-    host.ctx,
-    FAKE_SESSION_ID,
-    options.interactive ?? true,
-  );
-  registerScheduleTools(host.pi, () => scheduler);
+  const { host, scheduler, execute } = registerTools({ runsJobs: options.interactive });
   const calls = installFakeBash(host, options.waitForApproval);
-  function run(name: string, input: Record<string, unknown>, signal?: AbortSignal) {
-    const tool = host.tools.get(name);
-    if (!tool) expect.fail("Missing tool");
-    return tool.execute("watch", input, signal, undefined, host.toolContext);
+  function watch(input: Record<string, unknown> = {}, signal?: AbortSignal) {
+    return execute("watch_job", { ...ci, ...input }, signal);
   }
-  async function watch(input: Record<string, unknown> = {}, signal?: AbortSignal) {
-    return run("watch_job", { ...ci, ...input }, signal);
-  }
-  return { host, scheduler, calls, run, watch };
+  return { host, scheduler, calls, execute, watch };
 }
 
 beforeEach(() => {
@@ -34,6 +19,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -90,13 +76,13 @@ it("preserves a Bash blocker's request to terminate the calling turn", async () 
 
 it("declining unfiltered live output prevents Bash from running", async () => {
   const { host, calls, scheduler, watch } = setup();
-  host.toolContext.ui.confirm = async (title, message) => {
-    expect(title).toMatch(/Share live output from watch-ci/);
-    expect(message).toContain(ci.command);
-    expect(message).toMatch(/ERROR.*before Bash result filters/);
-    return false;
-  };
+  const confirm = vi.spyOn(host.ctx.ui, "confirm").mockResolvedValue(false);
   const result = await watch({ trigger: "output", match: "ERROR" });
+  expect(confirm).toHaveBeenCalledOnce();
+  const [title, message] = confirm.mock.calls[0]!;
+  expect(title).toMatch(/Share live output from watch-ci/);
+  expect(message).toContain(ci.command);
+  expect(message).toMatch(/ERROR.*before Bash result filters/);
   expect(result.isError).toBe(true);
   expect(result.terminate).toBe(true);
   expect(calls).toStrictEqual([]);
@@ -106,8 +92,9 @@ it("declining unfiltered live output prevents Bash from running", async () => {
 
 it("exit watches use only the filtered Bash result without a separate confirmation", async () => {
   const { host, calls, watch } = setup();
-  host.toolContext.ui.confirm = async () => expect.fail("unexpected confirmation");
+  const confirm = vi.spyOn(host.ctx.ui, "confirm");
   await watch();
+  expect(confirm).not.toHaveBeenCalled();
   calls[0]!.update("private progress\n");
   calls[0]!.finishFiltered("public result");
   await Promise.resolve();
@@ -315,15 +302,15 @@ it("reports a timeout if Bash ignores the abort and discards late results", asyn
 });
 
 it("list and cancel include watches, and cancellation discards queued and late events", async () => {
-  const { host, scheduler, calls, watch, run } = setup();
+  const { host, scheduler, calls, watch, execute } = setup();
   scheduler.agentStarted();
   await watch({ trigger: "output", match: "fail" });
-  const list = await run("list_scheduled_jobs", {});
+  const list = await execute("list_scheduled_jobs", {});
   expect(JSON.stringify(list.content)).toMatch(
     /watch-ci · watch output matching .*fail.* · 30m left · gh pr checks/,
   );
   calls[0]!.update("fail\n");
-  await run("cancel_scheduled_job", { name: ci.name });
+  await execute("cancel_scheduled_job", { name: ci.name });
   expect(calls[0]?.signal?.aborted).toBe(true);
   expect(scheduler.list()).toStrictEqual([]);
   await watch();
@@ -385,7 +372,7 @@ it("rejects invalid watches or unavailable Bash without starting anything", asyn
   for (const timeout of ["never", "0s", "2h1s"]) {
     await expect(watch({ timeout })).rejects.toThrow(/timeout from 1s to 2h/);
   }
-  Object.assign(host.toolContext, { tools: [] });
+  Object.assign(host.ctx, { tools: [] });
   await expect(watch()).rejects.toThrow(/require the Bash tool/);
   expect(calls).toStrictEqual([]);
   const headless = setup({ interactive: false });

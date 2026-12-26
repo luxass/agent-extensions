@@ -1,52 +1,61 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { JobScheduler, MAX_PENDING_JOBS, type NewScheduledJob } from "../src/jobs.ts";
 import {
-  createFakeHost,
+  type JobScheduler,
+  MAX_PENDING_JOBS,
+  type NewScheduledJob,
+  type ScheduledJob,
+} from "../src/jobs.ts";
+import {
   FAKE_SESSION_ID,
-  jobEntry,
-  savedJobs,
-  type FakeEntry,
+  HOUR,
   type FakeHost,
+  MINUTE,
+  SECOND,
+  START,
+  startScheduler,
+  useScheduleClock,
 } from "./fake-host.ts";
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
-const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** 16:00 local time on 2026-12-03. Mock timers start the clock here. */
-const START = new Date(2026, 11, 3, 16, 0, 0).getTime();
-
-interface Started {
-  host: FakeHost;
-  scheduler: JobScheduler;
-}
-
-/** Opens a session the way index.ts does: restore saved jobs, then start the timer. */
-function startScheduler(options: { entries?: FakeEntry[]; runsJobs?: boolean } = {}): Started {
-  const host = createFakeHost(options.entries);
-  const scheduler = new JobScheduler(host.pi, host.ctx, FAKE_SESSION_ID, options.runsJobs ?? true);
-  scheduler.restore();
-  scheduler.start();
+function keepAgentBusy(scheduler: JobScheduler, duration: number) {
+  scheduler.agentStarted();
+  vi.advanceTimersByTime(duration);
+  scheduler.agentSettled();
   vi.advanceTimersByTime(0);
-  return { host, scheduler };
 }
 
 function job(overrides: Partial<NewScheduledJob> = {}): NewScheduledJob {
   return { name: "check-ci", prompt: "Check CI.", dueAt: Date.now() + 5 * MINUTE, ...overrides };
 }
 
-beforeEach(() => {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-    now: START,
-  });
-});
+/** The snapshots of scheduled jobs that the host saved, oldest first. */
+function savedJobs(host: FakeHost): ScheduledJob[] {
+  return host.entries.flatMap((entry) =>
+    entry.customType === "schedule-job" ? [entry.data as ScheduledJob] : [],
+  );
+}
+
+/** A saved job snapshot, for restoring a session that already has jobs. */
+function jobEntry(job: Partial<ScheduledJob> & Pick<ScheduledJob, "id">) {
+  const data: ScheduledJob = {
+    sessionId: FAKE_SESSION_ID,
+    name: job.id,
+    prompt: `Prompt of ${job.id}`,
+    createdAt: 0,
+    dueAt: 0,
+    status: "pending",
+    runs: 0,
+    ...job,
+  };
+  return { type: "custom" as const, customType: "schedule-job", data };
+}
+
+beforeEach(useScheduleClock);
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
 describe("adding jobs", () => {
@@ -84,7 +93,7 @@ describe("adding jobs", () => {
       [{ skipIfLate: 0 }, /longer than zero/],
     ];
     for (const [overrides, message] of invalid) {
-      expect(() => scheduler.add(job(overrides))).toThrow(message);
+      expect(() => scheduler.add(job(overrides)), JSON.stringify(overrides)).toThrow(message);
     }
     expect(host.entries).toStrictEqual([]);
   });
@@ -123,8 +132,7 @@ describe("running jobs", () => {
     expect(message?.content ?? "").toMatch(/\n\nCheck CI\.$/);
     expect(message?.content ?? "").not.toMatch(/late/);
     expect(scheduler.pending()).toStrictEqual([]);
-    expect(savedJobs(host).at(-1)?.status).toBe("done");
-    expect(savedJobs(host).at(-1)?.runs).toBe(1);
+    expect(savedJobs(host).at(-1)).toMatchObject({ status: "done", runs: 1 });
   });
 
   it("checks the clock at least once a minute, so a job is on time after the computer sleeps", () => {
@@ -197,10 +205,7 @@ describe("running jobs", () => {
   it("keeps the rhythm of a repeating job after a short wait", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, every: MINUTE }));
-    scheduler.agentStarted();
-    vi.advanceTimersByTime(MINUTE + 20 * SECOND);
-    scheduler.agentSettled();
-    vi.advanceTimersByTime(0);
+    keepAgentBusy(scheduler, MINUTE + 20 * SECOND);
 
     expect(host.sent).toHaveLength(1);
     expect(scheduler.pending()[0]?.dueAt).toBe(START + 2 * MINUTE);
@@ -209,10 +214,7 @@ describe("running jobs", () => {
   it("runs a repeating job once after a long wait, then counts from now", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, every: MINUTE }));
-    scheduler.agentStarted();
-    vi.advanceTimersByTime(3 * MINUTE + 30 * SECOND);
-    scheduler.agentSettled();
-    vi.advanceTimersByTime(0);
+    keepAgentBusy(scheduler, 3 * MINUTE + 30 * SECOND);
 
     expect(host.sent).toHaveLength(1);
     expect(scheduler.pending()[0]?.dueAt).toBe(Date.now() + MINUTE);
@@ -269,10 +271,7 @@ describe("skip_if_late", () => {
   it("skips a run that would start too late, without starting a turn", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ prompt: "Merge PR 59.", dueAt: START + MINUTE, skipIfLate: MINUTE }));
-    scheduler.agentStarted();
-    vi.advanceTimersByTime(3 * MINUTE);
-    scheduler.agentSettled();
-    vi.advanceTimersByTime(0);
+    keepAgentBusy(scheduler, 3 * MINUTE);
 
     expect(host.sent).toHaveLength(1);
     const [message] = host.sent;
@@ -282,17 +281,13 @@ describe("skip_if_late", () => {
     expect(message?.content ?? "").toMatch(/only start 2m late, and it may start at most 1m late/);
     expect(message?.content ?? "").not.toMatch(/Merge PR 59/);
     expect(scheduler.pending()).toStrictEqual([]);
-    expect(savedJobs(host).at(-1)?.status).toBe("skipped");
-    expect(savedJobs(host).at(-1)?.runs).toBe(0);
+    expect(savedJobs(host).at(-1)).toMatchObject({ status: "skipped", runs: 0 });
   });
 
   it("runs a late job that is within its limit", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, skipIfLate: 5 * MINUTE }));
-    scheduler.agentStarted();
-    vi.advanceTimersByTime(3 * MINUTE);
-    scheduler.agentSettled();
-    vi.advanceTimersByTime(0);
+    keepAgentBusy(scheduler, 3 * MINUTE);
 
     expect(host.sent[0]?.triggerTurn).toBe(true);
     expect(host.sent[0]?.details.jobs[0]?.skipped).toBeUndefined();
@@ -302,10 +297,7 @@ describe("skip_if_late", () => {
   it("skips one run of a repeating job and keeps the job", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, every: 10 * MINUTE, skipIfLate: MINUTE }));
-    scheduler.agentStarted();
-    vi.advanceTimersByTime(4 * MINUTE);
-    scheduler.agentSettled();
-    vi.advanceTimersByTime(0);
+    keepAgentBusy(scheduler, 4 * MINUTE);
 
     expect(host.sent[0]?.details.jobs[0]?.skipped).toBe(true);
     const [pending] = scheduler.pending();
@@ -324,10 +316,7 @@ describe("skip_if_late", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ name: "strict", dueAt: START + MINUTE, skipIfLate: MINUTE }));
     scheduler.add(job({ name: "relaxed", dueAt: START + MINUTE }));
-    scheduler.agentStarted();
-    vi.advanceTimersByTime(3 * MINUTE);
-    scheduler.agentSettled();
-    vi.advanceTimersByTime(0);
+    keepAgentBusy(scheduler, 3 * MINUTE);
 
     expect(host.sent).toHaveLength(1);
     expect(host.sent[0]?.triggerTurn).toBe(true);
