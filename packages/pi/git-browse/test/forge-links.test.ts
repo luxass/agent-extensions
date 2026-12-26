@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, it } from "vitest";
 
 import { GitBrowseError } from "../src/browse-repository.ts";
 import type { BrowseRef, BrowseTarget } from "../src/browse-target.ts";
@@ -13,7 +12,7 @@ const file = {
   lines: { start: 2, end: 4 },
 } satisfies BrowseTarget;
 
-test("host-specific file links encode path characters and line ranges", () => {
+it("host-specific file links encode path characters and line ranges", () => {
   const routes = new Map([
     ["github.com", "blob/main/a%20%23b#L2-L4"],
     ["gitlab.example.org", "-/blob/main/a%20%23b#L2-4"],
@@ -23,22 +22,21 @@ test("host-specific file links encode path characters and line ranges", () => {
   ]);
   for (const [host, expected] of routes) {
     const home = new URL(`https://${host}/owner/repo`);
-    assert.equal(buildForgeLink(home, file).url, `${home.href}/${expected}`);
+    expect(buildForgeLink(home, file).url).toBe(`${home.href}/${expected}`);
   }
 });
 
-test("directory links preserve branch and path separators without a trailing slash at the root", () => {
+it("directory links preserve branch and path separators without a trailing slash at the root", () => {
   const home = new URL("https://github.example.org/org/project");
   const ref: BrowseRef = { kind: "branch", name: "feat/issue#2" };
   const root = { kind: "directory", path: "", ref } as const;
-  assert.equal(buildForgeLink(home, root).url, `${home.href}/tree/feat/issue%232`);
-  assert.equal(
-    buildForgeLink(home, { ...root, path: "src/my files" }).url,
+  expect(buildForgeLink(home, root).url).toBe(`${home.href}/tree/feat/issue%232`);
+  expect(buildForgeLink(home, { ...root, path: "src/my files" }).url).toBe(
     `${home.href}/tree/feat/issue%232/src/my%20files`,
   );
 });
 
-test("commit pages use the host's commit route", () => {
+it("commit pages use the host's commit route", () => {
   const routes = new Map([
     ["github.com", "commit"],
     ["gitlab.com", "-/commit"],
@@ -49,46 +47,43 @@ test("commit pages use the host's commit route", () => {
   for (const [host, route] of routes) {
     const home = new URL(`https://${host}/owner/repo`);
     const link = buildForgeLink(home, { kind: "commit", sha: "abc123" });
-    assert.deepEqual(link, { url: `${home.href}/${route}/abc123` });
+    expect(link).toStrictEqual({ url: `${home.href}/${route}/abc123` });
   }
 });
 
-test("Forgejo and Gitea distinguish pinned files from commit pages", () => {
+it("Forgejo and Gitea distinguish pinned files from commit pages", () => {
   for (const host of ["forgejo.example.org", "gitea.example.org", "codeberg.org"]) {
     const home = new URL(`https://${host}/owner/repo`);
     const ref: BrowseRef = { kind: "commit", sha: "abc123" };
-    assert.equal(buildForgeLink(home, ref).url, `${home.href}/commit/abc123`);
-    assert.equal(
-      buildForgeLink(home, { ...file, ref }).url,
+    expect(buildForgeLink(home, ref).url).toBe(`${home.href}/commit/abc123`);
+    expect(buildForgeLink(home, { ...file, ref }).url).toBe(
       `${home.href}/src/commit/abc123/a%20%23b#L2-L4`,
     );
   }
 });
 
-test("Azure DevOps uses an exclusive end line and encodes the version and path once", () => {
+it("Azure DevOps uses an exclusive end line and encodes the version and path once", () => {
   const home = new URL("https://dev.azure.com/org/project/_git/repo");
-  assert.equal(
-    buildForgeLink(home, file).url,
+  expect(buildForgeLink(home, file).url).toBe(
     `${home.href}?version=GBmain&path=%2Fa+%23b&line=2&lineEnd=5`,
   );
   const ref: BrowseRef = { kind: "commit", sha: "abc123" };
-  assert.equal(
-    buildForgeLink(home, { kind: "directory", ref, path: "" }).url,
+  expect(buildForgeLink(home, { kind: "directory", ref, path: "" }).url).toBe(
     `${home.href}?version=GCabc123`,
   );
 });
 
-test("SourceHut warns for ranges but not for single lines", () => {
+it("SourceHut warns for ranges but not for single lines", () => {
   const home = new URL("https://git.sr.ht/~owner/project");
   const url = `${home.href}/tree/main/item/a%20%23b#L2`;
-  assert.deepEqual(buildForgeLink(home, file), {
+  expect(buildForgeLink(home, file)).toStrictEqual({
     url,
     warning: "SourceHut links to the first line only.",
   });
-  assert.deepEqual(buildForgeLink(home, { ...file, lines: { start: 2, end: 2 } }), { url });
+  expect(buildForgeLink(home, { ...file, lines: { start: 2, end: 2 } })).toStrictEqual({ url });
 });
 
-test("issue and pull request links follow each host's numbering routes", () => {
+it("issue and pull request links follow each host's numbering routes", () => {
   for (const [host, issue, pr] of [
     ["github.com", "issues/12", "pull/34"],
     ["gitlab.example.org", "-/issues/12", "-/merge_requests/34"],
@@ -97,27 +92,27 @@ test("issue and pull request links follow each host's numbering routes", () => {
     ["forgejo.example.org", "issues/12", "pulls/34"],
   ] as const) {
     const home = new URL(`https://${host}/owner/project`);
-    assert.deepEqual(buildForgeLink(home, { kind: "issue", number: 12 }), {
+    expect(buildForgeLink(home, { kind: "issue", number: 12 })).toStrictEqual({
       url: `${home.href}/${issue}`,
     });
-    assert.deepEqual(buildForgeLink(home, { kind: "pr", number: 34 }), {
+    expect(buildForgeLink(home, { kind: "pr", number: 34 })).toStrictEqual({
       url: `${home.href}/${pr}`,
     });
   }
 });
 
-test("comparisons preserve base...head order and encode the two refs independently", () => {
+it("comparisons preserve base...head order and encode the two refs independently", () => {
   const target = { kind: "compare", base: "release/v1+2", head: "fix/bug#12" } as const;
   for (const host of ["github.com", "gitlab.com", "codeberg.org"]) {
     const home = new URL(`https://${host}/org/repo`);
     const prefix = host === "gitlab.com" ? "-/" : "";
-    assert.deepEqual(buildForgeLink(home, target), {
+    expect(buildForgeLink(home, target)).toStrictEqual({
       url: `${home.href}/${prefix}compare/release/v1%2B2...fix/bug%2312`,
     });
   }
 });
 
-test("file history and blame use host-specific branch and commit routes", () => {
+it("file history and blame use host-specific branch and commit routes", () => {
   for (const [host, history, blame] of [
     ["github.com", "commits/feat/new/src/a%20%23b", "blame/abc123/src/a%20%23b#L2-L4"],
     ["gitlab.com", "-/commits/feat/new/src/a%20%23b", "-/blame/abc123/src/a%20%23b#L2-4"],
@@ -131,17 +126,16 @@ test("file history and blame use host-specific branch and commit routes", () => 
     const path = "src/a #b";
     const branch: BrowseRef = { kind: "branch", name: "feat/new" };
     const commit: BrowseRef = { kind: "commit", sha: "abc123" };
-    assert.deepEqual(buildForgeLink(home, { kind: "history", path, ref: branch }), {
+    expect(buildForgeLink(home, { kind: "history", path, ref: branch })).toStrictEqual({
       url: `${home.href}/${history}`,
     });
-    assert.deepEqual(
+    expect(
       buildForgeLink(home, { kind: "blame", path, ref: commit, lines: file.lines }),
-      { url: `${home.href}/${blame}` },
-    );
+    ).toStrictEqual({ url: `${home.href}/${blame}` });
   }
 });
 
-test("unsupported actions never silently open the repository or a regular file", () => {
+it("unsupported actions never silently open the repository or a regular file", () => {
   const targets: BrowseTarget[] = [
     { kind: "issue", number: 1 },
     { kind: "pr", number: 2 },
@@ -152,16 +146,16 @@ test("unsupported actions never silently open the repository or a regular file",
   for (const host of ["git.sr.ht", "dev.azure.com", "bitbucket.org", "git.example.org"]) {
     const home = new URL(`https://${host}/org/repo`);
     for (const target of targets) {
-      assert.throws(() => buildForgeLink(home, target), GitBrowseError);
+      expect(() => buildForgeLink(home, target)).toThrow(GitBrowseError);
     }
   }
 });
 
-test("an unknown host warns only when falling back from a more specific target", () => {
+it("an unknown host warns only when falling back from a more specific target", () => {
   const home = new URL("https://notgithub.example.org/org/repo");
-  assert.deepEqual(buildForgeLink(home, file), {
+  expect(buildForgeLink(home, file)).toStrictEqual({
     url: home.href,
     warning: "Unknown Git host. Showing the repository instead.",
   });
-  assert.deepEqual(buildForgeLink(home, { kind: "repo" }), { url: home.href });
+  expect(buildForgeLink(home, { kind: "repo" })).toStrictEqual({ url: home.href });
 });

@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { cacheLifetimeMs, idleWindow, requestCacheLifetimeMs } from "../src/cache-window.ts";
 import { idleAnchor } from "../src/idle-compaction.ts";
@@ -49,133 +47,135 @@ function fixture() {
   return { ctx, state, branch, message: latest.message, record };
 }
 
-test("cache lifetime uses seconds from only the selected Pi retention tier", (t) => {
+it("cache lifetime uses seconds from only the selected Pi retention tier", (t) => {
   const previous = process.env.PI_CACHE_RETENTION;
-  t.after(() => {
+  t.onTestFinished(() => {
     if (previous === undefined) delete process.env.PI_CACHE_RETENTION;
     else process.env.PI_CACHE_RETENTION = previous;
   });
   delete process.env.PI_CACHE_RETENTION;
   const { ctx } = fixture();
-  assert.equal(cacheLifetimeMs(ctx), undefined);
-  assert.ok(ctx.model);
+  expect(cacheLifetimeMs(ctx)).toBeUndefined();
+  if (!ctx.model) expect.fail("Missing ctx.model");
   ctx.model.promptCache = { short: 300, long: 3600 };
-  assert.equal(cacheLifetimeMs(ctx), 300_000);
+  expect(cacheLifetimeMs(ctx)).toBe(300_000);
   process.env.PI_CACHE_RETENTION = "long";
-  assert.equal(cacheLifetimeMs(ctx), 3_600_000);
+  expect(cacheLifetimeMs(ctx)).toBe(3_600_000);
   ctx.model.promptCache = { short: 300 };
-  assert.equal(cacheLifetimeMs(ctx), undefined);
+  expect(cacheLifetimeMs(ctx)).toBeUndefined();
   process.env.PI_CACHE_RETENTION = "none";
-  assert.equal(cacheLifetimeMs(ctx), 0);
+  expect(cacheLifetimeMs(ctx)).toBe(0);
 });
 
-test("request retention reads only API cache fields and uses the last marked prefix", () => {
-  assert.equal(requestCacheLifetimeMs({ prompt_cache_options: { ttl: "30m" } }), 30 * minute);
-  assert.equal(requestCacheLifetimeMs({ prompt_cache_retention: "24h" }), 24 * 60 * minute);
-  assert.equal(requestCacheLifetimeMs({ prompt_cache_options: { mode: "explicit" } }), 0);
+it("request retention reads only API cache fields and uses the last marked prefix", () => {
+  expect(requestCacheLifetimeMs({ prompt_cache_options: { ttl: "30m" } })).toBe(30 * minute);
+  expect(requestCacheLifetimeMs({ prompt_cache_retention: "24h" })).toBe(24 * 60 * minute);
+  expect(requestCacheLifetimeMs({ prompt_cache_options: { mode: "explicit" } })).toBe(0);
   const marker = { cache_control: { type: "ephemeral", ttl: "1h" } };
-  assert.equal(requestCacheLifetimeMs({ system: [marker] }), 60 * minute);
-  assert.equal(requestCacheLifetimeMs({ tools: [marker] }), 60 * minute);
-  assert.equal(requestCacheLifetimeMs({ tools: [{ input_schema: marker }] }), undefined);
-  assert.equal(
+  expect(requestCacheLifetimeMs({ system: [marker] })).toBe(60 * minute);
+  expect(requestCacheLifetimeMs({ tools: [marker] })).toBe(60 * minute);
+  expect(requestCacheLifetimeMs({ tools: [{ input_schema: marker }] })).toBeUndefined();
+  expect(
     requestCacheLifetimeMs({
       system: [marker],
       messages: [{ content: [{ cache_control: { type: "ephemeral" } }] }],
     }),
-    5 * minute,
-  );
-  assert.equal(requestCacheLifetimeMs({ messages: [{ content: [{ input: marker }] }] }), undefined);
-  assert.equal(requestCacheLifetimeMs({ prompt_cache_options: { ttl: "100d" } }), undefined);
-  assert.equal(requestCacheLifetimeMs(null), undefined);
+  ).toBe(5 * minute);
+  expect(requestCacheLifetimeMs({ messages: [{ content: [{ input: marker }] }] })).toBeUndefined();
+  expect(requestCacheLifetimeMs({ prompt_cache_options: { ttl: "100d" } })).toBeUndefined();
+  expect(requestCacheLifetimeMs(null)).toBeUndefined();
 });
 
-test("unknown lifetime starts the fallback hour now, not at request start", () => {
-  assert.deepEqual(idleWindow(undefined, 0, 100 * minute), {
+it("unknown lifetime starts the fallback hour now, not at request start", () => {
+  expect(idleWindow(undefined, 0, 100 * minute)).toStrictEqual({
     start: 154 * minute,
     expires: 160 * minute,
   });
 });
 
-test("known lifetimes count from request start and require at least half an hour", () => {
+it("known lifetimes count from request start and require at least half an hour", () => {
   for (const ttl of [0, 5 * minute, 30 * minute - 1]) {
-    assert.equal(idleWindow(ttl, minute, minute), undefined);
+    expect(idleWindow(ttl, minute, minute)).toBeUndefined();
   }
-  assert.deepEqual(idleWindow(30 * minute, minute, 2 * minute), {
+  expect(idleWindow(30 * minute, minute, 2 * minute)).toStrictEqual({
     start: 28 * minute,
     expires: 31 * minute,
   });
 });
 
-test("after 90% prepare immediately only if at least 30 seconds remain", () => {
+it("after 90% prepare immediately only if at least 30 seconds remain", () => {
   const expires = 60 * minute;
-  assert.deepEqual(idleWindow(expires, 0, expires - 30_000), { start: expires - 30_000, expires });
+  expect(idleWindow(expires, 0, expires - 30_000)).toStrictEqual({
+    start: expires - 30_000,
+    expires,
+  });
   for (const now of [expires - 29_999, expires, expires + 1]) {
-    assert.equal(idleWindow(expires, 0, now), undefined);
+    expect(idleWindow(expires, 0, now)).toBeUndefined();
   }
 });
 
-test("the latest assistant needs 200k measured input including both cache counters, not output", () => {
+it("the latest assistant needs 200k measured input including both cache counters, not output", () => {
   const { ctx, branch, message } = fixture();
   branch.push({ type: "usage" }, { type: "custom" });
-  assert.equal(idleAnchor(ctx), "latest");
+  expect(idleAnchor(ctx)).toBe("latest");
   message.usage.input -= 1;
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   message.usage.input = Number.NaN;
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
 });
 
-test("never fall back to an older reply after an incomplete turn or model change", () => {
+it("never fall back to an older reply after an incomplete turn or model change", () => {
   const { ctx, message } = fixture();
   for (const reason of ["error", "aborted", "pending", "deferred", "toolUse", "length"]) {
     message.stopReason = reason;
-    assert.equal(idleAnchor(ctx), undefined, reason);
+    expect(idleAnchor(ctx), reason).toBeUndefined();
   }
   message.stopReason = "stop";
   message.content = [{ type: "toolCall", text: "" }];
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   message.content = [{ type: "text", text: "done" }];
   message.provider = "other";
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   message.provider = "test";
   message.model = "other";
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
 });
 
-test("a new message or context rewrite invalidates the previous anchor", () => {
+it("a new message or context rewrite invalidates the previous anchor", () => {
   const changes = ["message", "custom_message", "compaction", "branch_summary", "context_edit"];
   for (const type of changes) {
     const { ctx, branch } = fixture();
     branch.push({ type, message: { role: "user" } });
-    assert.equal(idleAnchor(ctx), undefined, type);
+    expect(idleAnchor(ctx), type).toBeUndefined();
   }
 });
 
-test("queued messages and child sessions block idle preparation", () => {
+it("queued messages and child sessions block idle preparation", () => {
   const { ctx, state } = fixture();
   state.pending = true;
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   state.pending = false;
   state.parentSession = "/pi/sessions/project/main.jsonl";
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   state.parentSession = "";
   state.directory = "/pi/subagents/main";
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
 });
 
-test("use the last session-wide record per subagent, including continuations", () => {
+it("use the last session-wide record per subagent, including continuations", () => {
   const { ctx, record } = fixture();
   record("a", "queued");
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   record("b", "running");
   record("a", "completed");
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   record("b", "stopping");
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   record("b", "stopped");
   record("c", "running", "other-session");
-  assert.equal(idleAnchor(ctx), "latest");
+  expect(idleAnchor(ctx)).toBe("latest");
   record("a", "running");
-  assert.equal(idleAnchor(ctx), undefined);
+  expect(idleAnchor(ctx)).toBeUndefined();
   record("a", "interrupted");
-  assert.equal(idleAnchor(ctx), "latest");
+  expect(idleAnchor(ctx)).toBe("latest");
 });

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import {
   buildSkillBlock,
@@ -23,122 +22,120 @@ function mentionedNames(text: string): string[] {
 }
 
 describe("findMentionedSkills", () => {
-  test("finds a mention at the start, in the middle, and at the end", () => {
-    assert.deepEqual(mentionedNames("/skill:github open a PR"), ["skill:github"]);
-    assert.deepEqual(mentionedNames("Open a PR with /skill:github and keep it short"), [
+  it("finds a mention at the start, in the middle, and at the end", () => {
+    expect(mentionedNames("/skill:github open a PR")).toStrictEqual(["skill:github"]);
+    expect(mentionedNames("Open a PR with /skill:github and keep it short")).toStrictEqual([
       "skill:github",
     ]);
-    assert.deepEqual(mentionedNames("Open a PR with /skill:github"), ["skill:github"]);
+    expect(mentionedNames("Open a PR with /skill:github")).toStrictEqual(["skill:github"]);
   });
 
-  test("finds mentions on later lines", () => {
-    assert.deepEqual(mentionedNames("First line\n/skill:commit please"), ["skill:commit"]);
+  it("finds mentions on later lines", () => {
+    expect(mentionedNames("First line\n/skill:commit please")).toStrictEqual(["skill:commit"]);
   });
 
-  test("returns several skills once each, in order of first mention", () => {
-    assert.deepEqual(
+  it("returns several skills once each, in order of first mention", () => {
+    expect(
       mentionedNames(
         "Use /skill:commit, then /skill:github. Again /skill:commit and /skill:github",
       ),
-      ["skill:commit", "skill:github"],
-    );
+    ).toStrictEqual(["skill:commit", "skill:github"]);
   });
 
-  test("ignores unknown skill names", () => {
-    assert.deepEqual(mentionedNames("Use /skill:unknown and /skill:github"), ["skill:github"]);
-    assert.deepEqual(mentionedNames("Use /skill:unknown"), []);
+  it("ignores unknown skill names", () => {
+    expect(mentionedNames("Use /skill:unknown and /skill:github")).toStrictEqual(["skill:github"]);
+    expect(mentionedNames("Use /skill:unknown")).toStrictEqual([]);
   });
 
-  test("ignores mentions inside inline code", () => {
-    assert.deepEqual(mentionedNames("Run `/skill:github` and /skill:commit"), ["skill:commit"]);
-    assert.deepEqual(mentionedNames("Run ``x /skill:github y`` now"), []);
+  it("ignores mentions inside inline code", () => {
+    expect(mentionedNames("Run `/skill:github` and /skill:commit")).toStrictEqual(["skill:commit"]);
+    expect(mentionedNames("Run ``x /skill:github y`` now")).toStrictEqual([]);
   });
 
-  test("ignores mentions inside fenced code blocks", () => {
+  it("ignores mentions inside fenced code blocks", () => {
     const text = ["Before /skill:commit", "```", "/skill:github", "```", "After"].join("\n");
-    assert.deepEqual(mentionedNames(text), ["skill:commit"]);
+    expect(mentionedNames(text)).toStrictEqual(["skill:commit"]);
   });
 
-  test("ignores mentions after an unclosed code span", () => {
-    assert.deepEqual(mentionedNames("Run `/skill:github"), []);
+  it("ignores mentions after an unclosed code span", () => {
+    expect(mentionedNames("Run `/skill:github")).toStrictEqual([]);
   });
 
-  test("ends a name at punctuation", () => {
+  it("ends a name at punctuation", () => {
     for (const punctuation of [",", ".", "!", "?", ";", ":", ")", "]", "}"]) {
-      assert.deepEqual(
+      expect(
         mentionedNames(`Use /skill:github${punctuation} then stop`),
-        ["skill:github"],
         `punctuation ${punctuation}`,
-      );
+      ).toStrictEqual(["skill:github"]);
     }
-    assert.deepEqual(mentionedNames("(see /skill:gh-stack)"), ["skill:gh-stack"]);
+    expect(mentionedNames("(see /skill:gh-stack)")).toStrictEqual(["skill:gh-stack"]);
   });
 
-  test("does not match a longer or different name that starts with a known one", () => {
-    assert.deepEqual(mentionedNames("Use /skill:github-extra"), []);
-    assert.deepEqual(mentionedNames("Use /skill:github/path"), []);
-    assert.deepEqual(mentionedNames("Use /skill:GitHub"), []);
+  it("does not match a longer or different name that starts with a known one", () => {
+    expect(mentionedNames("Use /skill:github-extra")).toStrictEqual([]);
+    expect(mentionedNames("Use /skill:github/path")).toStrictEqual([]);
+    expect(mentionedNames("Use /skill:GitHub")).toStrictEqual([]);
   });
 
-  test("needs whitespace or the start of the text before the slash", () => {
-    assert.deepEqual(mentionedNames("https://x.dev/skill:github"), []);
-    assert.deepEqual(mentionedNames("use(/skill:github)"), []);
+  it("needs whitespace or the start of the text before the slash", () => {
+    expect(mentionedNames("https://x.dev/skill:github")).toStrictEqual([]);
+    expect(mentionedNames("use(/skill:github)")).toStrictEqual([]);
   });
 
-  test("returns nothing for prompts without mentions", () => {
-    assert.deepEqual(mentionedNames("Just a normal prompt about skills."), []);
-    assert.deepEqual(mentionedNames(""), []);
+  it("returns nothing for prompts without mentions", () => {
+    expect(mentionedNames("Just a normal prompt about skills.")).toStrictEqual([]);
+    expect(mentionedNames("")).toStrictEqual([]);
   });
 });
 
 describe("findPartialMention", () => {
-  test("finds a partial mention after a mid-prompt slash", () => {
-    assert.equal(findPartialMention(["use /"], 0, 5), "/");
-    assert.equal(findPartialMention(["use /sk"], 0, 7), "/sk");
-    assert.equal(findPartialMention(["use /skill:gi"], 0, 13), "/skill:gi");
+  it("finds a partial mention after a mid-prompt slash", () => {
+    expect(findPartialMention(["use /"], 0, 5)).toBe("/");
+    expect(findPartialMention(["use /sk"], 0, 7)).toBe("/sk");
+    expect(findPartialMention(["use /skill:gi"], 0, 13)).toBe("/skill:gi");
   });
 
-  test("uses only the text before the cursor", () => {
-    assert.equal(findPartialMention(["use /skill:gi later"], 0, 13), "/skill:gi");
-    assert.equal(findPartialMention(["use /skill:gi later"], 0, 19), undefined);
+  it("uses only the text before the cursor", () => {
+    expect(findPartialMention(["use /skill:gi later"], 0, 13)).toBe("/skill:gi");
+    expect(findPartialMention(["use /skill:gi later"], 0, 19)).toBeUndefined();
   });
 
-  test("counts a mention at the start of a later line", () => {
-    assert.equal(findPartialMention(["first", "/sk"], 1, 3), "/sk");
+  it("counts a mention at the start of a later line", () => {
+    expect(findPartialMention(["first", "/sk"], 1, 3)).toBe("/sk");
   });
 
-  test("leaves a slash at the start of the message to Pi", () => {
-    assert.equal(findPartialMention(["/skill:gi"], 0, 9), undefined);
-    assert.equal(findPartialMention(["/"], 0, 1), undefined);
+  it("leaves a slash at the start of the message to Pi", () => {
+    expect(findPartialMention(["/skill:gi"], 0, 9)).toBeUndefined();
+    expect(findPartialMention(["/"], 0, 1)).toBeUndefined();
   });
 
-  test("ignores slash commands that are not skills", () => {
-    assert.equal(findPartialMention(["use /model"], 0, 10), undefined);
+  it("ignores slash commands that are not skills", () => {
+    expect(findPartialMention(["use /model"], 0, 10)).toBeUndefined();
   });
 
-  test("ignores a slash that does not follow whitespace", () => {
-    assert.equal(findPartialMention(["path/to/"], 0, 8), undefined);
+  it("ignores a slash that does not follow whitespace", () => {
+    expect(findPartialMention(["path/to/"], 0, 8)).toBeUndefined();
   });
 
-  test("ignores mentions inside code", () => {
-    assert.equal(findPartialMention(["run `/skill:gi"], 0, 14), undefined);
-    assert.equal(findPartialMention(["```", "use /skill:gi"], 1, 13), undefined);
+  it("ignores mentions inside code", () => {
+    expect(findPartialMention(["run `/skill:gi"], 0, 14)).toBeUndefined();
+    expect(findPartialMention(["```", "use /skill:gi"], 1, 13)).toBeUndefined();
   });
 
-  test("returns undefined for a cursor on a missing line", () => {
-    assert.equal(findPartialMention(["use /sk"], 3, 0), undefined);
+  it("returns undefined for a cursor on a missing line", () => {
+    expect(findPartialMention(["use /sk"], 3, 0)).toBeUndefined();
   });
 });
 
 describe("hideCode", () => {
-  test("replaces code with spaces and keeps offsets and newlines", () => {
-    assert.equal(hideCode("run `/skill:a` now"), "run            now");
-    assert.equal(hideCode("run `/skill:a"), "run          ");
-    assert.equal(hideCode("a\n```\nx\n```\nb"), "a\n   \n \n   \nb");
+  it("replaces code with spaces and keeps offsets and newlines", () => {
+    expect(hideCode("run `/skill:a` now")).toBe("run            now");
+    expect(hideCode("run `/skill:a")).toBe("run          ");
+    expect(hideCode("a\n```\nx\n```\nb")).toBe("a\n   \n \n   \nb");
   });
 
-  test("leaves text without code unchanged", () => {
-    assert.equal(hideCode("plain /skill:a"), "plain /skill:a");
+  it("leaves text without code unchanged", () => {
+    expect(hideCode("plain /skill:a")).toBe("plain /skill:a");
   });
 });
 
@@ -154,9 +151,8 @@ describe("buildSkillBlock", () => {
     return instructions;
   }
 
-  test("formats one skill", async () => {
-    assert.equal(
-      await buildSkillBlock([github], readInstructions),
+  it("formats one skill", async () => {
+    expect(await buildSkillBlock([github], readInstructions)).toBe(
       [
         '<skill name="github" location="/skills/github/SKILL.md">',
         "# Skill: github",
@@ -169,9 +165,8 @@ describe("buildSkillBlock", () => {
     );
   });
 
-  test("combines several skills into one block with each name and location", async () => {
-    assert.equal(
-      await buildSkillBlock([commit, github], readInstructions),
+  it("combines several skills into one block with each name and location", async () => {
+    expect(await buildSkillBlock([commit, github], readInstructions)).toBe(
       [
         '<skill name="commit, github" location="/skills/commit/SKILL.md">',
         "# Skill: commit",
@@ -192,11 +187,11 @@ describe("buildSkillBlock", () => {
     );
   });
 
-  test("rejects when a skill cannot be read", async () => {
-    await assert.rejects(buildSkillBlock([github, ghStack], readInstructions), /ENOENT/);
+  it("rejects when a skill cannot be read", async () => {
+    await expect(buildSkillBlock([github, ghStack], readInstructions)).rejects.toThrow(/ENOENT/);
   });
 
-  test("rejects without skills", async () => {
-    await assert.rejects(buildSkillBlock([], readInstructions), /at least one skill/);
+  it("rejects without skills", async () => {
+    await expect(buildSkillBlock([], readInstructions)).rejects.toThrow(/at least one skill/);
   });
 });

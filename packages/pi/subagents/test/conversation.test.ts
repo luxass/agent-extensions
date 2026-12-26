@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
-import { describe, mock, test } from "node:test";
-
 import { initTheme, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { Text, type TUI } from "@earendil-works/pi-tui";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SubagentManager, SubagentRecord } from "../src/manager.ts";
 import { SubagentConversation } from "../src/ui/conversation.ts";
@@ -62,20 +60,20 @@ function allLines(conversation: SubagentConversation): string[] {
 
 /** Counts lines cleaned of OSC sequences while `step` runs. */
 function oscCleanups(step: () => void): number {
-  const replace = mock.method(String.prototype, "replace");
+  const replace = vi.spyOn(String.prototype, "replace");
   try {
     step();
     return replace.mock.calls.filter((call) => {
-      const pattern = call.arguments[0];
+      const pattern = call[0];
       return pattern instanceof RegExp && pattern.source.startsWith("\\u001b\\]");
     }).length;
   } finally {
-    replace.mock.restore();
+    replace.mockRestore();
   }
 }
 
 describe("conversation updates", () => {
-  test("a live run creates each tool component once", () => {
+  it("a live run creates each tool component once", () => {
     const transcript = sampleTranscript(20);
     const { conversation, state } = openConversation([]);
     const record = running();
@@ -85,10 +83,10 @@ describe("conversation updates", () => {
       conversation.sync(record);
       conversation.render(WIDTH, HEIGHT);
     }
-    assert.equal(state.toolComponents, 20);
+    expect(state.toolComponents).toBe(20);
   });
 
-  test("an appended transcript draws like one built at once", () => {
+  it("an appended transcript draws like one built at once", () => {
     const transcript = sampleTranscript(6);
     const live = openConversation([]);
     const record = running();
@@ -100,53 +98,53 @@ describe("conversation updates", () => {
     }
     const whole = openConversation(transcript);
     whole.conversation.sync(running());
-    assert.deepEqual(allLines(live.conversation), allLines(whole.conversation));
+    expect(allLines(live.conversation)).toStrictEqual(allLines(whole.conversation));
   });
 
-  test("a tool result reaches the call drawn before it", () => {
+  it("a tool result reaches the call drawn before it", () => {
     const transcript = sampleTranscript(1);
     const { conversation, state } = openConversation(transcript.slice(0, 2));
     const record = running();
     conversation.sync(record);
-    assert.ok(allLines(conversation).some((line) => line.includes("probe f1.ts")));
-    assert.ok(!allLines(conversation).some((line) => line.includes("contents of f1.ts")));
+    expect(allLines(conversation).some((line) => line.includes("probe f1.ts"))).toBeTruthy();
+    expect(allLines(conversation).some((line) => line.includes("contents of f1.ts"))).toBeFalsy();
 
     state.messages = transcript;
     record.toolUses++;
     conversation.sync(record);
-    assert.ok(allLines(conversation).some((line) => line.includes("contents of f1.ts")));
-    assert.equal(state.toolComponents, 1);
-    assert.ok(state.resultsDrawn > 0);
+    expect(allLines(conversation).some((line) => line.includes("contents of f1.ts"))).toBeTruthy();
+    expect(state.toolComponents).toBe(1);
+    expect(state.resultsDrawn).toBeGreaterThan(0);
   });
 
-  test("a new run, compaction, or a replaced message rebuilds everything", () => {
+  it("a new run, compaction, or a replaced message rebuilds everything", () => {
     const transcript = sampleTranscript(4);
     const { conversation, state } = openConversation(transcript);
     const record = running();
     conversation.sync(record);
-    assert.equal(state.toolComponents, 4);
+    expect(state.toolComponents).toBe(4);
 
     // A new run of the same agent.
     record.run = 2;
     conversation.sync(record);
-    assert.equal(state.toolComponents, 8);
+    expect(state.toolComponents).toBe(8);
 
     // Compaction leaves fewer messages.
     state.messages = sampleTranscript(2, 1000);
     record.turns++;
     conversation.sync(record);
-    assert.equal(state.toolComponents, 10);
-    assert.ok(allLines(conversation).some((line) => line.includes("probe f2.ts")));
-    assert.ok(!allLines(conversation).some((line) => line.includes("probe f3.ts")));
+    expect(state.toolComponents).toBe(10);
+    expect(allLines(conversation).some((line) => line.includes("probe f2.ts"))).toBeTruthy();
+    expect(allLines(conversation).some((line) => line.includes("probe f3.ts"))).toBeFalsy();
 
     // As many messages again, but not the ones that were drawn.
     state.messages = sampleTranscript(3, 2000);
     record.turns++;
     conversation.sync(record);
-    assert.equal(state.toolComponents, 13);
+    expect(state.toolComponents).toBe(13);
   });
 
-  test("a saved copy of the drawn messages only adds what is new", () => {
+  it("a saved copy of the drawn messages only adds what is new", () => {
     const transcript = sampleTranscript(3);
     const { conversation, state } = openConversation(transcript.slice(0, 5));
     const record = running();
@@ -155,10 +153,10 @@ describe("conversation updates", () => {
     state.messages = structuredClone(transcript);
     record.status = "completed";
     conversation.sync(record);
-    assert.equal(state.toolComponents, 3);
+    expect(state.toolComponents).toBe(3);
   });
 
-  test("tool calls keep their expanded state when messages arrive", () => {
+  it("tool calls keep their expanded state when messages arrive", () => {
     const transcript = sampleTranscript(2);
     const { conversation, state } = openConversation(transcript.slice(0, 3));
     const record = running();
@@ -171,26 +169,25 @@ describe("conversation updates", () => {
     const whole = openConversation(transcript);
     whole.conversation.sync(running());
     whole.conversation.toggleAllTools();
-    assert.deepEqual(allLines(conversation).slice(0, expanded.length), expanded);
-    assert.deepEqual(allLines(conversation), allLines(whole.conversation));
+    expect(allLines(conversation).slice(0, expanded.length)).toStrictEqual(expanded);
+    expect(allLines(conversation)).toStrictEqual(allLines(whole.conversation));
   });
 });
 
 describe("conversation rendering work", () => {
-  test("frames with nothing new clean no lines", () => {
+  it("frames with nothing new clean no lines", () => {
     const { conversation } = openConversation(sampleTranscript(10));
     conversation.sync(running());
     const first = oscCleanups(() => conversation.render(WIDTH, HEIGHT));
-    assert.ok(first > 0);
-    assert.equal(
+    expect(first).toBeGreaterThan(0);
+    expect(
       oscCleanups(() => {
         for (let frame = 0; frame < 5; frame++) conversation.render(WIDTH, HEIGHT);
       }),
-      0,
-    );
+    ).toBe(0);
   });
 
-  test("a new message cleans only its own lines", () => {
+  it("a new message cleans only its own lines", () => {
     const transcript = sampleTranscript(10);
     const { conversation, state } = openConversation(transcript.slice(0, -1));
     const record = running();
@@ -203,24 +200,24 @@ describe("conversation rendering work", () => {
     record.turns++;
     conversation.sync(record);
     const added = oscCleanups(() => conversation.render(WIDTH, HEIGHT));
-    assert.ok(added > 0);
-    assert.ok(added < all / 4, `${added} lines cleaned of ${all}`);
+    expect(added).toBeGreaterThan(0);
+    expect(added, `${added} lines cleaned of ${all}`).toBeLessThan(all / 4);
   });
 });
 
 describe("saved conversation loading", () => {
-  test("shows a loading line until the transcript is read", () => {
+  it("shows a loading line until the transcript is read", () => {
     const { conversation, state } = openConversation(undefined);
     const record = sampleRecord();
     conversation.sync(record);
-    assert.match(allLines(conversation)[0] ?? "", /Loading conversation…/);
+    expect(allLines(conversation)[0] ?? "").toMatch(/Loading conversation…/);
 
     state.messages = sampleTranscript(1);
     conversation.sync(record);
-    assert.ok(allLines(conversation).some((line) => line.includes("probe f1.ts")));
+    expect(allLines(conversation).some((line) => line.includes("probe f1.ts"))).toBeTruthy();
   });
 
-  test("keeps what it shows of a run while the saved copy is read", () => {
+  it("keeps what it shows of a run while the saved copy is read", () => {
     const transcript = sampleTranscript(2);
     const { conversation, state } = openConversation(transcript);
     const record = running();
@@ -229,6 +226,6 @@ describe("saved conversation loading", () => {
     state.messages = undefined;
     record.status = "completed";
     conversation.sync(record);
-    assert.deepEqual(allLines(conversation), shown);
+    expect(allLines(conversation)).toStrictEqual(shown);
   });
 });

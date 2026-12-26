@@ -1,10 +1,10 @@
-import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
+
+import { expect, it, type TestContext } from "vitest";
 
 import type { PiExec } from "../src/git-worktrees.ts";
 import { GitHubWorktreeSources } from "../src/github-worktrees.ts";
@@ -31,38 +31,38 @@ function githubSourceFixture(metadata: unknown, origin = "git@github.com:Owner/R
   const cwd = "/repo with spaces";
   const calls: string[][] = [];
   const exec: PiExec = async (command, args, options) => {
-    assert.equal(options?.cwd, cwd);
+    expect(options?.cwd).toBe(cwd);
     calls.push([command, ...args]);
     if (command === "gh") return execResult(JSON.stringify(metadata));
-    assert.deepEqual([command, ...args], ["git", "remote", "get-url", "origin"]);
+    expect([command, ...args]).toStrictEqual(["git", "remote", "get-url", "origin"]);
     return execResult(`${origin}\n`);
   };
   return { calls, sources: new GitHubWorktreeSources(exec, cwd) };
 }
 
-test("issue lookup uses origin explicitly and suggests a Git-safe branch without fetching", async () => {
+it("issue lookup uses origin explicitly and suggests a Git-safe branch without fetching", async () => {
   const { calls, sources } = githubSourceFixture(ISSUE);
-  assert.deepEqual(await sources.viewGitHubWorktreeSource("issue", " 0017 "), {
+  expect(await sources.viewGitHubWorktreeSource("issue", " 0017 ")).toStrictEqual({
     ...ISSUE,
     kind: "issue",
     repository: "Owner/Repo",
     branch: "issue/17-fix-cafe-tui-1",
   });
-  assert.deepEqual(calls, [
+  expect(calls).toStrictEqual([
     ["git", "remote", "get-url", "origin"],
     ["gh", "issue", "view", "17", "--repo", "github.com/Owner/Repo", "--json", "number,title,url"],
   ]);
 });
 
-test("PR lookup returns the expected head commit without fetching", async () => {
+it("PR lookup returns the expected head commit without fetching", async () => {
   const { calls, sources } = githubSourceFixture(PR, "ssh://git@github.com/Owner/Repo.git");
-  assert.deepEqual(await sources.viewGitHubWorktreeSource("pr", "17"), {
+  expect(await sources.viewGitHubWorktreeSource("pr", "17")).toStrictEqual({
     ...PR,
     kind: "pr",
     repository: "Owner/Repo",
     branch: "pr/17-fix-the-build",
   });
-  assert.deepEqual(calls, [
+  expect(calls).toStrictEqual([
     ["git", "remote", "get-url", "origin"],
     [
       "gh",
@@ -77,7 +77,7 @@ test("PR lookup returns the expected head commit without fetching", async () => 
   ]);
 });
 
-test("invalid GitHub numbers never run Git or gh", async () => {
+it("invalid GitHub numbers never run Git or gh", async () => {
   const { calls, sources } = githubSourceFixture(ISSUE);
   for (const input of [
     "",
@@ -91,52 +91,53 @@ test("invalid GitHub numbers never run Git or gh", async () => {
     "--repo",
     "9007199254740992",
   ]) {
-    await assert.rejects(sources.viewGitHubWorktreeSource("issue", input), /Invalid GitHub number/);
+    await expect(sources.viewGitHubWorktreeSource("issue", input)).rejects.toThrow(
+      /Invalid GitHub number/,
+    );
   }
-  assert.deepEqual(calls, []);
+  expect(calls).toStrictEqual([]);
 });
 
-test("rejects a non-GitHub origin and gh metadata for another repository, type, or number", async () => {
+it("rejects a non-GitHub origin and gh metadata for another repository, type, or number", async () => {
   const nonGitHub = githubSourceFixture(PR, "https://github.com.evil.example/Owner/Repo.git");
-  await assert.rejects(
-    nonGitHub.sources.viewGitHubWorktreeSource("pr", "17"),
+  await expect(nonGitHub.sources.viewGitHubWorktreeSource("pr", "17")).rejects.toThrow(
     /Set origin to a github\.com/,
   );
-  assert.equal(nonGitHub.calls.length, 1);
+  expect(nonGitHub.calls).toHaveLength(1);
   for (const item of [
     { ...PR, url: "https://github.com/Other/Repo/pull/17" },
     { ...PR, url: "https://github.com/Owner/Repo/issues/17" },
     { ...PR, number: 18 },
   ]) {
-    await assert.rejects(
+    await expect(
       githubSourceFixture(item).sources.viewGitHubWorktreeSource("pr", "17"),
-      /does not match/,
-    );
+    ).rejects.toThrow(/does not match/);
   }
   const invalidOid = githubSourceFixture({ ...PR, headRefOid: "HEAD" });
-  await assert.rejects(
-    invalidOid.sources.viewGitHubWorktreeSource("pr", "17"),
+  await expect(invalidOid.sources.viewGitHubWorktreeSource("pr", "17")).rejects.toThrow(
     /missing a valid head commit/,
   );
 });
 
-test("rejects a GitHub origin repository changed after confirmation metadata was read", async () => {
+it("rejects a GitHub origin repository changed after confirmation metadata was read", async () => {
   let origin = "https://github.com/Owner/Repo.git";
   const exec: PiExec = async (command, args) => {
     if (command === "gh") return execResult(JSON.stringify(PR));
-    assert.deepEqual([command, ...args], ["git", "remote", "get-url", "origin"]);
+    expect([command, ...args]).toStrictEqual(["git", "remote", "get-url", "origin"]);
     return execResult(`${origin}\n`);
   };
   const sources = new GitHubWorktreeSources(exec, "/repo");
   const source = await sources.viewGitHubWorktreeSource("pr", "17");
-  assert.equal(source.kind, "pr");
+  if (source.kind !== "pr") expect.fail("Expected a pull request source");
   origin = "https://github.com/Other/Repo.git";
-  await assert.rejects(sources.fetchGitHubPullRequestHead(source), /origin changed since lookup/);
+  await expect(sources.fetchGitHubPullRequestHead(source)).rejects.toThrow(
+    /origin changed since lookup/,
+  );
 });
 
 async function githubPullRefFixture(t: TestContext) {
   const temp = await mkdtemp(join(tmpdir(), "pi-github-worktrees-"));
-  t.after(() => rm(temp, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(temp, { recursive: true, force: true }));
   const env = {
     PATH: process.env.PATH,
     HOME: temp,
@@ -159,7 +160,7 @@ async function githubPullRefFixture(t: TestContext) {
   };
   const git = async (cwd: string, ...args: string[]) => {
     const result = await runGit(cwd, args);
-    assert.equal(result.code, 0, result.stderr);
+    expect(result.code, result.stderr).toBe(0);
     return result.stdout.trim();
   };
   const remote = join(temp, "base");
@@ -179,9 +180,9 @@ async function githubPullRefFixture(t: TestContext) {
   await writeFile(fetchHead, `${base}\t\tprevious fetch\n`);
 
   const exec: PiExec = async (command, args, options) => {
-    assert.equal(options?.cwd, repo);
+    expect(options?.cwd).toBe(repo);
     if (command === "gh") return execResult(JSON.stringify({ ...PR, headRefOid: head }));
-    assert.equal(command, "git");
+    expect(command).toBe("git");
     if (args.join(" ") === "remote get-url origin") {
       // Simulate only the GitHub identity; Git actually fetches from the local base repository.
       return execResult("https://github.com/Owner/Repo.git\n");
@@ -190,28 +191,27 @@ async function githubPullRefFixture(t: TestContext) {
   };
   const sources = new GitHubWorktreeSources(exec, repo);
   const source = await sources.viewGitHubWorktreeSource("pr", "17");
-  assert.equal(source.kind, "pr");
+  if (source.kind !== "pr") expect.fail("Expected a pull request source");
   return { base, head, fetchHead, git, remote, repo, runGit, source, sources };
 }
 
-test("fetches the base repository's fork PR ref without touching branches, tags, or FETCH_HEAD", async (t) => {
+it("fetches the base repository's fork PR ref without touching branches, tags, or FETCH_HEAD", async (t) => {
   const { base, head, fetchHead, git, repo, runGit, source, sources } =
     await githubPullRefFixture(t);
   const refs = await git(repo, "show-ref");
-  assert.notEqual((await runGit(repo, ["cat-file", "-t", head])).code, 0);
-  assert.equal(await sources.fetchGitHubPullRequestHead(source), head);
-  assert.equal(await git(repo, "cat-file", "-t", head), "commit");
-  assert.equal(await git(repo, "show-ref"), refs);
-  assert.equal(await readFile(fetchHead, "utf8"), `${base}\t\tprevious fetch\n`);
+  expect((await runGit(repo, ["cat-file", "-t", head])).code).not.toBe(0);
+  expect(await sources.fetchGitHubPullRequestHead(source)).toBe(head);
+  expect(await git(repo, "cat-file", "-t", head)).toBe("commit");
+  expect(await git(repo, "show-ref")).toBe(refs);
+  expect(await readFile(fetchHead, "utf8")).toBe(`${base}\t\tprevious fetch\n`);
 });
 
-test("rejects a head that moved since lookup and removes its temporary ref", async (t) => {
+it("rejects a head that moved since lookup and removes its temporary ref", async (t) => {
   const { base, git, remote, repo, source, sources } = await githubPullRefFixture(t);
   const refs = await git(repo, "show-ref");
   await git(remote, "update-ref", "refs/pull/17/head", base);
-  await assert.rejects(
-    sources.fetchGitHubPullRequestHead(source),
+  await expect(sources.fetchGitHubPullRequestHead(source)).rejects.toThrow(
     /head does not match GitHub metadata/,
   );
-  assert.equal(await git(repo, "show-ref"), refs);
+  expect(await git(repo, "show-ref")).toBe(refs);
 });

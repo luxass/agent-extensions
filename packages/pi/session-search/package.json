@@ -30,14 +30,15 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "vitest run"
   },
   "dependencies": {
     "@luxass/message-browser": "workspace:^"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "catalog:pi",
-    "@earendil-works/pi-tui": "catalog:pi"
+    "@earendil-works/pi-tui": "catalog:pi",
+    "vitest": "catalog:testing"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

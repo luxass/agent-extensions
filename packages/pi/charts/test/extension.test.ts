@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import {
   createEventBus,
   type EventBus,
@@ -10,6 +7,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
+import { expect, it } from "vitest";
 
 import type { ChartsApi } from "../src/api.ts";
 import charts from "../src/index.ts";
@@ -23,7 +21,7 @@ function register(events: EventBus = createEventBus()) {
     registerCommand() {},
     registerTool: (tool: ToolDefinition<typeof chartParameters>) => tools.push(tool),
   } as unknown as ExtensionAPI);
-  assert.equal(tools.length, 1);
+  expect(tools).toHaveLength(1);
   return tools[0]!;
 }
 
@@ -40,59 +38,58 @@ function discover(events: EventBus) {
   return replies;
 }
 
-test("extensions discover one renderer on demand, including after reload", () => {
+it("extensions discover one renderer on demand, including after reload", () => {
   const events = createEventBus();
-  assert.deepEqual(discover(events), []);
+  expect(discover(events)).toStrictEqual([]);
   register(events);
-  assert.equal(discover(events).length, 1);
-  assert.equal(discover(createEventBus()).length, 0);
+  expect(discover(events)).toHaveLength(1);
+  expect(discover(createEventBus())).toHaveLength(0);
   events.clear();
-  assert.deepEqual(discover(events), []);
+  expect(discover(events)).toStrictEqual([]);
   register(events);
-  assert.equal(discover(events).length, 1);
+  expect(discover(events)).toHaveLength(1);
 });
 
-test("extension and codemode render identical dashboards with the caller's theme", async () => {
+it("extension and codemode render identical dashboards with the caller's theme", async () => {
   const events = createEventBus();
   const tool = register(events);
   const [api] = discover(events);
-  assert.ok(api);
+  if (!api) expect.fail("Missing api");
   const theme = { appearance: "light", colors: {} } as Theme;
   const tui = { mode: "tui", ui: { theme } } as ExtensionToolContext;
   const spec = { panels: [input], metrics: [{ label: "Total", value: 8 }] };
   const rendered = await api.render(spec, { theme });
   const result = await tool.execute("test", spec, undefined, undefined, tui);
-  assert.deepEqual(rendered, result.structuredContent);
-  assert.notEqual((await api.render(spec)).data, rendered.data);
+  expect(rendered).toStrictEqual(result.structuredContent);
+  expect((await api.render(spec)).data).not.toBe(rendered.data);
 });
 
-test("extension callers receive validation and cancellation errors directly", async () => {
+it("extension callers receive validation and cancellation errors directly", async () => {
   const events = createEventBus();
   register(events);
   const [api] = discover(events);
-  assert.ok(api);
-  await assert.rejects(api.render({ ...input, x: ["Monday"] }), /marks\[0\]\.y/);
-  await assert.rejects(api.render(input, { signal: AbortSignal.abort() }), { name: "AbortError" });
+  if (!api) expect.fail("Missing api");
+  await expect(api.render({ ...input, x: ["Monday"] })).rejects.toThrow(/marks\[0\]\.y/);
+  await expect(api.render(input, { signal: AbortSignal.abort() })).rejects.toMatchObject({
+    name: "AbortError",
+  });
 });
 
-test("one codemode tool returns a direct PNG image, not a wrapper or paths", async () => {
+it("one codemode tool returns a direct PNG image, not a wrapper or paths", async () => {
   const tool = register();
-  assert.equal(tool.namespace?.name, "charts");
-  assert.equal(tool.name, "chart_render");
-  assert.equal(tool.exposure, "codemode");
+  expect(tool.namespace?.name).toBe("charts");
+  expect(tool.name).toBe("chart_render");
+  expect(tool.exposure).toBe("codemode");
   const result = await tool.execute("test", input, undefined, undefined, ctx);
-  assert.ok(Value.Check(tool.outputSchema!, result.structuredContent));
+  expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBeTruthy();
   const [block] = result.content;
-  assert.ok(block?.type === "image");
-  assert.deepEqual(result.structuredContent, block);
-  assert.equal(block.mimeType, "image/png");
-  assert.equal(
-    Buffer.from(block.data, "base64").subarray(0, 8).toString("hex"),
-    "89504e470d0a1a0a",
-  );
+  if (block?.type !== "image") expect.fail("Expected image content");
+  expect(result.structuredContent).toStrictEqual(block);
+  expect(block.mimeType).toBe("image/png");
+  expect(Buffer.from(block.data, "base64").subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
 });
 
-test("invalid requests throw, with all offending paths in one error", async () => {
+it("invalid requests throw, with all offending paths in one error", async () => {
   const tool = register();
   const bad = {
     panels: [
@@ -100,22 +97,26 @@ test("invalid requests throw, with all offending paths in one error", async () =
       { marks: [{ type: "bar", y: ["23", 12], stack: true }] },
     ],
   };
-  await assert.rejects(tool.execute("test", bad, undefined, undefined, ctx), (error: Error) => {
-    for (const path of [
-      "panels[0].marks[0].lineWidth",
-      "panels[0].marks[0].y",
-      "panels[1].marks[0].stack",
-      "panels[1].marks[0].y[0]",
-    ]) {
-      assert.ok(error.message.includes(path), error.message);
-    }
-    assert.match(error.message, /Number\(\)/);
-    return true;
-  });
+  await expect(tool.execute("test", bad, undefined, undefined, ctx)).rejects.toSatisfy(
+    (error: Error) => {
+      for (const path of [
+        "panels[0].marks[0].lineWidth",
+        "panels[0].marks[0].y",
+        "panels[1].marks[0].stack",
+        "panels[1].marks[0].y[0]",
+      ]) {
+        expect(error.message, error.message).toContain(path);
+      }
+      expect(error.message).toMatch(/Number\(\)/);
+      return true;
+    },
+  );
 });
 
-test("aborted calls do not render", async () => {
-  await assert.rejects(register().execute("test", input, AbortSignal.abort(), undefined, ctx), {
+it("aborted calls do not render", async () => {
+  await expect(
+    register().execute("test", input, AbortSignal.abort(), undefined, ctx),
+  ).rejects.toMatchObject({
     name: "AbortError",
   });
 });

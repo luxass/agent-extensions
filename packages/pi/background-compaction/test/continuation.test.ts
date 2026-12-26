@@ -1,20 +1,18 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import { buildSessionContext, convertToLlm } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
 
-test("changing the thinking level invalidates the captured prompt and in-flight summary", async () => {
+it("changing the thinking level invalidates the captured prompt and in-flight summary", async () => {
   const host = compactionHost();
-  assert.equal(host.turn(), undefined);
+  expect(host.turn()).toBeUndefined();
   await host.emit("thinking_level_select", { previousLevel: "low", level: "high" });
-  assert.ok(host.requests[0]?.signal.aborted);
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
   await host.reply("## Goal\nOld variant");
-  assert.equal(await host.compact(), undefined);
+  expect(await host.compact()).toBeUndefined();
 });
 
-test("five consecutive checkpoints carry identifiers into Pi's next model input", async () => {
+it("five consecutive checkpoints carry identifiers into Pi's next model input", async () => {
   const host = compactionHost({ contextWindow: 500000, reserves: {} });
   const codes: string[] = [];
   let previous = "b";
@@ -24,16 +22,16 @@ test("five consecutive checkpoints carry identifiers into Pi's next model input"
     host.usage.tokens = 425000;
     const pending = host.turn();
     const request = host.requests.at(-1);
-    assert.ok(request);
+    if (!request) expect.fail("Missing request");
     codes.push(code);
-    assert.equal(host.requests.length, codes.length);
-    for (const expected of codes) assert.ok(request.prompt.includes(expected));
+    expect(host.requests.length).toBe(codes.length);
+    for (const expected of codes) expect(request.prompt).toContain(expected);
 
     // Control the summary so this isolates reconstruction, not model recall.
     await host.reply(`## Goal\nPreserve ${codes.join(", ")}`);
     const draft = (await pending)?.entries?.[0];
-    assert.ok(draft?.type === "compaction");
-    assert.equal(draft.firstKeptEntryId, response);
+    if (draft?.type !== "compaction") expect.fail("Expected compaction content");
+    expect(draft.firstKeptEntryId).toBe(response);
     previous = `saved-${code}`;
     host.branch.push({
       ...draft,
@@ -47,8 +45,8 @@ test("five consecutive checkpoints carry identifiers into Pi's next model input"
     await host.emit("agent_end");
 
     const input = convertToLlm(buildSessionContext(host.branch).messages);
-    assert.equal(input.length, 2);
-    assert.equal(input[1]?.role, "assistant");
-    for (const expected of codes) assert.ok(JSON.stringify(input[0]?.content).includes(expected));
+    expect(input).toHaveLength(2);
+    expect(input[1]?.role).toBe("assistant");
+    for (const expected of codes) expect(JSON.stringify(input[0]?.content)).toContain(expected);
   }
 });

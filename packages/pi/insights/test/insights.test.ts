@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
 
 import type {
   ExtensionAPI,
@@ -10,6 +8,7 @@ import type {
   RegisteredCommand,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { analyze, tokenCount } from "../../cost-explorer/src/analysis.ts";
 import { sampleSession } from "../../cost-explorer/test/fixtures.ts";
@@ -77,7 +76,7 @@ async function save(name: string, project: string, entries: unknown[], timestamp
   return path;
 }
 
-test("uses local calendar days through now and message times, not file or session dates", async () => {
+it("uses local calendar days through now and message times, not file or session dates", async () => {
   const message = (role: string, timestamp: number) => ({
     type: "message",
     id: `${role}-${timestamp}`,
@@ -98,30 +97,24 @@ test("uses local calendar days through now and message times, not file or sessio
   ]);
   await utimes(path, new Date(old), new Date(old));
   const week = await collectInsights(context(), 7, false, now);
-  assert.deepEqual(
-    [...week.daily.keys()],
-    [
-      "2026-03-04",
-      "2026-03-05",
-      "2026-03-06",
-      "2026-03-07",
-      "2026-03-08",
-      "2026-03-09",
-      "2026-03-10",
-    ],
-  );
-  assert.deepEqual(
-    [...week.daily.values()].map((day) => day.count),
-    [2, 0, 0, 0, 0, 0, 2],
-  );
-  assert.equal(week.total.cost.total, 4);
+  expect([...week.daily.keys()]).toStrictEqual([
+    "2026-03-04",
+    "2026-03-05",
+    "2026-03-06",
+    "2026-03-07",
+    "2026-03-08",
+    "2026-03-09",
+    "2026-03-10",
+  ]);
+  expect([...week.daily.values()].map((day) => day.count)).toStrictEqual([2, 0, 0, 0, 0, 0, 2]);
+  expect(week.total.cost.total).toBe(4);
   const month = await collectInsights(context(), 30, false, now);
-  assert.equal(month.daily.size, 30);
-  assert.equal(month.daily.get("2026-02-09")?.count, 1);
-  assert.equal(month.total.count, 7);
+  expect(month.daily.size).toBe(30);
+  expect(month.daily.get("2026-02-09")?.count).toBe(1);
+  expect(month.total.count).toBe(7);
 });
 
-test("matches /cost across branches, nested calls, agents, summaries and unpriced requests", async () => {
+it("matches /cost across branches, nested calls, agents, summaries and unpriced requests", async () => {
   const { entries, branchIds } = sampleSession();
   entries.push({
     type: "branch_summary",
@@ -135,19 +128,19 @@ test("matches /cost across branches, nested calls, agents, summaries and unprice
   const analysis = analyze(entries, branchIds);
   await save("--app--/sample.jsonl", cwd, entries);
   const report = await collectInsights(context(), 7, false, new Date(Date.UTC(2026, 11, 2)));
-  assert.deepEqual(report.total, analysis.total);
-  assert.equal(report.unpriced, analysis.unpriced);
-  assert.equal(report.skipped, 0);
-  assert.equal(report.sources.size, 6);
-  assert.equal(report.sources.get("Agents"), analysis.bySource.get("agent")?.cost.total);
+  expect(report.total).toStrictEqual(analysis.total);
+  expect(report.unpriced).toBe(analysis.unpriced);
+  expect(report.skipped).toBe(0);
+  expect(report.sources.size).toBe(6);
+  expect(report.sources.get("Agents")).toBe(analysis.bySource.get("agent")?.cost.total);
   const spec = buildInsightsSpec(report);
-  assert.equal(spec.metrics.find((m) => m.label === "Tokens")?.value, tokenCount(analysis.total));
-  assert.equal(spec.panels.length, 4);
-  assert.equal(spec.panels[1]?.marks.length, 4);
-  assert.doesNotMatch(JSON.stringify(spec), /private|Prompt|review|scout|Working on it|jsonl/);
+  expect(spec.metrics.find((m) => m.label === "Tokens")?.value).toBe(tokenCount(analysis.total));
+  expect(spec.panels).toHaveLength(4);
+  expect(spec.panels[1]?.marks.length).toBe(4);
+  expect(JSON.stringify(spec)).not.toMatch(/private|Prompt|review|scout|Working on it|jsonl/);
 });
 
-test("uses memory instead of the active file and counts forked and copied entries once", async () => {
+it("uses memory instead of the active file and counts forked and copied entries once", async () => {
   const shared = usage("shared", start, 8);
   const active = join(agentDir, "custom", "active.jsonl");
   await mkdir(dirname(active));
@@ -163,41 +156,41 @@ test("uses memory instead of the active file and counts forked and copied entrie
   await save("--other--/copy.jsonl", "/another/app", [shared]);
   await save("--other--/independent.jsonl", "/another/app", [usage("shared", start, 3)]);
   const report = await collectInsights(ctx, 7, false, now);
-  assert.equal(report.total.count, 5);
-  assert.equal(report.total.cost.total, 15);
-  assert.equal(report.projects.get("/another/app"), 13);
-  assert.equal(report.projects.get(cwd), 2);
+  expect(report.total.count).toBe(5);
+  expect(report.total.cost.total).toBe(15);
+  expect(report.projects.get("/another/app")).toBe(13);
+  expect(report.projects.get(cwd)).toBe(2);
   const spec = buildInsightsSpec(report);
-  assert.deepEqual(spec.panels[2]?.x, ["app", "app (2)"]);
-  assert.deepEqual(spec.panels[2]?.marks[0]?.y, [13, 2]);
-  assert.equal(spec.metrics.find((m) => m.label === "Cache hit rate")?.value, 0.75);
-  assert.doesNotMatch(JSON.stringify(spec), /private|another|shared|new-parent/);
+  expect(spec.panels[2]?.x).toStrictEqual(["app", "app (2)"]);
+  expect(spec.panels[2]?.marks[0]?.y).toStrictEqual([13, 2]);
+  expect(spec.metrics.find((m) => m.label === "Cache hit rate")?.value).toBe(0.75);
+  expect(JSON.stringify(spec)).not.toMatch(/private|another|shared|new-parent/);
   const project = await collectInsights(ctx, 7, true, now);
-  assert.equal(project.total.cost.total, 10);
-  assert.equal(buildInsightsSpec(project).panels[2]?.title, "Spend by source");
-  assert.equal(await readFile(active, "utf8"), stale);
+  expect(project.total.cost.total).toBe(10);
+  expect(buildInsightsSpec(project).panels[2]?.title).toBe("Spend by source");
+  expect(await readFile(active, "utf8")).toBe(stale);
 });
 
-test("a working directory override does not move recorded spend between projects", async () => {
+it("a working directory override does not move recorded spend between projects", async () => {
   const ctx = context([usage("resumed")], undefined, "/original");
   const report = await collectInsights(ctx, 7, false, now);
-  assert.equal(report.projects.get("/original"), 1);
-  assert.equal((await collectInsights(ctx, 7, true, now)).total.count, 0);
+  expect(report.projects.get("/original")).toBe(1);
+  expect((await collectInsights(ctx, 7, true, now)).total.count).toBe(0);
 });
 
-test("providers with matching basenames retain distinct spend without exposing paths", async () => {
+it("providers with matching basenames retain distinct spend without exposing paths", async () => {
   const ctx = context([
     { ...usage("a", start, 8), provider: "team-a/openai" },
     { ...usage("b", start, 3), provider: "team-b/openai" },
   ]);
   const spec = buildInsightsSpec(await collectInsights(ctx, 7, false, now));
   const models = spec.panels.find((panel) => panel.title === "Spend by model");
-  assert.deepEqual(models?.marks[0]?.y, [8, 3]);
-  assert.deepEqual(models?.x, ["openai/mini", "openai/mini (2)"]);
-  assert.doesNotMatch(JSON.stringify(spec), /team-/);
+  expect(models?.marks[0]?.y).toStrictEqual([8, 3]);
+  expect(models?.x).toStrictEqual(["openai/mini", "openai/mini (2)"]);
+  expect(JSON.stringify(spec)).not.toMatch(/team-/);
 });
 
-test("ranks distinct model IDs before shortening labels and keeps the remaining spend", async () => {
+it("ranks distinct model IDs before shortening labels and keeps the remaining spend", async () => {
   for (let i = 1; i <= 8; i++) {
     await save(`--app--/${i}.jsonl`, `/private/team-${i}/repo`, [
       { ...usage(`id-${i}`, start, i), model: `/private/model-${i}/demo\u001b[0m` },
@@ -206,14 +199,14 @@ test("ranks distinct model IDs before shortening labels and keeps the remaining 
   const report = await collectInsights(context(), 7, false, now);
   const spec = buildInsightsSpec(report);
   for (const panel of spec.panels.slice(2)) {
-    assert.equal(new Set(panel.x).size, 7);
-    assert.equal(panel.x.at(-1), "Other (2)");
-    assert.deepEqual(panel.marks[0]?.y, [8, 7, 6, 5, 4, 3, 3]);
+    expect(new Set(panel.x).size).toBe(7);
+    expect(panel.x.at(-1)).toBe("Other (2)");
+    expect(panel.marks[0]?.y).toStrictEqual([8, 7, 6, 5, 4, 3, 3]);
   }
-  assert.doesNotMatch(JSON.stringify(spec), /private|team-|model-|\[0m/);
+  expect(JSON.stringify(spec)).not.toMatch(/private|team-|model-|\[0m/);
 });
 
-test("clips long project and model labels without terminal codes or lost version suffixes", async () => {
+it("clips long project and model labels without terminal codes or lost version suffixes", async () => {
   const project = "/team/very-long-\u001b[31mproject-name-for-testing\u001b[0m";
   const model = "very-long-model-family-with-version-";
   await save("--app--/long.jsonl", project, [
@@ -223,15 +216,15 @@ test("clips long project and model labels without terminal codes or lost version
   const spec = buildInsightsSpec(await collectInsights(context(), 7, false, now));
   for (const panel of spec.panels.slice(2)) {
     for (const label of panel.x) {
-      assert.match(label, /…/);
-      assert.doesNotMatch(label, /\p{C}|\[31m|\[0m/u);
+      expect(label).toMatch(/…/);
+      expect(label).not.toMatch(/\p{C}|\[31m|\[0m/u);
     }
   }
-  assert.match(spec.panels[3]!.x[0]!, /4-5-20260101$/);
-  assert.match(spec.panels[3]!.x[1]!, /4-5-20260202$/);
+  expect(spec.panels[3]!.x[0]!).toMatch(/4-5-20260101$/);
+  expect(spec.panels[3]!.x[1]!).toMatch(/4-5-20260202$/);
 });
 
-test("ignores linked session files, linked directories and non-regular entries", async () => {
+it("ignores linked session files, linked directories and non-regular entries", async () => {
   const root = join(agentDir, "sessions");
   const external = join(agentDir, "external");
   await mkdir(external);
@@ -248,11 +241,11 @@ test("ignores linked session files, linked directories and non-regular entries",
   await symlink(external, custom, "dir");
   const ctx = context([], join(custom, "current.jsonl"));
   const report = await collectInsights(ctx, 7, false, now);
-  assert.equal(report.total.count, 1);
-  assert.equal(report.skipped, 1);
+  expect(report.total.count).toBe(1);
+  expect(report.skipped).toBe(1);
 });
 
-test("skips broken records, non-session files and unreadable directories without losing good rows", async () => {
+it("skips broken records, non-session files and unreadable directories without losing good rows", async () => {
   const path = await save("--app--/mixed.jsonl", cwd, [
     null,
     { type: "message" },
@@ -266,13 +259,13 @@ test("skips broken records, non-session files and unreadable directories without
   await writeFile(bad, JSON.stringify(usage("not a session")));
   const ctx = context([], join(bad, "missing.jsonl"));
   const report = await collectInsights(ctx, 7, false, now);
-  assert.equal(report.total.count, 2);
-  assert.equal(report.total.cost.total, 2);
-  assert.equal(report.skipped, 8);
-  assert.match(buildInsightsSpec(report).subtitle, /partial data/);
+  expect(report.total.count).toBe(2);
+  expect(report.total.cost.total).toBe(2);
+  expect(report.skipped).toBe(8);
+  expect(buildInsightsSpec(report).subtitle).toMatch(/partial data/);
 });
 
-test("history tabs share one scan until refresh and keep skipped data out of the totals", async () => {
+it("history tabs share one scan until refresh and keep skipped data out of the totals", async () => {
   const ctx = context([
     {
       ...usage("live", Date.now(), 1097.41),
@@ -281,32 +274,29 @@ test("history tabs share one scan until refresh and keep skipped data out of the
     usage("", Date.now()),
   ]);
   const tabs = historyTabs(ctx, { days: 7, projectOnly: false });
-  assert.deepEqual(
-    tabs.map((tab) => tab.label),
-    ["Overview", "Projects", "Models"],
-  );
+  expect(tabs.map((tab) => tab.label)).toStrictEqual(["Overview", "Projects", "Models"]);
   const { signal } = new AbortController();
   const overview = await tabs[0]!.load(signal);
-  assert.match(overview.warning!, /1 skipped/);
-  assert.deepEqual(overview.metrics.slice(0, 2), [
+  expect(overview.warning!).toMatch(/1 skipped/);
+  expect(overview.metrics.slice(0, 2)).toStrictEqual([
     ["Total spend", "$1,097.41"],
     ["Tokens", "1.97B"],
   ]);
-  assert.equal(overview.sections[0]!.rows.length, 7);
-  assert.deepEqual(
-    overview.chart?.panels.map((panel) => panel.title),
-    ["Daily spend", "Daily tokens"],
-  );
-  assert.equal(overview.replacedSections, 1);
+  expect(overview.sections[0]!.rows).toHaveLength(7);
+  expect(overview.chart?.panels.map((panel) => panel.title)).toStrictEqual([
+    "Daily spend",
+    "Daily tokens",
+  ]);
+  expect(overview.replacedSections).toBe(1);
   ctx.sessionManager.getEntries = () => [];
   const models = await tabs[2]!.load(signal);
-  assert.equal(models.sections[0]!.rows[0]!.label, "example/mini");
-  assert.doesNotMatch(JSON.stringify(models.chart), /private/);
+  expect(models.sections[0]!.rows[0]!.label).toBe("example/mini");
+  expect(JSON.stringify(models.chart)).not.toMatch(/private/);
   tabs[1]!.invalidate?.();
-  assert.match((await tabs[0]!.load(signal)).sections[0]!.title, /No usage/);
+  expect((await tabs[0]!.load(signal)).sections[0]!.title).toMatch(/No usage/);
 });
 
-test("detailed rankings include entries grouped under Other in Overview", async () => {
+it("detailed rankings include entries grouped under Other in Overview", async () => {
   const ctx = context(
     Array.from({ length: 15 }, (_, i) => ({
       ...usage(String(i), Date.now(), i + 1),
@@ -314,15 +304,15 @@ test("detailed rankings include entries grouped under Other in Overview", async 
     })),
   );
   const tabs = historyTabs(ctx, { days: 30, projectOnly: true });
-  assert.equal(tabs[1]!.label, "Sources");
+  expect(tabs[1]!.label).toBe("Sources");
   const { signal } = new AbortController();
-  assert.equal((await tabs[0]!.load(signal)).sections[2]!.rows.length, 7);
+  expect((await tabs[0]!.load(signal)).sections[2]!.rows).toHaveLength(7);
   const models = await tabs[2]!.load(signal);
-  assert.equal(models.sections[0]!.rows.length, 15);
-  assert.equal(models.sections[0]!.rows[0]!.label, "example/m14");
+  expect(models.sections[0]!.rows).toHaveLength(15);
+  expect(models.sections[0]!.rows[0]!.label).toBe("example/m14");
 });
 
-test("/insights validates the requested scope and opens Overview", async () => {
+it("/insights validates the requested scope and opens Overview", async () => {
   let handler: RegisteredCommand["handler"] | undefined;
   const notices: string[] = [];
   const calls: unknown[] = [];
@@ -335,7 +325,7 @@ test("/insights validates the requested scope and opens Overview", async () => {
   registerInsights(
     {
       registerCommand(name: string, command: RegisteredCommand) {
-        assert.equal(name, "insights");
+        expect(name).toBe("insights");
         handler = command.handler;
       },
     } as unknown as ExtensionAPI,
@@ -343,9 +333,9 @@ test("/insights validates the requested scope and opens Overview", async () => {
       calls.push([tab, scope]);
     },
   );
-  assert.ok(handler);
+  if (!handler) expect.fail("Missing handler");
   await handler("90d", ctx);
-  assert.match(notices[0]!, /Usage/);
+  expect(notices[0]!).toMatch(/Usage/);
   await handler("30d project", ctx);
-  assert.deepEqual(calls, [["Overview", { days: 30, projectOnly: true }]]);
+  expect(calls).toStrictEqual([["Overview", { days: 30, projectOnly: true }]]);
 });

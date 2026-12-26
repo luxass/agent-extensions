@@ -14,6 +14,7 @@ import type {
   TranscriptionProfile,
   VoiceSettings,
 } from "@luxass/agent-voice";
+import { vi } from "vitest";
 
 import { createVoiceExtension, type VoiceDependencies } from "../src/index.ts";
 
@@ -139,7 +140,7 @@ export function createFakeHost(directory: string, settings: VoiceSettings = SETT
   hosts += 1;
   const settingsPath = join(directory, `voice-settings-${hosts}.json`);
   writeFileSync(settingsPath, JSON.stringify(settings));
-  process.env.AGENT_VOICE_SETTINGS = settingsPath;
+  vi.stubEnv("AGENT_VOICE_SETTINGS", settingsPath);
 
   const transcribers = createFakeTranscribers();
   const recorder = createFakeRecorder();

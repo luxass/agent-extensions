@@ -1,66 +1,75 @@
-import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, test } from "node:test";
+
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createFakeHost, createGate, dictate, flush } from "./fake-host.ts";
 
 let settingsDir: string;
 
-before(async () => {
+beforeAll(async () => {
   settingsDir = await mkdtemp(join(tmpdir(), "opencode-voice-"));
 });
 
-after(async () => {
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+afterAll(async () => {
   await rm(settingsDir, { recursive: true, force: true });
 });
 
 describe("transcriber reuse", () => {
-  test("two dictations load the model once", async () => {
+  it("two dictations load the model once", async () => {
     const host = createFakeHost(settingsDir);
 
     await dictate(host);
     await dictate(host);
     await flush();
 
-    assert.equal(host.transcribers.loaded.length, 1);
-    assert.deepEqual(host.copied, ["text from /models/small.gguf", "text from /models/small.gguf"]);
-    assert.deepEqual(host.transcribers.disposed, []);
+    expect(host.transcribers.loaded).toHaveLength(1);
+    expect(host.copied).toStrictEqual([
+      "text from /models/small.gguf",
+      "text from /models/small.gguf",
+    ]);
+    expect(host.transcribers.disposed).toStrictEqual([]);
   });
 
-  test("starts loading the model when recording starts, not before", async () => {
+  it("starts loading the model when recording starts, not before", async () => {
     const host = createFakeHost(settingsDir);
-    assert.equal(host.transcribers.loaded.length, 0);
+    expect(host.transcribers.loaded).toHaveLength(0);
 
     await host.command("record");
 
-    assert.deepEqual(host.transcribers.loaded, [{ type: "local", model: "/models/small.gguf" }]);
+    expect(host.transcribers.loaded).toStrictEqual([
+      { type: "local", model: "/models/small.gguf" },
+    ]);
   });
 
-  test("switching profiles disposes the old model and loads the new one", async () => {
+  it("switching profiles disposes the old model and loads the new one", async () => {
     const host = createFakeHost(settingsDir);
     await dictate(host);
     await flush();
-    assert.deepEqual(host.transcribers.disposed, []);
+    expect(host.transcribers.disposed).toStrictEqual([]);
 
     host.answers.push("large");
     await host.command("profile");
     await flush();
 
-    assert.deepEqual(host.transcribers.disposed, ["/models/small.gguf"]);
+    expect(host.transcribers.disposed).toStrictEqual(["/models/small.gguf"]);
 
     await dictate(host);
     await dictate(host);
 
-    assert.deepEqual(
-      host.transcribers.loaded.map(({ model }) => model),
-      ["/models/small.gguf", "/models/large.gguf"],
-    );
-    assert.equal(host.copied.at(-1), "text from /models/large.gguf");
+    expect(host.transcribers.loaded.map(({ model }) => model)).toStrictEqual([
+      "/models/small.gguf",
+      "/models/large.gguf",
+    ]);
+    expect(host.copied.at(-1)).toBe("text from /models/large.gguf");
   });
 
-  test("selecting the same profile keeps the loaded model", async () => {
+  it("selecting the same profile keeps the loaded model", async () => {
     const host = createFakeHost(settingsDir);
     await dictate(host);
 
@@ -69,43 +78,43 @@ describe("transcriber reuse", () => {
     await dictate(host);
     await flush();
 
-    assert.equal(host.transcribers.loaded.length, 1);
-    assert.deepEqual(host.transcribers.disposed, []);
+    expect(host.transcribers.loaded).toHaveLength(1);
+    expect(host.transcribers.disposed).toStrictEqual([]);
   });
 
-  test("changing the active profile's model disposes the old transcriber", async () => {
+  it("changing the active profile's model disposes the old transcriber", async () => {
     const host = createFakeHost(settingsDir);
     host.answers.push("remote");
     await host.command("profile");
     await dictate(host);
     await flush();
-    assert.deepEqual(host.transcribers.disposed, []);
+    expect(host.transcribers.disposed).toStrictEqual([]);
 
     host.answers.push("whisper-2");
     await host.command("profile model");
     await flush();
-    assert.deepEqual(host.transcribers.disposed, ["whisper-1"]);
+    expect(host.transcribers.disposed).toStrictEqual(["whisper-1"]);
 
     await dictate(host);
-    assert.deepEqual(
-      host.transcribers.loaded.map(({ model }) => model),
-      ["whisper-1", "whisper-2"],
-    );
+    expect(host.transcribers.loaded.map(({ model }) => model)).toStrictEqual([
+      "whisper-1",
+      "whisper-2",
+    ]);
   });
 
-  test("plugin cleanup disposes the model", async () => {
+  it("plugin cleanup disposes the model", async () => {
     const host = createFakeHost(settingsDir);
     await dictate(host);
     await flush();
-    assert.deepEqual(host.transcribers.disposed, []);
+    expect(host.transcribers.disposed).toStrictEqual([]);
 
     await host.shutdown();
     await flush();
 
-    assert.deepEqual(host.transcribers.disposed, ["/models/small.gguf"]);
+    expect(host.transcribers.disposed).toStrictEqual(["/models/small.gguf"]);
   });
 
-  test("a profile switch during transcription disposes the model after it finishes", async () => {
+  it("a profile switch during transcription disposes the model after it finishes", async () => {
     const host = createFakeHost(settingsDir);
     const gate = createGate();
     host.transcribers.transcribeGate = gate;
@@ -117,17 +126,17 @@ describe("transcriber reuse", () => {
     host.answers.push("large");
     await host.command("profile");
     await flush();
-    assert.deepEqual(host.transcribers.disposed, []);
+    expect(host.transcribers.disposed).toStrictEqual([]);
 
     gate.open();
     await stopping;
     await flush();
 
-    assert.deepEqual(host.copied, ["text from /models/small.gguf"]);
-    assert.deepEqual(host.transcribers.disposed, ["/models/small.gguf"]);
+    expect(host.copied).toStrictEqual(["text from /models/small.gguf"]);
+    expect(host.transcribers.disposed).toStrictEqual(["/models/small.gguf"]);
   });
 
-  test("a second press while transcribing is ignored and loads nothing", async () => {
+  it("a second press while transcribing is ignored and loads nothing", async () => {
     const host = createFakeHost(settingsDir);
     const gate = createGate();
     host.transcribers.transcribeGate = gate;
@@ -139,17 +148,17 @@ describe("transcriber reuse", () => {
     gate.open();
     await stopping;
 
-    assert.equal(host.transcribers.loaded.length, 1);
-    assert.deepEqual(host.copied, ["text from /models/small.gguf"]);
-    assert.equal(host.recorder.isRecording, false);
+    expect(host.transcribers.loaded).toHaveLength(1);
+    expect(host.copied).toStrictEqual(["text from /models/small.gguf"]);
+    expect(host.recorder.isRecording).toBe(false);
   });
 
-  test("a failed load is reported and retried on the next dictation", async () => {
+  it("a failed load is reported and retried on the next dictation", async () => {
     const host = createFakeHost(settingsDir);
     host.transcribers.loadError = new Error("Transcription model not found");
 
     await dictate(host);
-    assert.deepEqual(host.toasts.at(-1), {
+    expect(host.toasts.at(-1)).toStrictEqual({
       message: "Voice error: Transcription model not found",
       variant: "error",
     });
@@ -159,16 +168,19 @@ describe("transcriber reuse", () => {
     const loads = host.transcribers.loaded.length;
     await dictate(host);
 
-    assert.equal(host.transcribers.loaded.length, loads);
-    assert.deepEqual(host.copied, ["text from /models/small.gguf", "text from /models/small.gguf"]);
+    expect(host.transcribers.loaded.length).toBe(loads);
+    expect(host.copied).toStrictEqual([
+      "text from /models/small.gguf",
+      "text from /models/small.gguf",
+    ]);
   });
 
-  test("an empty recording is rejected as before", async () => {
+  it("an empty recording is rejected as before", async () => {
     const host = createFakeHost(settingsDir);
     host.recorder.empty = true;
 
     await dictate(host);
-    assert.deepEqual(host.toasts.at(-1), {
+    expect(host.toasts.at(-1)).toStrictEqual({
       message: "Voice error: Recording is empty",
       variant: "error",
     });

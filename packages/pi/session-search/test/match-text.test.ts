@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import type { SearchHit } from "../src/hits.ts";
 import type { IndexedItem } from "../src/index-client.ts";
@@ -27,17 +26,16 @@ const notCurrent = { owns: () => false, fullText: () => undefined };
 
 describe("cleanMatchText", () => {
   it("keeps newlines and tabs and removes escapes and other control characters", () => {
-    assert.equal(
+    expect(
       cleanMatchText("\u001b[1mbold\u001b[0m\ta\r\nb\rc\u0000\u0008\u007f\u009b\u001b]8;;x\u0007d"),
-      "bold\ta\nb\ncd",
-    );
+    ).toBe("bold\ta\nb\ncd");
   });
 });
 
 describe("copiedNoteText", () => {
   it("counts characters with a thousands separator", () => {
-    assert.equal(copiedNoteText("x".repeat(1234)), "Copied 1,234 characters");
-    assert.equal(copiedNoteText("é"), "Copied 1 character");
+    expect(copiedNoteText("x".repeat(1234))).toBe("Copied 1,234 characters");
+    expect(copiedNoteText("é")).toBe("Copied 1 character");
   });
 });
 
@@ -50,7 +48,7 @@ describe("readMatchText", () => {
       },
       index: undefined,
     });
-    assert.equal(text, "full e1#2");
+    expect(text).toBe("full e1#2");
   });
 
   it("reads index hits through the worker", async () => {
@@ -64,20 +62,19 @@ describe("readMatchText", () => {
         },
       },
     });
-    assert.equal(text, "the whole tool output");
-    assert.deepEqual(asked, [{ sessionFile: "/tmp/other.jsonl", entryId: "e1", part: 2 }]);
+    expect(text).toBe("the whole tool output");
+    expect(asked).toStrictEqual([{ sessionFile: "/tmp/other.jsonl", entryId: "e1", part: 2 }]);
   });
 
   it("refuses a clipped hit whose file changed, but keeps an unclipped one", async () => {
     const index = { readItem: () => Promise.resolve(undefined) };
-    await assert.rejects(
-      readMatchText(otherSessionHit(), { current: notCurrent, index }),
+    await expect(readMatchText(otherSessionHit(), { current: notCurrent, index })).rejects.toThrow(
       /session file changed/u,
     );
     const whole = await readMatchText(otherSessionHit({ clippedStart: false }), {
       current: notCurrent,
       index,
     });
-    assert.equal(whole, "window of the text");
+    expect(whole).toBe("window of the text");
   });
 });

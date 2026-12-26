@@ -1,12 +1,10 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { requestSessionPins } from "../../session-search/src/pin-integration.ts";
 import registerPins from "../src/index.ts";
 
-test("search discovers pins only for the active session and stale pickers cannot write", () => {
+it("search discovers pins only for the active session and stale pickers cannot write", () => {
   const subscriptions = new Map<string, (data: unknown) => void>();
   const events: ExtensionAPI["events"] = {
     on(channel, handler) {
@@ -17,7 +15,7 @@ test("search discovers pins only for the active session and stale pickers cannot
       subscriptions.get(channel)?.(data);
     },
   };
-  assert.equal(requestSessionPins(events, "current"), undefined);
+  expect(requestSessionPins(events, "current")).toBeUndefined();
   const history: SessionEntry[] = [
     {
       type: "message",
@@ -54,15 +52,15 @@ test("search discovers pins only for the active session and stale pickers cannot
     },
   } as unknown as ExtensionContext;
   lifecycle.get("session_start")?.({}, ctx);
-  assert.equal(requestSessionPins(events, "other"), undefined);
+  expect(requestSessionPins(events, "other")).toBeUndefined();
   const pins = requestSessionPins(events, "current");
-  assert.ok(pins);
-  assert.throws(() => pins.toggle("unknown"), /Cannot pin/);
+  if (!pins) expect.fail("Missing pins");
+  expect(() => pins.toggle("unknown")).toThrow(/Cannot pin/);
   pins.toggle("one");
-  assert.deepEqual([...pins.ids], ["one"]);
-  assert.ok(requestSessionPins(events, "current")?.ids.has("one"));
+  expect([...pins.ids]).toStrictEqual(["one"]);
+  expect(requestSessionPins(events, "current")?.ids.has("one")).toBeTruthy();
   lifecycle.get("session_shutdown")?.({}, ctx);
-  assert.equal(requestSessionPins(events, "current"), undefined);
-  assert.throws(() => pins.toggle("one"), /switching sessions/);
-  assert.equal(history.length, 2);
+  expect(requestSessionPins(events, "current")).toBeUndefined();
+  expect(() => pins.toggle("one")).toThrow(/switching sessions/);
+  expect(history).toHaveLength(2);
 });

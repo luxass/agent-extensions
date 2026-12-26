@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, mock, test } from "node:test";
+import { describe, expect, it, vi } from "vitest";
 
 import workerConfigurationGuard, {
   findWorkerConfigurationMutation,
@@ -8,18 +7,18 @@ import workerConfigurationGuard, {
 } from "../src/worker-configuration-guard.ts";
 
 describe("isProtectedPath", () => {
-  test("matches the file by name in any directory, with OpenCode's @ prefix or backslashes", () => {
+  it("matches the file by name in any directory, with OpenCode's @ prefix or backslashes", () => {
     for (const path of [
       "worker-configuration.d.ts",
       "apps/api/worker-configuration.d.ts",
       "@apps/api/worker-configuration.d.ts",
       "apps\\api\\worker-configuration.d.ts",
     ]) {
-      assert.equal(isProtectedPath(path), true, path);
+      expect(isProtectedPath(path), path).toBe(true);
     }
   });
 
-  test("ignores other files, other cases, and non-strings", () => {
+  it("ignores other files, other cases, and non-strings", () => {
     for (const path of [
       "worker-configuration.d.ts.bak",
       "worker-configuration.ts",
@@ -28,7 +27,7 @@ describe("isProtectedPath", () => {
       undefined,
       42,
     ]) {
-      assert.equal(isProtectedPath(path), false, String(path));
+      expect(isProtectedPath(path), String(path)).toBe(false);
     }
   });
 });
@@ -61,8 +60,8 @@ describe("findWorkerConfigurationMutation", () => {
     ['dd if=a of="worker-configuration.d.ts"', "direct-file-command"],
   ];
   for (const [command, mutation] of blocked) {
-    test(`blocks ${JSON.stringify(command)}`, () => {
-      assert.equal(findWorkerConfigurationMutation(command), mutation);
+    it(`blocks ${JSON.stringify(command)}`, () => {
+      expect(findWorkerConfigurationMutation(command)).toBe(mutation);
     });
   }
 
@@ -79,20 +78,20 @@ describe("findWorkerConfigurationMutation", () => {
     "",
   ];
   for (const command of allowed) {
-    test(`allows ${JSON.stringify(command)}`, () => {
-      assert.equal(findWorkerConfigurationMutation(command), undefined);
+    it(`allows ${JSON.stringify(command)}`, () => {
+      expect(findWorkerConfigurationMutation(command)).toBeUndefined();
     });
   }
 });
 
 /** Regular expression tests while checking `command`. The tokenizer runs one per character. */
 function regexTests(command: string): number {
-  const spy = mock.method(RegExp.prototype, "test");
+  const spy = vi.spyOn(RegExp.prototype, "test");
   try {
     findWorkerConfigurationMutation(command);
-    return spy.mock.callCount();
+    return spy.mock.calls.length;
   } finally {
-    spy.mock.restore();
+    spy.mockRestore();
   }
 }
 
@@ -100,18 +99,18 @@ describe("findWorkerConfigurationMutation work", () => {
   // OpenCode checks every shell command, and agents write files with large heredocs.
   const body = "const greeting = 'hello world'; // a line of generated code\n".repeat(4000);
 
-  test("does not tokenize a large command that cannot name the file", () => {
+  it("does not tokenize a large command that cannot name the file", () => {
     const command = `cat > src/greeting.ts <<'EOF'\n${body}EOF`;
-    assert.ok(command.length > 200_000);
+    expect(command.length).toBeGreaterThan(200_000);
     const tests = regexTests(command);
-    assert.ok(tests < 100, `${tests} regular expression tests`);
+    expect(tests, `${tests} regular expression tests`).toBeLessThan(100);
   });
 
-  test("still checks a large command that names the file", () => {
+  it("still checks a large command that names the file", () => {
     const command = `cat > apps/api/worker-configuration.d.ts <<'EOF'\n${body}EOF`;
-    assert.equal(findWorkerConfigurationMutation(command), "output-redirection");
+    expect(findWorkerConfigurationMutation(command)).toBe("output-redirection");
     const quoted = `cat > "worker-"configuration.d.ts <<'EOF'\n${body}EOF`;
-    assert.equal(findWorkerConfigurationMutation(quoted), "output-redirection");
+    expect(findWorkerConfigurationMutation(quoted)).toBe("output-redirection");
   });
 });
 
@@ -128,19 +127,19 @@ async function evaluateHook(): Promise<Evaluate> {
   const ctx = {
     permission: {
       hook: async (name: string, handler: Evaluate) => {
-        assert.equal(name, "evaluate");
+        expect(name).toBe("evaluate");
         evaluate = handler;
         return { dispose() {} };
       },
     },
   };
   await workerConfigurationGuard.setup(ctx as never);
-  assert.ok(evaluate);
+  if (!evaluate) expect.fail("Missing evaluate");
   return evaluate;
 }
 
 describe("worker configuration guard plugin", () => {
-  test("denies edits and shell commands that change the file", async () => {
+  it("denies edits and shell commands that change the file", async () => {
     const evaluate = await evaluateHook();
     for (const [action, resource] of [
       ["edit", "apps/api/worker-configuration.d.ts"],
@@ -151,15 +150,14 @@ describe("worker configuration guard plugin", () => {
         resources: ["src/index.ts", resource!],
       };
       evaluate(event);
-      assert.deepEqual(
+      expect(
         { effect: event.effect, blocked: event.message?.startsWith("BLOCKED:") },
-        { effect: "deny", blocked: true },
         `${action} ${resource}`,
-      );
+      ).toStrictEqual({ effect: "deny", blocked: true });
     }
   });
 
-  test("leaves other permissions alone", async () => {
+  it("leaves other permissions alone", async () => {
     const evaluate = await evaluateHook();
     for (const [action, resource] of [
       ["edit", "src/index.ts"],
@@ -168,7 +166,7 @@ describe("worker configuration guard plugin", () => {
     ]) {
       const event: Parameters<Evaluate>[0] = { action: action!, resources: [resource!] };
       evaluate(event);
-      assert.equal(event.effect, undefined, `${action} ${resource}`);
+      expect(event.effect, `${action} ${resource}`).toBeUndefined();
     }
   });
 });

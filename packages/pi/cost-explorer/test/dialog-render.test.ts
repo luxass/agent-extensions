@@ -1,17 +1,18 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { KEYS, openDialog, sampleSession } from "./fixtures.ts";
 
 // Clock columns show local time. Pin the zone so snapshots match on every machine.
-process.env.TZ = "UTC";
+vi.stubEnv("TZ", "UTC");
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 /**
  * The dialog's rendered lines after a sequence of keys. Snapshots of these lock in the exact
  * output, styling included, so changes to how the dialog builds its screens cannot change what
- * it shows. Update them with `node --test --test-update-snapshots` only for intended changes.
+ * it shows. For intentional changes, run `pnpm test dialog-render.test.ts --update` in this package.
  */
 function renderAfter(keys: readonly string[], width: number, rows = 40): string[] {
   const session = sampleSession();
@@ -22,7 +23,7 @@ function renderAfter(keys: readonly string[], width: number, rows = 40): string[
     lines = dialog.render(width);
   }
   for (const line of lines) {
-    assert.equal(visibleWidth(line), width, `line is not ${width} wide: ${JSON.stringify(line)}`);
+    expect(visibleWidth(line), `line is not ${width} wide: ${JSON.stringify(line)}`).toBe(width);
   }
   // The record detail shows a time in the machine's locale. Replace it with a fixed marker.
   const localTimes = new Set(
@@ -61,16 +62,16 @@ const STATES: [name: string, keys: string[]][] = [
 
 describe("cost dialog output", () => {
   for (const [name, keys] of STATES) {
-    test(`renders ${name}`, (t) => {
-      t.assert.snapshot(renderAfter(keys, 100));
+    it(`renders ${name}`, () => {
+      expect(renderAfter(keys, 100)).toMatchSnapshot();
     });
   }
 
-  test("renders a narrow dialog", (t) => {
-    t.assert.snapshot({
+  it("renders a narrow dialog", () => {
+    expect({
       overview: renderAfter([], 60, 24),
       turns: renderAfter(["3", KEYS.down], 60, 24),
       requests: renderAfter(["5", KEYS.pageDown], 60, 24),
-    });
+    }).toMatchSnapshot();
   });
 });

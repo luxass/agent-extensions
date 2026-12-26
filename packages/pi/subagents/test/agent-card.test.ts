@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
-
 import { initTheme } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SubagentRecord } from "../src/manager.ts";
 import { AgentCardBody } from "../src/ui/agent-card.ts";
@@ -25,48 +23,48 @@ function card(record: SubagentRecord, expanded = false) {
 }
 
 describe("finished agent card", () => {
-  test("shows the status, counters, and the first line of words", () => {
+  it("shows the status, counters, and the first line of words", () => {
     const { body } = card(sampleRecord({ result: sampleAnswer() }));
-    assert.deepEqual(plain(body.render(WIDTH)), [
+    expect(plain(body.render(WIDTH))).toStrictEqual([
       "✓ completed · ↻4 · 7 tool uses · 16.3k tokens (12%) · 2m 04s",
       "  Finding 1: the **session token** in `auth/0.ts` is checked twice. (ctrl+o to expand)",
     ]);
   });
 
-  test("returns the same lines on later frames without styling anything", () => {
+  it("returns the same lines on later frames without styling anything", () => {
     const { body, counter } = card(sampleRecord({ result: sampleAnswer() }));
     const first = body.render(WIDTH);
     counter.reset();
-    for (let frame = 0; frame < 20; frame++) assert.equal(body.render(WIDTH), first);
-    assert.equal(counter.calls(), 0);
+    for (let frame = 0; frame < 20; frame++) expect(body.render(WIDTH)).toBe(first);
+    expect(counter.calls()).toBe(0);
   });
 
-  test("an expanded card returns the same lines until it is invalidated", () => {
+  it("an expanded card returns the same lines until it is invalidated", () => {
     const { body, counter } = card(sampleRecord({ result: sampleAnswer() }), true);
     const first = body.render(WIDTH);
-    assert.ok(first.length > 40);
+    expect(first.length).toBeGreaterThan(40);
     counter.reset();
-    assert.equal(body.render(WIDTH), first);
-    assert.equal(counter.calls(), 0);
+    expect(body.render(WIDTH)).toBe(first);
+    expect(counter.calls()).toBe(0);
 
     body.invalidate();
     const redrawn = body.render(WIDTH);
-    assert.notEqual(redrawn, first);
-    assert.deepEqual(redrawn, first);
+    expect(redrawn).not.toBe(first);
+    expect(redrawn).toStrictEqual(first);
   });
 
-  test("draws again when the width or the answer changes", () => {
+  it("draws again when the width or the answer changes", () => {
     const record = sampleRecord({ result: "Short answer." });
     const { body } = card(record);
     const first = body.render(WIDTH);
     const narrow = body.render(30);
-    assert.notEqual(narrow, first);
-    assert.equal(plain(narrow)[1], "  Short answer.");
+    expect(narrow).not.toBe(first);
+    expect(plain(narrow)[1]).toBe("  Short answer.");
 
     record.result = "";
     record.error = "The model request failed.";
     record.status = "failed";
-    assert.deepEqual(plain(body.render(30)), [
+    expect(plain(body.render(30))).toStrictEqual([
       "✗ failed · ↻4 · 7 tool uses ·…",
       "  The model request failed.",
     ]);
@@ -87,45 +85,45 @@ function runningCard() {
 
 describe("working agent card", () => {
   beforeEach(() => {
-    mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 1, 9, 0, 2) });
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 11, 1, 9, 0, 2) });
   });
   afterEach(() => {
-    mock.timers.reset();
+    vi.useRealTimers();
   });
 
-  test("reuses its lines until the spinner moves", () => {
+  it("reuses its lines until the spinner moves", () => {
     const { body, counter } = runningCard();
     const first = body.render(WIDTH);
     counter.reset();
-    mock.timers.tick(10);
-    assert.equal(body.render(WIDTH), first);
-    assert.equal(counter.calls(), 0);
+    vi.advanceTimersByTime(10);
+    expect(body.render(WIDTH)).toBe(first);
+    expect(counter.calls()).toBe(0);
 
-    mock.timers.tick(80);
+    vi.advanceTimersByTime(80);
     const next = body.render(WIDTH);
-    assert.notEqual(next, first);
-    assert.notEqual(next[0], first[0]);
+    expect(next).not.toBe(first);
+    expect(next[0]).not.toBe(first[0]);
   });
 
-  test("draws again when the activity or counters change", () => {
+  it("draws again when the activity or counters change", () => {
     const { record, body } = runningCard();
     const first = body.render(WIDTH);
     record.activity = "grep token";
     const second = body.render(WIDTH);
-    assert.notEqual(second, first);
-    assert.match(plain(second)[0] ?? "", /grep token/);
+    expect(second).not.toBe(first);
+    expect(plain(second)[0] ?? "").toMatch(/grep token/);
 
     record.toolUses++;
     const third = body.render(WIDTH);
-    assert.notEqual(third, second);
-    assert.match(plain(third)[0] ?? "", /8 tool uses/);
+    expect(third).not.toBe(second);
+    expect(plain(third)[0] ?? "").toMatch(/8 tool uses/);
   });
 
-  test("a foreground agent offers Ctrl+B once it has run for a while", () => {
+  it("a foreground agent offers Ctrl+B once it has run for a while", () => {
     const { record, body } = runningCard();
     record.background = false;
-    assert.equal(body.render(WIDTH).length, 1);
-    mock.timers.tick(3000);
-    assert.deepEqual(plain(body.render(WIDTH)).slice(1), ["  (ctrl+b to run in background)"]);
+    expect(body.render(WIDTH)).toHaveLength(1);
+    vi.advanceTimersByTime(3000);
+    expect(plain(body.render(WIDTH)).slice(1)).toStrictEqual(["  (ctrl+b to run in background)"]);
   });
 });

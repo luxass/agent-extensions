@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type RevealUi, revealTargetAndReport } from "../src/open-match.ts";
 import {
@@ -116,7 +115,7 @@ async function runWithTimers<T>(promise: Promise<T>): Promise<T> {
       break;
     }
     await new Promise((resolve) => setImmediate(resolve));
-    mock.timers.tick(50);
+    vi.advanceTimersByTime(50);
   }
   return tracked;
 }
@@ -128,34 +127,34 @@ const TOOL_TOP_SCROLL = 3 - 2;
 
 describe("revealing a match inside collapsed tool output", () => {
   beforeEach(() => {
-    mock.timers.enable({ apis: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   });
   afterEach(() => {
-    mock.timers.reset();
+    vi.useRealTimers();
   });
 
   it("reports collapsed output and shows the top of the tool call", async () => {
     const transcript = fakeTranscript({ componentCanExpand: true });
     const outcome = await runWithTimers(revealInTranscript(transcript.tui, target, false));
-    assert.equal(outcome, "collapsed");
-    assert.equal(transcript.scrolledTo(), TOOL_TOP_SCROLL);
+    expect(outcome).toBe("collapsed");
+    expect(transcript.scrolledTo()).toBe(TOOL_TOP_SCROLL);
   });
 
   it("expands the tool component, then lands on the matched row", async () => {
     const transcript = fakeTranscript({ componentCanExpand: true });
-    assert.equal(expandHiddenToolOutput(transcript.tui, target), true);
-    assert.equal(transcript.tool.expanded, true);
+    expect(expandHiddenToolOutput(transcript.tui, target)).toBe(true);
+    expect(transcript.tool.expanded).toBe(true);
     const outcome = await runWithTimers(
       revealInTranscript(transcript.tui, target, false, { afterExpand: true }),
     );
-    assert.equal(outcome, "revealed");
-    assert.equal(transcript.scrolledTo(), MATCHED_ROW_SCROLL);
+    expect(outcome).toBe("revealed");
+    expect(transcript.scrolledTo()).toBe(MATCHED_ROW_SCROLL);
   });
 
   it("does not expand a component without setExpanded, and never throws", () => {
     const transcript = fakeTranscript({ componentCanExpand: false });
-    assert.equal(expandHiddenToolOutput(transcript.tui, target), false);
-    assert.equal(expandHiddenToolOutput(undefined, target), false);
+    expect(expandHiddenToolOutput(transcript.tui, target)).toBe(false);
+    expect(expandHiddenToolOutput(undefined, target)).toBe(false);
     const broken = {
       mode: "fullscreen",
       requestRender() {},
@@ -163,7 +162,7 @@ describe("revealing a match inside collapsed tool output", () => {
         throw new Error("internal change");
       },
     } as never;
-    assert.equal(expandHiddenToolOutput(broken, target), false);
+    expect(expandHiddenToolOutput(broken, target)).toBe(false);
   });
 
   it("expands one component when it can and says so", async () => {
@@ -171,11 +170,11 @@ describe("revealing a match inside collapsed tool output", () => {
     const globalCalls: boolean[] = [];
     const ui = fakeUi((value) => globalCalls.push(value));
     await runWithTimers(revealTargetAndReport(ui, transcript.tui, target, false));
-    assert.equal(transcript.scrolledTo(), MATCHED_ROW_SCROLL);
-    assert.deepEqual(globalCalls, [], "the global setting stays as it was");
-    assert.equal(ui.notices.length, 1);
-    assert.match(ui.notices[0] ?? "", /^Expanded that tool output/u);
-    assert.match(ui.notices[0] ?? "", /app\.tools\.expand/u);
+    expect(transcript.scrolledTo()).toBe(MATCHED_ROW_SCROLL);
+    expect(globalCalls, "the global setting stays as it was").toStrictEqual([]);
+    expect(ui.notices).toHaveLength(1);
+    expect(ui.notices[0] ?? "").toMatch(/^Expanded that tool output/u);
+    expect(ui.notices[0] ?? "").toMatch(/app\.tools\.expand/u);
   });
 
   it("falls back to expanding all tool output when the component cannot expand", async () => {
@@ -186,19 +185,19 @@ describe("revealing a match inside collapsed tool output", () => {
       transcript.setExpanded(value);
     });
     await runWithTimers(revealTargetAndReport(ui, transcript.tui, target, false));
-    assert.deepEqual(globalCalls, [true]);
-    assert.equal(transcript.scrolledTo(), MATCHED_ROW_SCROLL);
-    assert.equal(ui.notices.length, 1);
-    assert.match(ui.notices[0] ?? "", /^Expanded tool output.*collapse it/u);
+    expect(globalCalls).toStrictEqual([true]);
+    expect(transcript.scrolledTo()).toBe(MATCHED_ROW_SCROLL);
+    expect(ui.notices).toHaveLength(1);
+    expect(ui.notices[0] ?? "").toMatch(/^Expanded tool output.*collapse it/u);
   });
 
   it("shows a notice instead of success when nothing can expand the output", async () => {
     const transcript = fakeTranscript({ componentCanExpand: false });
     const ui = fakeUi();
     await runWithTimers(revealTargetAndReport(ui, transcript.tui, target, false));
-    assert.equal(transcript.scrolledTo(), TOOL_TOP_SCROLL);
-    assert.equal(ui.notices.length, 1);
-    assert.match(ui.notices[0] ?? "", /^Could not expand the tool output/u);
+    expect(transcript.scrolledTo()).toBe(TOOL_TOP_SCROLL);
+    expect(ui.notices).toHaveLength(1);
+    expect(ui.notices[0] ?? "").toMatch(/^Could not expand the tool output/u);
   });
 
   it("shows a notice when expanding does not bring the match into view", async () => {
@@ -206,8 +205,8 @@ describe("revealing a match inside collapsed tool output", () => {
     // Expanding all tool output changes nothing in this layout.
     const ui = fakeUi(() => {});
     await runWithTimers(revealTargetAndReport(ui, transcript.tui, target, false));
-    assert.equal(transcript.scrolledTo(), TOOL_TOP_SCROLL);
-    assert.equal(ui.notices.length, 1);
-    assert.match(ui.notices[0] ?? "", /^Expanded tool output, but could not find the match/u);
+    expect(transcript.scrolledTo()).toBe(TOOL_TOP_SCROLL);
+    expect(ui.notices).toHaveLength(1);
+    expect(ui.notices[0] ?? "").toMatch(/^Expanded tool output, but could not find the match/u);
   });
 });

@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   AgentSession,
@@ -10,6 +7,7 @@ import type {
   ModelRuntime,
   ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import {
   createSideSession,
@@ -51,7 +49,7 @@ const ctx = {
   modelRegistry: { getRegisteredProviderIds: () => [] },
 } as unknown as SideSessionOptions["ctx"];
 
-test("the side session gets the resolved model and thinking level", async () => {
+it("the side session gets the resolved model and thinking level", async () => {
   const { sdk, created } = fakeSdk();
 
   const session = await createSideSession({
@@ -63,14 +61,14 @@ test("the side session gets the resolved model and thinking level", async () => 
     sdk,
   });
 
-  assert.equal(session, FAKE_SESSION);
-  assert.equal(created.length, 1);
-  assert.equal(created[0]?.model, SIDE_MODEL);
-  assert.equal(created[0]?.thinkingLevel, "low");
-  assert.deepEqual(created[0]?.tools, ["read"]);
+  expect(session).toBe(FAKE_SESSION);
+  expect(created).toHaveLength(1);
+  expect(created[0]?.model).toBe(SIDE_MODEL);
+  expect(created[0]?.thinkingLevel).toBe("low");
+  expect(created[0]?.tools).toStrictEqual(["read"]);
 });
 
-test("without a model the side session leaves the choice to Pi", async () => {
+it("without a model the side session leaves the choice to Pi", async () => {
   const { sdk, created } = fakeSdk();
 
   await createSideSession({
@@ -82,11 +80,11 @@ test("without a model the side session leaves the choice to Pi", async () => {
     sdk,
   });
 
-  assert.equal(created[0]?.model, undefined);
-  assert.equal(created[0]?.thinkingLevel, "off");
+  expect(created[0]?.model).toBeUndefined();
+  expect(created[0]?.thinkingLevel).toBe("off");
 });
 
-test("only events that change the popover ask for a render", () => {
+it("only events that change the popover ask for a render", () => {
   const pending: NonNullable<BtwState["pending"]> = { question: "Why?", text: "", tools: [] };
   const thinking = assistantUpdate([{ type: "thinking", thinking: "Hmm" }]);
   const answering = assistantUpdate([
@@ -107,17 +105,17 @@ test("only events that change the popover ask for a render", () => {
     isError: false,
   } as AgentSessionEvent;
 
-  assert.equal(trackSideEvent(pending, thinking), false);
-  assert.equal(trackSideEvent(pending, answering), true);
-  assert.equal(pending.text, "Because");
-  assert.equal(trackSideEvent(pending, answering), false);
-  assert.equal(trackSideEvent(pending, toolStart), true);
-  assert.deepEqual(pending.tools, [
+  expect(trackSideEvent(pending, thinking)).toBe(false);
+  expect(trackSideEvent(pending, answering)).toBe(true);
+  expect(pending.text).toBe("Because");
+  expect(trackSideEvent(pending, answering)).toBe(false);
+  expect(trackSideEvent(pending, toolStart)).toBe(true);
+  expect(pending.tools).toStrictEqual([
     { id: "call-1", name: "read", detail: "src/index.ts", status: "running" },
   ]);
-  assert.equal(trackSideEvent(pending, toolEnd), true);
-  assert.equal(pending.tools[0]?.status, "done");
-  assert.equal(trackSideEvent(pending, toolEnd), false);
-  assert.equal(trackSideEvent(pending, { type: "agent_start" }), false);
-  assert.equal(trackSideEvent(undefined, answering), false);
+  expect(trackSideEvent(pending, toolEnd)).toBe(true);
+  expect(pending.tools[0]?.status).toBe("done");
+  expect(trackSideEvent(pending, toolEnd)).toBe(false);
+  expect(trackSideEvent(pending, { type: "agent_start" })).toBe(false);
+  expect(trackSideEvent(undefined, answering)).toBe(false);
 });

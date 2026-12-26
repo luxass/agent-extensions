@@ -1,10 +1,10 @@
-import assert from "node:assert/strict";
 import { appendFileSync, cpSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, before, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   IndexSearchService,
@@ -21,7 +21,7 @@ describe("index worker", () => {
   let location: { databasePath: string; sessionRoots: string[] };
   let sessionFile: string;
 
-  before(() => {
+  beforeAll(() => {
     temp = makeTempDir();
     const sessionsRoot = join(temp.path, "sessions");
     mkdirSync(join(sessionsRoot, "--project--"), { recursive: true });
@@ -40,7 +40,7 @@ describe("index worker", () => {
     };
   });
 
-  after(() => {
+  afterAll(() => {
     temp.remove();
   });
 
@@ -50,13 +50,13 @@ describe("index worker", () => {
     updater.onProgress((step) => progress.push(step));
     const first = updater.update();
     const second = updater.update();
-    assert.equal(first, second);
-    assert.equal(updater.isRunning, true);
+    expect(first).toBe(second);
+    expect(updater.isRunning).toBe(true);
     const summary = await first;
-    assert.equal(summary.files, 1);
-    assert.equal(summary.updated, 1);
-    assert.deepEqual(progress.at(-1), { done: 1, total: 1, changed: true });
-    assert.equal(updater.isRunning, false);
+    expect(summary.files).toBe(1);
+    expect(summary.updated).toBe(1);
+    expect(progress.at(-1)).toStrictEqual({ done: 1, total: 1, changed: true });
+    expect(updater.isRunning).toBe(false);
   });
 
   it("counts a file that fails to index and still indexes the others", async () => {
@@ -85,9 +85,9 @@ describe("index worker", () => {
     database.close();
 
     const summary = await new IndexUpdater(refusing).update();
-    assert.equal(summary.files, 2);
-    assert.equal(summary.updated, 1);
-    assert.equal(summary.failed, 1);
+    expect(summary.files).toBe(2);
+    expect(summary.updated).toBe(1);
+    expect(summary.failed).toBe(1);
   });
 
   it("searches in a worker and sees appended messages after the next update", async () => {
@@ -95,15 +95,12 @@ describe("index worker", () => {
     const searcher = service.openSearcher();
     try {
       const reply = await searcher.search("worker", "all", 10);
-      assert.deepEqual(reply?.hits.map((hit) => hit.entryId).toSorted(), ["a1", "u1"]);
+      expect(reply?.hits.map((hit) => hit.entryId).toSorted()).toStrictEqual(["a1", "u1"]);
 
       appendFileSync(sessionFile, toJsonl([userEntry("u2", "a1", "thanks, worker")]));
       await new IndexUpdater(location).update();
       const after = await searcher.search("thanks", "user", 10);
-      assert.deepEqual(
-        after?.hits.map((hit) => hit.entryId),
-        ["u2"],
-      );
+      expect(after?.hits.map((hit) => hit.entryId)).toStrictEqual(["u2"]);
     } finally {
       searcher.close();
       service.close();
@@ -115,13 +112,13 @@ describe("index worker", () => {
     const searcher = service.openSearcher();
     try {
       const capped = await searcher.search("worker", "all", 10, 1);
-      assert.equal(capped?.hits.length, 1);
-      assert.deepEqual(capped?.sessionsWithMore, [sessionFile]);
-      assert.equal(capped?.truncated, false);
+      expect(capped?.hits.length).toBe(1);
+      expect(capped?.sessionsWithMore).toStrictEqual([sessionFile]);
+      expect(capped?.truncated).toBe(false);
 
       const uncapped = await searcher.search("worker", "all", 10);
-      assert.ok((uncapped?.hits.length ?? 0) > 1);
-      assert.deepEqual(uncapped?.sessionsWithMore, []);
+      expect(uncapped?.hits.length ?? 0).toBeGreaterThan(1);
+      expect(uncapped?.sessionsWithMore).toStrictEqual([]);
     } finally {
       searcher.close();
       service.close();
@@ -136,9 +133,9 @@ describe("index worker", () => {
     const muchLater = Date.parse("2026-03-01T00:00:00.000Z");
     try {
       const recent = await searcher.search("types since:1d", "all", 10, undefined, soonAfter);
-      assert.deepEqual(recent?.hits.map((hit) => hit.entryId).toSorted(), ["a1", "u1"]);
+      expect(recent?.hits.map((hit) => hit.entryId).toSorted()).toStrictEqual(["a1", "u1"]);
       const stale = await searcher.search("types since:1d", "all", 10, undefined, muchLater);
-      assert.deepEqual(stale?.hits, []);
+      expect(stale?.hits).toStrictEqual([]);
     } finally {
       searcher.close();
       service.close();
@@ -150,7 +147,7 @@ describe("index worker", () => {
     const searcher = service.openSearcher();
     try {
       const all = await searcher.search("worker", "all", 10);
-      assert.ok((all?.hits.length ?? 0) > 0);
+      expect(all?.hits.length ?? 0).toBeGreaterThan(0);
       const excluded = await searcher.search(
         "worker",
         "all",
@@ -159,7 +156,7 @@ describe("index worker", () => {
         Date.now(),
         sessionFile,
       );
-      assert.deepEqual(excluded?.hits, []);
+      expect(excluded?.hits).toStrictEqual([]);
     } finally {
       searcher.close();
       service.close();
@@ -178,13 +175,10 @@ describe("index worker", () => {
       for (let open = 0; open < 3; open += 1) {
         const searcher = service.openSearcher();
         const reply = await searcher.search("typescript", "all", 10);
-        assert.deepEqual(
-          reply?.hits.map((hit) => hit.entryId),
-          ["u1"],
-        );
+        expect(reply?.hits.map((hit) => hit.entryId)).toStrictEqual(["u1"]);
         searcher.close();
       }
-      assert.equal(started, 1);
+      expect(started).toBe(1);
     } finally {
       service.close();
     }
@@ -196,11 +190,8 @@ describe("index worker", () => {
     try {
       const older = searcher.search("worker", "all", 10);
       const newer = searcher.search("typescript", "all", 10);
-      assert.equal(await older, undefined);
-      assert.deepEqual(
-        (await newer)?.hits.map((hit) => hit.entryId),
-        ["u1"],
-      );
+      expect(await older).toBeUndefined();
+      expect((await newer)?.hits.map((hit) => hit.entryId)).toStrictEqual(["u1"]);
     } finally {
       searcher.close();
       service.close();
@@ -229,21 +220,20 @@ describe("index worker reads one item in full", () => {
 
       const reply = await searcher.search("needle", "all", 10);
       const hit = reply?.hits[0];
-      assert.ok(hit !== undefined);
-      assert.ok(hit.text.length < longText.length, "the hit only carries a window");
+      if (hit === undefined) expect.fail("Missing hit");
+      expect(hit.text.length, "the hit only carries a window").toBeLessThan(longText.length);
       const item = { sessionFile: file, entryId: hit.entryId, part: hit.part };
-      assert.equal(await searcher.readItem(item), longText);
-      assert.equal(
+      expect(await searcher.readItem(item)).toBe(longText);
+      expect(
         await searcher.readItem({ ...item, entryId: "missing" }),
-        undefined,
         "an item the index does not know",
-      );
+      ).toBeUndefined();
 
       writeFileSync(
         file,
         toJsonl([header("long", "/work"), userEntry("u1", null, "rewritten needle")]),
       );
-      assert.equal(await searcher.readItem(item), undefined);
+      expect(await searcher.readItem(item)).toBeUndefined();
     } finally {
       searcher.close();
       service.close();
@@ -308,9 +298,9 @@ describe("index worker loader", () => {
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread, not a window.
         worker.postMessage({ type: "sync", roots: [] });
       });
-      assert.equal(reply.type, "synced");
+      expect(reply.type).toBe("synced");
       await worker.terminate();
-      assert.equal(stderr.join(""), "");
+      expect(stderr.join("")).toBe("");
     } finally {
       temp.remove();
     }

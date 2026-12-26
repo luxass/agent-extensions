@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, test } from "node:test";
 
 import { Value } from "typebox/value";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   answerText,
@@ -43,28 +42,27 @@ function red(text: string): string {
 }
 
 describe("QuestionsSchema", () => {
-  test("accepts one to four questions with two to six options", () => {
-    assert.equal(Value.Check(QuestionsSchema, { questions: [question()] }), true);
-    assert.equal(
-      Value.Check(QuestionsSchema, { questions: [question({ multiSelect: true })] }),
+  it("accepts one to four questions with two to six options", () => {
+    expect(Value.Check(QuestionsSchema, { questions: [question()] })).toBe(true);
+    expect(Value.Check(QuestionsSchema, { questions: [question({ multiSelect: true })] })).toBe(
       true,
     );
   });
 
-  test("accepts an image with or without a preview", () => {
+  it("accepts an image with or without a preview", () => {
     const options = [
       { label: "Chart", description: "Bars.", image: "chart.png" },
       { label: "Table", description: "Rows.", image: "/tmp/table.png", preview: "| a |" },
     ];
-    assert.equal(Value.Check(QuestionsSchema, { questions: [question({ options })] }), true);
+    expect(Value.Check(QuestionsSchema, { questions: [question({ options })] })).toBe(true);
   });
 
-  test("rejects a blank image path", () => {
+  it("rejects a blank image path", () => {
     const options = [...question().options, { label: "Chart", description: "Bars.", image: " " }];
-    assert.equal(Value.Check(QuestionsSchema, { questions: [question({ options })] }), false);
+    expect(Value.Check(QuestionsSchema, { questions: [question({ options })] })).toBe(false);
   });
 
-  test("rejects what Pi must report back to the model", () => {
+  it("rejects what Pi must report back to the model", () => {
     const invalid: [string, unknown][] = [
       ["no questions", { questions: [] }],
       ["five questions", { questions: Array.from({ length: 5 }, () => question()) }],
@@ -81,19 +79,19 @@ describe("QuestionsSchema", () => {
       ["an unknown field", { questions: [{ ...question(), required: true }] }],
     ];
     for (const [name, value] of invalid) {
-      assert.equal(Value.Check(QuestionsSchema, value), false, name);
+      expect(Value.Check(QuestionsSchema, value), name).toBe(false);
     }
   });
 });
 
 describe("findQuestionsProblem", () => {
-  test("accepts ordinary labels, including ones that start like a reserved label", () => {
+  it("accepts ordinary labels, including ones that start like a reserved label", () => {
     const labels = ["Otherwise", "Next steps", "Type it out"];
     const options = labels.map((label) => ({ label, description: "Fine." }));
-    assert.equal(findQuestionsProblem({ questions: [question({ options })] }), undefined);
+    expect(findQuestionsProblem({ questions: [question({ options })] })).toBeUndefined();
   });
 
-  test("rejects labels the dialog adds itself, ignoring case and punctuation", () => {
+  it("rejects labels the dialog adds itself, ignoring case and punctuation", () => {
     for (const label of [
       "Other",
       "other:",
@@ -103,17 +101,15 @@ describe("findQuestionsProblem", () => {
       "(Next)",
     ]) {
       const options = [...question().options, { label, description: "Reserved." }];
-      assert.match(
-        findQuestionsProblem({ questions: [question({ options })] }) ?? "",
+      expect(findQuestionsProblem({ questions: [question({ options })] }) ?? "", label).toMatch(
         /Do not author Other, Type something\., or Next options\./,
-        label,
       );
     }
   });
 });
 
 describe("sanitizeQuestions", () => {
-  test("removes terminal sequences from every authored string", () => {
+  it("removes terminal sequences from every authored string", () => {
     const params: Questions = {
       questions: [
         {
@@ -127,7 +123,7 @@ describe("sanitizeQuestions", () => {
       ],
     };
 
-    assert.deepEqual(sanitizeQuestions(params), {
+    expect(sanitizeQuestions(params)).toStrictEqual({
       questions: [
         {
           question: "Which one?",
@@ -144,7 +140,7 @@ describe("sanitizeQuestions", () => {
 
 describe("loadOptionImages", () => {
   let directory = "";
-  before(async () => {
+  beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "pi-questions-images-"));
     await mkdir(join(directory, "charts"));
     await writePng(join(directory, "charts", "bars.png"));
@@ -157,7 +153,7 @@ describe("loadOptionImages", () => {
     await writePng(join(directory, "huge.png"));
     await truncate(join(directory, "huge.png"), MAX_IMAGE_BYTES + 1);
   });
-  after(() => rm(directory, { recursive: true, force: true }));
+  afterAll(() => rm(directory, { recursive: true, force: true }));
 
   /** Loads one option image with `path`, from the temporary directory. */
   async function load(path: string) {
@@ -166,30 +162,30 @@ describe("loadOptionImages", () => {
       { label: "Text", description: "No image." },
     ];
     const images = await loadOptionImages({ questions: [question({ options })] }, directory);
-    assert.equal(images.size, 1);
+    expect(images.size).toBe(1);
     return images.get(path)!;
   }
 
-  test("resolves a relative path against the working directory", async () => {
+  it("resolves a relative path against the working directory", async () => {
     const image = await load("charts/bars.png");
-    assert.equal(image.name, "bars.png");
-    assert.ok("data" in image);
-    assert.equal(image.mimeType, "image/png");
-    assert.deepEqual(Buffer.from(image.data, "base64"), pngBytes(40, 20));
+    expect(image.name).toBe("bars.png");
+    if (!("data" in image)) expect.fail("Expected image data");
+    expect(image.mimeType).toBe("image/png");
+    expect(Buffer.from(image.data, "base64")).toStrictEqual(pngBytes(40, 20));
   });
 
-  test("reads an absolute path as is", async () => {
+  it("reads an absolute path as is", async () => {
     const image = await load(join(directory, "charts", "bars.png"));
-    assert.ok("data" in image);
+    if (!("data" in image)) expect.fail("Expected image data");
   });
 
-  test("detects the type from the file's bytes", async () => {
+  it("detects the type from the file's bytes", async () => {
     const image = await load("bars.jpg");
-    assert.ok("mimeType" in image);
-    assert.equal(image.mimeType, "image/png");
+    if (!("mimeType" in image)) expect.fail("Expected an image MIME type");
+    expect(image.mimeType).toBe("image/png");
   });
 
-  test("reads a path shared by several options once", async () => {
+  it("reads a path shared by several options once", async () => {
     const options = [
       { label: "A", description: "First.", image: "charts/bars.png" },
       { label: "B", description: "Second.", image: "charts/bars.png" },
@@ -198,7 +194,7 @@ describe("loadOptionImages", () => {
       { questions: [question({ options }), question({ options })] },
       directory,
     );
-    assert.deepEqual([...images.keys()], ["charts/bars.png"]);
+    expect([...images.keys()]).toStrictEqual(["charts/bars.png"]);
   });
 
   const problems: [name: string, path: string, problem: string][] = [
@@ -210,8 +206,8 @@ describe("loadOptionImages", () => {
     ["a truncated image", "broken.png", "unreadable image data"],
   ];
   for (const [name, path, problem] of problems) {
-    test(`explains why it cannot show ${name}`, async () => {
-      assert.deepEqual(await load(path), {
+    it(`explains why it cannot show ${name}`, async () => {
+      expect(await load(path)).toStrictEqual({
         path,
         name: path.split("/").at(-1),
         problem,
@@ -219,8 +215,8 @@ describe("loadOptionImages", () => {
     });
   }
 
-  test("reads nothing without images", async () => {
-    assert.equal((await loadOptionImages({ questions: [question()] }, directory)).size, 0);
+  it("reads nothing without images", async () => {
+    expect((await loadOptionImages({ questions: [question()] }, directory)).size).toBe(0);
   });
 });
 
@@ -229,7 +225,7 @@ describe("collectAnswers", () => {
     questions: [question(), question(), question(), question()],
   };
 
-  test("keeps option order, trims text, and lists questions without an answer", () => {
+  it("keeps option order, trims text, and lists questions without an answer", () => {
     const result = collectAnswers(
       params,
       [
@@ -242,7 +238,7 @@ describe("collectAnswers", () => {
       "   ",
     );
 
-    assert.deepEqual(result, {
+    expect(result).toStrictEqual({
       answers: [
         {
           questionIndex: 0,
@@ -269,26 +265,25 @@ describe("collectAnswers", () => {
     });
   });
 
-  test("keeps a trimmed global note and leaves out unanswered when all are answered", () => {
+  it("keeps a trimmed global note and leaves out unanswered when all are answered", () => {
     const result = collectAnswers({ questions: [question()] }, [draft([0])], "  Thanks!  ");
-    assert.equal(result.globalNote, "Thanks!");
-    assert.equal("unanswered" in result, false);
+    expect(result.globalNote).toBe("Thanks!");
+    expect("unanswered" in result).toBe(false);
   });
 });
 
 describe("answerText and cancelledResult", () => {
-  test("joins choices and a custom answer, or says it was not answered", () => {
+  it("joins choices and a custom answer, or says it was not answered", () => {
     const base = { questionIndex: 0, question: "Scope?" };
-    assert.equal(
-      answerText({ ...base, selected: ["Small change"], custom: "Docs too" }),
+    expect(answerText({ ...base, selected: ["Small change"], custom: "Docs too" })).toBe(
       "Small change, Docs too",
     );
-    assert.equal(answerText({ ...base, selected: [], notes: "Unsure" }), "Not answered");
+    expect(answerText({ ...base, selected: [], notes: "Unsure" })).toBe("Not answered");
   });
 
-  test("adds an error and message only when given", () => {
-    assert.deepEqual(cancelledResult(), { answers: [], cancelled: true });
-    assert.deepEqual(cancelledResult("no_ui", "Questions need the terminal."), {
+  it("adds an error and message only when given", () => {
+    expect(cancelledResult()).toStrictEqual({ answers: [], cancelled: true });
+    expect(cancelledResult("no_ui", "Questions need the terminal.")).toStrictEqual({
       answers: [],
       cancelled: true,
       error: "no_ui",

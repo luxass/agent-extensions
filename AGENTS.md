@@ -18,9 +18,9 @@ Run package installation commands through Socket Firewall, for example `sfw pnpm
 
 ## Validation
 
-Write automated tests with Node's built-in test runner, using `node:test` and `node:assert/strict`. Follow [Tests](CONTRIBUTING.md#tests) for file locations and package setup. Do not add another test runner, assertion library, or test dependency without approval under the [dependency policy](#dependencies).
+Use Vitest’s `it` and `it.each` for test cases and `expect` for assertions. Follow [Tests](CONTRIBUTING.md#tests) for package setup, fake timers, and snapshot updates. The [dependency policy](#dependencies) also applies to test dependencies.
 
-Test logic that runs without a host: parsing, formatting, state, and code driven through a small fake of the host API. Use `mock.timers` for code that waits. Rendering, commands, and model behavior still need manual testing in Pi and OpenCode. The maintainer does that testing.
+Prefer unit tests and focused UI fakes. For Pi commands, extension hooks, or tool calls that need a real session, use [@luxass/pi-test-utils](packages/shared/pi-test-utils/README.md). Script model replies instead of using live providers. The maintainer tests terminal behavior and live models in Pi and OpenCode.
 
 Run the root lint, formatting, typecheck, and test commands documented in [Checks and fixes](CONTRIBUTING.md#checks-and-fixes). Keep lint, formatting, and tests as single root runs. Keep recursive package typechecking in the existing root command.
 

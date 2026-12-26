@@ -1,10 +1,10 @@
-import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   fetchModelsDevCostMap,
@@ -12,7 +12,6 @@ import {
   MODELS_DEV_CACHE_TTL_MS,
   MODELS_DEV_RETRY_BASE_MS,
 } from "../src/relay/crow/lib.ts";
-import type * as CrowLib from "../src/relay/crow/lib.ts";
 
 /** The models.dev cost of claude-sonnet-9 in the fixture, with a long-context tier. */
 const claudeCost = {
@@ -79,7 +78,7 @@ function readCache(): {
 }
 
 function mockFetch(respond: () => Promise<Response>): void {
-  mock.method(globalThis, "fetch", () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(() => {
     fetchCalls += 1;
     return respond();
   });
@@ -91,11 +90,13 @@ beforeEach(() => {
   cacheReads = 0;
   fetchCalls = 0;
 
-  mock.method(fsPromises, "readFile", (...args: Parameters<typeof fsPromises.readFile>) => {
-    if (args[0] === cachePath) cacheReads += 1;
-    return readFileUncounted(...args);
-  });
-  mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+  vi.spyOn(fsPromises, "readFile").mockImplementation(
+    (...args: Parameters<typeof fsPromises.readFile>) => {
+      if (args[0] === cachePath) cacheReads += 1;
+      return readFileUncounted(...args);
+    },
+  );
+  vi.spyOn(fs, "readFileSync").mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
     if (args[0] === cachePath) cacheReads += 1;
     return readFileSyncUncounted(...args);
   });
@@ -105,55 +106,55 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  mock.restoreAll();
-  mock.timers.reset();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   syncBuiltinESMExports();
   fs.rmSync(agentDir, { recursive: true, force: true });
 });
 
 describe("models.dev cost cache", () => {
-  test("reads a fresh cache once and reuses it until the file changes", async () => {
+  it("reads a fresh cache once and reuses it until the file changes", async () => {
     writeCache({ timestamp: Date.now(), costOnly: true, providers: modelsDevPayload() });
 
     for (let call = 0; call < 3; call++) {
       const catalog = await fetchModelsDevCostMap(agentDir);
-      assert.equal(matchModelCost("gpt-5", catalog).input, 1.25);
+      expect(matchModelCost("gpt-5", catalog).input).toBe(1.25);
     }
-    assert.equal(cacheReads, 1);
-    assert.equal(fetchCalls, 0);
+    expect(cacheReads).toBe(1);
+    expect(fetchCalls).toBe(0);
 
     writeCache({ timestamp: Date.now(), costOnly: true, providers: modelsDevPayload(2.5) });
     const changed = await fetchModelsDevCostMap(agentDir);
-    assert.equal(matchModelCost("gpt-5", changed).input, 2.5);
-    assert.equal(cacheReads, 2);
+    expect(matchModelCost("gpt-5", changed).input).toBe(2.5);
+    expect(cacheReads).toBe(2);
   });
 
-  test("keeps the parsed cache when the module is loaded again, as /reload does", async () => {
+  it("keeps the parsed cache when the module is loaded again, as /reload does", async () => {
     writeCache({ timestamp: Date.now(), costOnly: true, providers: modelsDevPayload() });
     await fetchModelsDevCostMap(agentDir);
 
-    const reloaded = (await import(
-      `../src/relay/crow/lib.ts?reload=${Date.now()}`
-    )) as typeof CrowLib;
+    vi.resetModules();
+    const reloaded = await import("../src/relay/crow/lib.ts");
+    expect(reloaded.fetchModelsDevCostMap).not.toBe(fetchModelsDevCostMap);
     const catalog = await reloaded.fetchModelsDevCostMap(agentDir);
 
-    assert.equal(reloaded.matchModelCost("gpt-5", catalog).input, 1.25);
-    assert.equal(cacheReads, 1);
+    expect(reloaded.matchModelCost("gpt-5", catalog).input).toBe(1.25);
+    expect(cacheReads).toBe(1);
   });
 
-  test("reads a full cache from older versions and rewrites it with costs only", async () => {
+  it("reads a full cache from older versions and rewrites it with costs only", async () => {
     const timestamp = Date.now() - 1000;
     writeCache({ timestamp, providers: modelsDevPayload() });
 
     const catalog = await fetchModelsDevCostMap(agentDir);
 
-    assert.deepEqual(matchModelCost("gpt-5", catalog), {
+    expect(matchModelCost("gpt-5", catalog)).toStrictEqual({
       input: 1.25,
       output: 10,
       cacheRead: 0.125,
       cacheWrite: 0,
     });
-    assert.deepEqual(matchModelCost("claude-sonnet-9", catalog), {
+    expect(matchModelCost("claude-sonnet-9", catalog)).toStrictEqual({
       input: 3,
       output: 15,
       cacheRead: 0.3,
@@ -162,12 +163,12 @@ describe("models.dev cost cache", () => {
         { input: 6, output: 22.5, cacheRead: 0.3, cacheWrite: 3.75, inputTokensAbove: 200000 },
       ],
     });
-    assert.equal(fetchCalls, 0);
+    expect(fetchCalls).toBe(0);
 
     const rewritten = readCache();
-    assert.equal(rewritten.timestamp, timestamp);
-    assert.equal(rewritten.costOnly, true);
-    assert.deepEqual(rewritten.providers, {
+    expect(rewritten.timestamp).toBe(timestamp);
+    expect(rewritten.costOnly).toBe(true);
+    expect(rewritten.providers).toStrictEqual({
       openai: {
         models: { "gpt-5": { cost: { input: 1.25, output: 10, cache_read: 0.125 } } },
       },
@@ -180,35 +181,34 @@ describe("models.dev cost cache", () => {
 
     // The rewritten cache gives the same prices and is not parsed again.
     const again = await fetchModelsDevCostMap(agentDir);
-    assert.deepEqual(
-      matchModelCost("claude-sonnet-9", again),
+    expect(matchModelCost("claude-sonnet-9", again)).toStrictEqual(
       matchModelCost("claude-sonnet-9", catalog),
     );
-    assert.equal(cacheReads, 1);
+    expect(cacheReads).toBe(1);
   });
 
-  test("stores only costs after fetching models.dev", async () => {
+  it("stores only costs after fetching models.dev", async () => {
     mockFetch(async () => Response.json(modelsDevPayload()));
 
     const catalog = await fetchModelsDevCostMap(agentDir);
 
-    assert.equal(fetchCalls, 1);
-    assert.equal(matchModelCost("gpt-5", catalog).input, 1.25);
+    expect(fetchCalls).toBe(1);
+    expect(matchModelCost("gpt-5", catalog).input).toBe(1.25);
     const written = readCache();
-    assert.equal(written.costOnly, true);
-    assert.deepEqual(Object.keys(written.providers), ["openai", "anthropic"]);
-    assert.deepEqual(written.providers.openai, {
+    expect(written.costOnly).toBe(true);
+    expect(Object.keys(written.providers)).toStrictEqual(["openai", "anthropic"]);
+    expect(written.providers.openai).toStrictEqual({
       models: { "gpt-5": { cost: { input: 1.25, output: 10, cache_read: 0.125 } } },
     });
 
     // The file just written is not read back.
     await fetchModelsDevCostMap(agentDir);
-    assert.equal(cacheReads, 0);
-    assert.equal(fetchCalls, 1);
+    expect(cacheReads).toBe(0);
+    expect(fetchCalls).toBe(1);
   });
 
-  test("waits longer after each failed fetch and keeps the stale prices meanwhile", async () => {
-    mock.timers.enable({ apis: ["Date"], now: 1_000_000_000_000 });
+  it("waits longer after each failed fetch and keeps the stale prices meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000_000 });
     writeCache({
       timestamp: Date.now() - MODELS_DEV_CACHE_TTL_MS - 1,
       costOnly: true,
@@ -217,40 +217,40 @@ describe("models.dev cost cache", () => {
     mockFetch(() => Promise.reject(new Error("offline")));
 
     const stale = await fetchModelsDevCostMap(agentDir);
-    assert.equal(matchModelCost("gpt-5", stale).input, 1.25);
-    assert.equal(fetchCalls, 1);
+    expect(matchModelCost("gpt-5", stale).input).toBe(1.25);
+    expect(fetchCalls).toBe(1);
 
     // Within the first wait, no request is made.
-    mock.timers.tick(MODELS_DEV_RETRY_BASE_MS - 1);
-    assert.equal(matchModelCost("gpt-5", await fetchModelsDevCostMap(agentDir)).input, 1.25);
-    assert.equal(fetchCalls, 1);
+    vi.advanceTimersByTime(MODELS_DEV_RETRY_BASE_MS - 1);
+    expect(matchModelCost("gpt-5", await fetchModelsDevCostMap(agentDir)).input).toBe(1.25);
+    expect(fetchCalls).toBe(1);
 
-    mock.timers.tick(1);
+    vi.advanceTimersByTime(1);
     await fetchModelsDevCostMap(agentDir);
-    assert.equal(fetchCalls, 2);
+    expect(fetchCalls).toBe(2);
 
     // The second failure doubles the wait.
-    mock.timers.tick(MODELS_DEV_RETRY_BASE_MS);
+    vi.advanceTimersByTime(MODELS_DEV_RETRY_BASE_MS);
     await fetchModelsDevCostMap(agentDir);
-    assert.equal(fetchCalls, 2);
-    mock.timers.tick(MODELS_DEV_RETRY_BASE_MS);
+    expect(fetchCalls).toBe(2);
+    vi.advanceTimersByTime(MODELS_DEV_RETRY_BASE_MS);
     mockFetch(async () => Response.json(modelsDevPayload(2.5)));
     const fresh = await fetchModelsDevCostMap(agentDir);
-    assert.equal(fetchCalls, 3);
-    assert.equal(matchModelCost("gpt-5", fresh).input, 2.5);
+    expect(fetchCalls).toBe(3);
+    expect(matchModelCost("gpt-5", fresh).input).toBe(2.5);
   });
 
-  test("a failed fetch without any cache backs off too", async () => {
+  it("a failed fetch without any cache backs off too", async () => {
     mockFetch(async () => new Response("unavailable", { status: 503 }));
 
     const empty = await fetchModelsDevCostMap(agentDir);
     await fetchModelsDevCostMap(agentDir);
 
-    assert.equal(empty.exact.size, 0);
-    assert.equal(fetchCalls, 1);
+    expect(empty.exact.size).toBe(0);
+    expect(fetchCalls).toBe(1);
   });
 
-  test("a cancelled refresh does not count as a failed fetch", async () => {
+  it("a cancelled refresh does not count as a failed fetch", async () => {
     const controller = new AbortController();
     mockFetch(() => {
       controller.abort();
@@ -261,7 +261,7 @@ describe("models.dev cost cache", () => {
     mockFetch(async () => Response.json(modelsDevPayload()));
     const catalog = await fetchModelsDevCostMap(agentDir);
 
-    assert.equal(fetchCalls, 2);
-    assert.equal(matchModelCost("gpt-5", catalog).input, 1.25);
+    expect(fetchCalls).toBe(2);
+    expect(matchModelCost("gpt-5", catalog).input).toBe(1.25);
   });
 });

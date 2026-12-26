@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import gitInterceptor from "../src/git-interceptor.ts";
 
@@ -36,69 +34,68 @@ for (const command of [
   "echo example # git commit --no-verify",
   "echo 'git commit'; git status",
 ]) {
-  test(`leaves ${command} unchanged`, () => {
-    assert.deepEqual(intercept(command), { command, result: undefined });
+  it(`leaves ${command} unchanged`, () => {
+    expect(intercept(command)).toStrictEqual({ command, result: undefined });
   });
 }
 
-test("does not interpret other tools as shell commands", () => {
+it("does not interpret other tools as shell commands", () => {
   const command = "git commit --no-verify";
 
-  assert.deepEqual(intercept(command, "read"), { command, result: undefined });
+  expect(intercept(command, "read")).toStrictEqual({ command, result: undefined });
 });
 
-test("sets editor defaults for the Git process, not its neighbors", () => {
+it("sets editor defaults for the Git process, not its neighbors", () => {
   const command = "git status && git -C 'my repo' rebase --continue; node check.js";
 
   const result = intercept(command);
 
-  assert.equal(
-    result.command,
+  expect(result.command).toBe(
     `git status && ${editor}git -C 'my repo' rebase --continue; node check.js`,
   );
 });
 
-test("respects both command boundaries and quoted shell punctuation", () => {
+it("respects both command boundaries and quoted shell punctuation", () => {
   const first = `git commit -m 'docs: explain --no-verify; git rebase && more'`;
   const second = `/usr/bin/git tag -a v1 -m 'explain --no-gpg-sign'`;
 
   const result = intercept(`${first}\n${second}`);
 
-  assert.equal(result.result, undefined);
-  assert.equal(result.command, `${editor}${first}\n${editor}${second}`);
+  expect(result.result).toBeUndefined();
+  expect(result.command).toBe(`${editor}${first}\n${editor}${second}`);
 });
 
-test("treats a literal option used as a message as data", () => {
+it("treats a literal option used as a message as data", () => {
   const command = "git commit -m '--no-verify'";
 
-  assert.deepEqual(intercept(command), { command: editor + command, result: undefined });
+  expect(intercept(command)).toStrictEqual({ command: editor + command, result: undefined });
 });
 
-test("does not partially rewrite a blocked compound command", () => {
+it("does not partially rewrite a blocked compound command", () => {
   const command = "git rebase --continue && git push --no-verify";
 
   const result = intercept(command);
 
-  assert.equal(result.result?.block, true);
-  assert.equal(result.command, command);
+  expect(result.result?.block).toBe(true);
+  expect(result.command).toBe(command);
 });
 
-test("preserves arguments and assignments around a command wrapper", () => {
+it("preserves arguments and assignments around a command wrapper", () => {
   const result = intercept("CI=1 command git -c color.ui=false merge topic");
 
-  assert.equal(result.command, `CI=1 ${editor}command git -c color.ui=false merge topic`);
+  expect(result.command).toBe(`CI=1 ${editor}command git -c color.ui=false merge topic`);
 });
 
-test("keeps editor defaults inside shell conditionals", () => {
+it("keeps editor defaults inside shell conditionals", () => {
   const result = intercept("if git status; then git branch --edit-description; fi");
 
-  assert.equal(result.command, `if git status; then ${editor}git branch --edit-description; fi`);
+  expect(result.command).toBe(`if git status; then ${editor}git branch --edit-description; fi`);
 });
 
-test("does not rewrite a heredoc body as a shell command", () => {
+it("does not rewrite a heredoc body as a shell command", () => {
   const command = "cat <<'EOF'\ngit rebase --continue\nEOF";
 
-  assert.equal(intercept(command).command, command);
+  expect(intercept(command).command).toBe(command);
 });
 
 for (const command of [
@@ -113,11 +110,11 @@ for (const command of [
   "bash -c 'git commit --no-verify'",
   'echo "$(git commit --no-verify)"',
 ]) {
-  test(`protects hooks in ${command}`, () => {
+  it(`protects hooks in ${command}`, () => {
     const { result } = intercept(command);
 
-    assert.equal(result?.block, true);
-    assert.match(result.reason, /hooks/i);
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toMatch(/hooks/i);
   });
 }
 
@@ -134,10 +131,10 @@ for (const command of [
   "export GIT_CONFIG_KEY_1='commit.gpgsign'; export GIT_CONFIG_VALUE_1=off; git commit",
   "git status | git commit --no-gpg-sign",
 ]) {
-  test(`preserves signing in ${command}`, () => {
+  it(`preserves signing in ${command}`, () => {
     const { result } = intercept(command);
 
-    assert.equal(result?.block, true);
-    assert.match(result.reason, /signing/i);
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toMatch(/signing/i);
   });
 }

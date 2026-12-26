@@ -4,8 +4,7 @@
  * `node --test` output, searched with a multi-term query that includes "a".
  */
 
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SearchHit } from "../src/hits.ts";
 import {
@@ -58,7 +57,7 @@ const hit: SearchHit = {
 
 function realTarget(): RevealTarget {
   const target = buildRevealTarget([call, result], hit, QUERY);
-  assert.ok(target !== undefined);
+  if (target === undefined) expect.fail("Missing target");
   return target;
 }
 
@@ -156,7 +155,7 @@ async function runWithTimers<T>(promise: Promise<T>): Promise<T> {
       break;
     }
     await new Promise((resolve) => setImmediate(resolve));
-    mock.timers.tick(50);
+    vi.advanceTimersByTime(50);
   }
   return tracked;
 }
@@ -165,51 +164,48 @@ describe("the needle for a multi-term match", () => {
   it("comes from the line where the terms match, not the first 'a' in the text", () => {
     const text = OUTPUT_LINES.join("\n");
     const at = bestMatchIndex(text, termPatterns(parseQuery(QUERY)));
-    assert.ok(text.slice(at).startsWith("re-indexes a file that shrank"));
+    expect(text.slice(at).startsWith("re-indexes a file that shrank")).toBeTruthy();
   });
 
   it("matches the first match for a single term", () => {
     const text = "one needle\ntwo needle";
-    assert.equal(bestMatchIndex(text, termPatterns(parseQuery("needle"))), 4);
+    expect(bestMatchIndex(text, termPatterns(parseQuery("needle")))).toBe(4);
   });
 
   it("marks the match needle as pinpointing it, and the message start as not", () => {
     const target = realTarget();
-    assert.deepEqual(target.identity, { toolCallId: "call-a1-0" });
-    assert.deepEqual(
-      target.needles.map((needle) => [needle.text, needle.pinpoints]),
-      [
-        ["re-indexes a file that shrank (8.130724ms)", true],
-        ["▶ CurrentSessionSearcher", false],
-      ],
-    );
+    expect(target.identity).toStrictEqual({ toolCallId: "call-a1-0" });
+    expect(target.needles.map((needle) => [needle.text, needle.pinpoints])).toStrictEqual([
+      ["re-indexes a file that shrank (8.130724ms)", true],
+      ["▶ CurrentSessionSearcher", false],
+    ]);
   });
 });
 
 describe("opening a match deep inside collapsed tool output", () => {
   beforeEach(() => {
-    mock.timers.enable({ apis: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   });
   afterEach(() => {
-    mock.timers.reset();
+    vi.useRealTimers();
   });
 
   it("expands the output and lands on the matched row, far below the tool's top", async () => {
     const transcript = fakeTranscript(OUTPUT_LINES);
     const ui = fakeUi();
     await runWithTimers(revealTargetAndReport(ui, transcript.tui, realTarget(), false));
-    assert.equal(transcript.scrolledTo(), OUTPUT_START + MATCHED_LINE_INDEX - ROWS_ABOVE);
-    assert.equal(ui.notices.length, 1);
-    assert.match(ui.notices[0] ?? "", /^Expanded that tool output/u);
-    assert.deepEqual(ui.statuses, [ui.notices[0]], "the notice also shows in the footer");
+    expect(transcript.scrolledTo()).toBe(OUTPUT_START + MATCHED_LINE_INDEX - ROWS_ABOVE);
+    expect(ui.notices).toHaveLength(1);
+    expect(ui.notices[0] ?? "").toMatch(/^Expanded that tool output/u);
+    expect(ui.statuses, "the notice also shows in the footer").toStrictEqual([ui.notices[0]]);
   });
 
   it("clears the footer notice after a while", async () => {
     const transcript = fakeTranscript(OUTPUT_LINES);
     const ui = fakeUi();
     await runWithTimers(revealTargetAndReport(ui, transcript.tui, realTarget(), false));
-    mock.timers.tick(REVEAL_STATUS_MS);
-    assert.deepEqual(ui.statuses, [ui.notices[0], undefined]);
+    vi.advanceTimersByTime(REVEAL_STATUS_MS);
+    expect(ui.statuses).toStrictEqual([ui.notices[0], undefined]);
   });
 
   it("reports a miss after expanding instead of landing on the message start", async () => {
@@ -218,9 +214,9 @@ describe("opening a match deep inside collapsed tool output", () => {
     const transcript = fakeTranscript(withoutMatch);
     const ui = fakeUi();
     await runWithTimers(revealTargetAndReport(ui, transcript.tui, realTarget(), false));
-    assert.equal(transcript.scrolledTo(), OUTPUT_START - ROWS_ABOVE, "shows the message start");
-    assert.equal(ui.notices.length, 1);
-    assert.match(ui.notices[0] ?? "", /^Expanded tool output, but could not find the match/u);
-    assert.deepEqual(ui.statuses, [ui.notices[0]]);
+    expect(transcript.scrolledTo(), "shows the message start").toBe(OUTPUT_START - ROWS_ABOVE);
+    expect(ui.notices).toHaveLength(1);
+    expect(ui.notices[0] ?? "").toMatch(/^Expanded tool output, but could not find the match/u);
+    expect(ui.statuses).toStrictEqual([ui.notices[0]]);
   });
 });

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { JobScheduler } from "../src/jobs.ts";
 import { registerScheduleTools } from "../src/tools.ts";
@@ -34,23 +33,28 @@ function register(options: { runsJobs?: boolean; withSession?: boolean } = {}): 
 }
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: START });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    now: START,
+  });
 });
 
 afterEach(() => {
-  mock.timers.reset();
+  vi.useRealTimers();
 });
 
-test("registers the tools to start, list, and cancel timed jobs and watches", () => {
+it("registers the tools to start, list, and cancel timed jobs and watches", () => {
   const { host } = register();
-  assert.deepEqual(
-    [...host.tools.keys()],
-    ["schedule_job", "watch_job", "list_scheduled_jobs", "cancel_scheduled_job"],
-  );
+  expect([...host.tools.keys()]).toStrictEqual([
+    "schedule_job",
+    "watch_job",
+    "list_scheduled_jobs",
+    "cancel_scheduled_job",
+  ]);
 });
 
 describe("schedule_job", () => {
-  test("schedules a job after a delay", async () => {
+  it("schedules a job after a delay", async () => {
     const { scheduler, run } = register();
     const text = await run("schedule_job", {
       name: "check-ci",
@@ -58,27 +62,27 @@ describe("schedule_job", () => {
       delay: "1h30m",
     });
 
-    assert.equal(scheduler.pending()[0]?.dueAt, START + 90 * MINUTE);
-    assert.match(text, /^Scheduled check-ci for 17:30 \(in 1h 30m\)\./);
-    assert.match(text, /Do not wait for it or check on it\.$/);
+    expect(scheduler.pending()[0]?.dueAt).toBe(START + 90 * MINUTE);
+    expect(text).toMatch(/^Scheduled check-ci for 17:30 \(in 1h 30m\)\./);
+    expect(text).toMatch(/Do not wait for it or check on it\.$/);
   });
 
-  test("schedules a job at a clock time", async () => {
+  it("schedules a job at a clock time", async () => {
     const { scheduler, run } = register();
     await run("schedule_job", { name: "standup", prompt: "Standup.", at: "18:00" });
-    assert.equal(scheduler.pending()[0]?.dueAt, START + 2 * HOUR);
+    expect(scheduler.pending()[0]?.dueAt).toBe(START + 2 * HOUR);
   });
 
-  test("starts a repeating job one interval from now when no time is given", async () => {
+  it("starts a repeating job one interval from now when no time is given", async () => {
     const { scheduler, run } = register();
     const text = await run("schedule_job", { name: "ping", prompt: "Ping.", every: "30m" });
 
-    assert.equal(scheduler.pending()[0]?.dueAt, START + 30 * MINUTE);
-    assert.equal(scheduler.pending()[0]?.every, 30 * MINUTE);
-    assert.match(text, /, then every 30m\./);
+    expect(scheduler.pending()[0]?.dueAt).toBe(START + 30 * MINUTE);
+    expect(scheduler.pending()[0]?.every).toBe(30 * MINUTE);
+    expect(text).toMatch(/, then every 30m\./);
   });
 
-  test("keeps skip_if_late and mentions it", async () => {
+  it("keeps skip_if_late and mentions it", async () => {
     const { scheduler, run } = register();
     const text = await run("schedule_job", {
       name: "merge",
@@ -87,17 +91,17 @@ describe("schedule_job", () => {
       skip_if_late: "5m",
     });
 
-    assert.equal(scheduler.pending()[0]?.skipIfLate, 5 * MINUTE);
-    assert.match(text, /A run that would start more than 5m late is skipped\./);
+    expect(scheduler.pending()[0]?.skipIfLate).toBe(5 * MINUTE);
+    expect(text).toMatch(/A run that would start more than 5m late is skipped\./);
   });
 
-  test("says when the job waits for an interactive run", async () => {
+  it("says when the job waits for an interactive run", async () => {
     const { run } = register({ runsJobs: false });
     const text = await run("schedule_job", { name: "later", prompt: "Later.", delay: "5m" });
-    assert.match(text, /runs when this session is next open in the terminal/);
+    expect(text).toMatch(/runs when this session is next open in the terminal/);
   });
 
-  test("rejects unclear times with a message the model can act on", async () => {
+  it("rejects unclear times with a message the model can act on", async () => {
     const { host, run } = register();
     const base = { name: "check-ci", prompt: "Check CI." };
     const invalid: [Record<string, unknown>, RegExp][] = [
@@ -110,24 +114,23 @@ describe("schedule_job", () => {
       [{ every: "30s" }, /at most once a minute/],
     ];
     for (const [params, message] of invalid) {
-      await assert.rejects(run("schedule_job", { ...base, ...params }), message);
+      await expect(run("schedule_job", { ...base, ...params })).rejects.toThrow(message);
     }
-    assert.deepEqual(host.entries, []);
+    expect(host.entries).toStrictEqual([]);
   });
 
-  test("fails before a session has started", async () => {
+  it("fails before a session has started", async () => {
     const { run } = register({ withSession: false });
-    await assert.rejects(
+    await expect(
       run("schedule_job", { name: "check-ci", prompt: "Check CI.", delay: "5m" }),
-      /not available until the session has started/,
-    );
+    ).rejects.toThrow(/not available until the session has started/);
   });
 });
 
 describe("list_scheduled_jobs and cancel_scheduled_job", () => {
-  test("lists pending jobs, the next one first, with their repeat and limit", async () => {
+  it("lists pending jobs, the next one first, with their repeat and limit", async () => {
     const { run } = register();
-    assert.equal(await run("list_scheduled_jobs", {}), "No jobs are scheduled.");
+    expect(await run("list_scheduled_jobs", {})).toBe("No jobs are scheduled.");
 
     await run("schedule_job", { name: "ping", prompt: "Ping.\nMore.", every: "30m" });
     await run("schedule_job", {
@@ -137,8 +140,7 @@ describe("list_scheduled_jobs and cancel_scheduled_job", () => {
       skip_if_late: "2m",
     });
 
-    assert.equal(
-      await run("list_scheduled_jobs", {}),
+    expect(await run("list_scheduled_jobs", {})).toBe(
       [
         "merge · 16:05 (in 5m) · skip if 2m late · Merge PR 59.",
         "ping · 16:30 (in 30m) · every 30m · Ping.",
@@ -146,12 +148,12 @@ describe("list_scheduled_jobs and cancel_scheduled_job", () => {
     );
   });
 
-  test("cancels a pending job by name", async () => {
+  it("cancels a pending job by name", async () => {
     const { scheduler, run } = register();
     await run("schedule_job", { name: "ping", prompt: "Ping.", every: "30m" });
 
-    assert.equal(await run("cancel_scheduled_job", { name: "ping" }), "Cancelled ping.");
-    assert.deepEqual(scheduler.pending(), []);
-    await assert.rejects(run("cancel_scheduled_job", { name: "ping" }), /No pending job/);
+    expect(await run("cancel_scheduled_job", { name: "ping" })).toBe("Cancelled ping.");
+    expect(scheduler.pending()).toStrictEqual([]);
+    await expect(run("cancel_scheduled_job", { name: "ping" })).rejects.toThrow(/No pending job/);
   });
 });

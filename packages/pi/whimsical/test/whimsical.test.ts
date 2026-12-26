@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import whimsical from "../src/whimsical.ts";
 
@@ -30,59 +28,59 @@ function startSession(options = {}) {
   return { emit, reportUsage };
 }
 
-test("reported usage triggers a milestone without reading the session history", () => {
+it("reported usage triggers a milestone without reading the session history", () => {
   const { emit, reportUsage } = startSession();
   reportUsage();
 
-  assert.match(emit("turn_start")!, /Half a million/);
+  expect(emit("turn_start")!).toMatch(/Half a million/);
 });
 
-test("compaction clears the old token count before the next greeting", () => {
+it("compaction clears the old token count before the next greeting", () => {
   const { emit, reportUsage } = startSession();
   reportUsage();
   emit("session_compact");
 
-  assert.match(emit("turn_start")!, /bookmark/);
-  assert.doesNotMatch(emit("turn_start")!, /Half a million/);
+  expect(emit("turn_start")!).toMatch(/bookmark/);
+  expect(emit("turn_start")!).not.toMatch(/Half a million/);
 });
 
-test("switching sessions resets milestones", () => {
+it("switching sessions resets milestones", () => {
   const { emit, reportUsage } = startSession();
   reportUsage();
   emit("turn_start");
   emit("session_start", { reason: "new" });
   reportUsage();
 
-  assert.match(emit("turn_start")!, /Half a million/);
+  expect(emit("turn_start")!).toMatch(/Half a million/);
 });
 
-test("a model change gets one message", () => {
+it("a model change gets one message", () => {
   const { emit } = startSession();
   emit("model_select", { source: "cycle" });
 
-  assert.match(emit("turn_start")!, /thinking cap/);
-  assert.doesNotMatch(emit("turn_start")!, /thinking cap/);
+  expect(emit("turn_start")!).toMatch(/thinking cap/);
+  expect(emit("turn_start")!).not.toMatch(/thinking cap/);
 });
 
-test("event reactions can be turned off", () => {
+it("event reactions can be turned off", () => {
   const { emit } = startSession({ events: false });
   emit("session_compact");
 
-  assert.notEqual(emit("turn_start"), "Where did we leave that bookmark?");
+  expect(emit("turn_start")).not.toBe("Where did we leave that bookmark?");
 });
 
-test("tool reactions use metadata alone", () => {
+it("tool reactions use metadata alone", () => {
   const { emit } = startSession();
   for (let i = 0; i < 10; i++) emit("tool_execution_end", { toolName: "read", isError: false });
 
-  assert.match(emit("turn_start")!, /neighborhood/);
+  expect(emit("turn_start")!).toMatch(/neighborhood/);
 });
 
 for (const end of ["agent_end", "session_shutdown"]) {
-  test(`${end} clears the working message`, () => {
+  it(`${end} clears the working message`, () => {
     const { emit } = startSession();
-    assert.ok(emit("turn_start"));
+    expect(emit("turn_start")).toBeTruthy();
 
-    assert.equal(emit(end), undefined);
+    expect(emit(end)).toBeUndefined();
   });
 }

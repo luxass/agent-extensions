@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { JobScheduler, MAX_PENDING_JOBS, type NewScheduledJob } from "../src/jobs.ts";
 import {
@@ -30,7 +29,7 @@ function startScheduler(options: { entries?: FakeEntry[]; runsJobs?: boolean } =
   const scheduler = new JobScheduler(host.pi, host.ctx, FAKE_SESSION_ID, options.runsJobs ?? true);
   scheduler.restore();
   scheduler.start();
-  mock.timers.tick(0);
+  vi.advanceTimersByTime(0);
   return { host, scheduler };
 }
 
@@ -39,44 +38,41 @@ function job(overrides: Partial<NewScheduledJob> = {}): NewScheduledJob {
 }
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: START });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    now: START,
+  });
 });
 
 afterEach(() => {
-  mock.restoreAll();
-  mock.timers.reset();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("adding jobs", () => {
-  test("saves a pending job and lists pending jobs, the next one first", () => {
+  it("saves a pending job and lists pending jobs, the next one first", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ name: "later", dueAt: START + HOUR }));
     scheduler.add(job({ name: "sooner", dueAt: START + MINUTE }));
 
-    assert.deepEqual(
-      scheduler.pending().map((item) => item.name),
-      ["sooner", "later"],
-    );
-    assert.deepEqual(
-      savedJobs(host).map((item) => [item.name, item.status]),
-      [
-        ["later", "pending"],
-        ["sooner", "pending"],
-      ],
-    );
+    expect(scheduler.pending().map((item) => item.name)).toStrictEqual(["sooner", "later"]);
+    expect(savedJobs(host).map((item) => [item.name, item.status])).toStrictEqual([
+      ["later", "pending"],
+      ["sooner", "pending"],
+    ]);
   });
 
-  test("trims the prompt and keeps every and skipIfLate", () => {
+  it("trims the prompt and keeps every and skipIfLate", () => {
     const { scheduler } = startScheduler();
     const added = scheduler.add(
       job({ prompt: "  Check CI.\n", every: 10 * MINUTE, skipIfLate: MINUTE }),
     );
-    assert.equal(added.prompt, "Check CI.");
-    assert.equal(added.every, 10 * MINUTE);
-    assert.equal(added.skipIfLate, MINUTE);
+    expect(added.prompt).toBe("Check CI.");
+    expect(added.every).toBe(10 * MINUTE);
+    expect(added.skipIfLate).toBe(MINUTE);
   });
 
-  test("rejects invalid jobs before saving anything", () => {
+  it("rejects invalid jobs before saving anything", () => {
     const { host, scheduler } = startScheduler();
     const invalid: [Partial<NewScheduledJob>, RegExp][] = [
       [{ prompt: "   " }, /non-empty prompt/],
@@ -88,275 +84,274 @@ describe("adding jobs", () => {
       [{ skipIfLate: 0 }, /longer than zero/],
     ];
     for (const [overrides, message] of invalid) {
-      assert.throws(() => scheduler.add(job(overrides)), message);
+      expect(() => scheduler.add(job(overrides))).toThrow(message);
     }
-    assert.deepEqual(host.entries, []);
+    expect(host.entries).toStrictEqual([]);
   });
 
-  test("rejects a second pending job with the same name, and allows it again after cancel", () => {
+  it("rejects a second pending job with the same name, and allows it again after cancel", () => {
     const { scheduler } = startScheduler();
     scheduler.add(job());
-    assert.throws(() => scheduler.add(job()), /already named "check-ci"/);
+    expect(() => scheduler.add(job())).toThrow(/already named "check-ci"/);
     scheduler.cancel("check-ci");
-    assert.doesNotThrow(() => scheduler.add(job()));
+    expect(() => scheduler.add(job())).not.toThrow();
   });
 
-  test(`allows at most ${MAX_PENDING_JOBS} pending jobs`, () => {
+  it(`allows at most ${MAX_PENDING_JOBS} pending jobs`, () => {
     const { scheduler } = startScheduler();
     for (let index = 0; index < MAX_PENDING_JOBS; index++) {
       scheduler.add(job({ name: `job-${index}` }));
     }
-    assert.throws(() => scheduler.add(job({ name: "one-more" })), /already has 20 pending jobs/);
+    expect(() => scheduler.add(job({ name: "one-more" }))).toThrow(/already has 20 pending jobs/);
   });
 });
 
 describe("running jobs", () => {
-  test("runs a job at its time and not before", () => {
+  it("runs a job at its time and not before", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + 5 * MINUTE }));
 
-    mock.timers.tick(5 * MINUTE - 1);
-    assert.equal(host.sent.length, 0);
+    vi.advanceTimersByTime(5 * MINUTE - 1);
+    expect(host.sent).toHaveLength(0);
 
-    mock.timers.tick(1);
-    assert.equal(host.sent.length, 1);
+    vi.advanceTimersByTime(1);
+    expect(host.sent).toHaveLength(1);
     const [message] = host.sent;
-    assert.equal(message?.customType, "schedule-due");
-    assert.equal(message?.triggerTurn, true);
-    assert.match(message?.content ?? "", /^Scheduled job check-ci is due\./);
-    assert.match(message?.content ?? "", /\n\nCheck CI\.$/);
-    assert.doesNotMatch(message?.content ?? "", /late/);
-    assert.deepEqual(scheduler.pending(), []);
-    assert.equal(savedJobs(host).at(-1)?.status, "done");
-    assert.equal(savedJobs(host).at(-1)?.runs, 1);
+    expect(message?.customType).toBe("schedule-due");
+    expect(message?.triggerTurn).toBe(true);
+    expect(message?.content ?? "").toMatch(/^Scheduled job check-ci is due\./);
+    expect(message?.content ?? "").toMatch(/\n\nCheck CI\.$/);
+    expect(message?.content ?? "").not.toMatch(/late/);
+    expect(scheduler.pending()).toStrictEqual([]);
+    expect(savedJobs(host).at(-1)?.status).toBe("done");
+    expect(savedJobs(host).at(-1)?.runs).toBe(1);
   });
 
-  test("runs a job that is hours ahead on time", () => {
+  it("runs a job that is hours ahead on time", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + 3 * HOUR }));
 
-    mock.timers.tick(3 * HOUR - SECOND);
-    assert.equal(host.sent.length, 0);
-    mock.timers.tick(SECOND);
-    assert.equal(host.sent.length, 1);
+    vi.advanceTimersByTime(3 * HOUR - SECOND);
+    expect(host.sent).toHaveLength(0);
+    vi.advanceTimersByTime(SECOND);
+    expect(host.sent).toHaveLength(1);
   });
 
-  test("checks the clock at least once a minute, so a job is on time after the computer sleeps", () => {
+  it("checks the clock at least once a minute, so a job is on time after the computer sleeps", () => {
     // Mock timers move timers with the clock, so they cannot act out sleep. Node's timers stop
     // while the computer sleeps, so a long timer would fire late. Short timers bound the delay.
     const { scheduler } = startScheduler();
-    const timeouts = mock.method(globalThis, "setTimeout");
+    const timeouts = vi.spyOn(globalThis, "setTimeout");
     scheduler.add(job({ dueAt: START + 30 * DAY }));
-    // One tick runs only the timers queued before it, so tick a minute at a time.
-    for (let minute = 0; minute < 5; minute++) mock.timers.tick(MINUTE);
+    vi.advanceTimersByTime(5 * MINUTE);
 
-    const delays = timeouts.mock.calls.map((call) => call.arguments[1]);
-    assert.ok(delays.length >= 5, `expected a check each minute, got ${delays.length}`);
-    for (const delay of delays) assert.ok(typeof delay === "number" && delay <= MINUTE, `${delay}`);
+    const delays = timeouts.mock.calls.map((call) => call[1]);
+    expect(
+      delays.length,
+      `expected a check each minute, got ${delays.length}`,
+    ).toBeGreaterThanOrEqual(5);
+    for (const delay of delays)
+      expect(typeof delay === "number" && delay <= MINUTE, `${delay}`).toBeTruthy();
   });
 
-  test("sends jobs that are due together in one message", () => {
+  it("sends jobs that are due together in one message", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ name: "first", prompt: "First.", dueAt: START + MINUTE }));
     scheduler.add(job({ name: "second", prompt: "Second.", dueAt: START + MINUTE }));
 
-    mock.timers.tick(MINUTE);
-    assert.equal(host.sent.length, 1);
-    assert.deepEqual(
-      host.sent[0]?.details.jobs.map((item) => item.name),
-      ["first", "second"],
-    );
-    assert.match(host.sent[0]?.content ?? "", /First\.\n\n---\n\nScheduled job second/);
+    vi.advanceTimersByTime(MINUTE);
+    expect(host.sent).toHaveLength(1);
+    expect(host.sent[0]?.details.jobs.map((item) => item.name)).toStrictEqual(["first", "second"]);
+    expect(host.sent[0]?.content ?? "").toMatch(/First\.\n\n---\n\nScheduled job second/);
   });
 
-  test("waits while Pi works and runs once Pi settles", () => {
+  it("waits while Pi works and runs once Pi settles", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE }));
     scheduler.agentStarted();
 
-    mock.timers.tick(2 * MINUTE + 15 * SECOND);
-    assert.equal(host.sent.length, 0);
+    vi.advanceTimersByTime(2 * MINUTE + 15 * SECOND);
+    expect(host.sent).toHaveLength(0);
 
     scheduler.agentSettled();
-    mock.timers.tick(0);
-    assert.equal(host.sent.length, 1);
+    vi.advanceTimersByTime(0);
+    expect(host.sent).toHaveLength(1);
     // 75 seconds late. Time that has passed rounds down.
-    assert.match(host.sent[0]?.content ?? "", /It was due at 16:01 and runs 1m late./);
+    expect(host.sent[0]?.content ?? "").toMatch(/It was due at 16:01 and runs 1m late./);
   });
 
-  test("checks again every second while Pi is busy without an agent run", () => {
+  it("checks again every second while Pi is busy without an agent run", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE }));
     host.idle = false;
 
-    mock.timers.tick(MINUTE + 5 * SECOND);
-    assert.equal(host.sent.length, 0);
+    vi.advanceTimersByTime(MINUTE + 5 * SECOND);
+    expect(host.sent).toHaveLength(0);
 
     host.idle = true;
-    mock.timers.tick(SECOND);
-    assert.equal(host.sent.length, 1);
+    vi.advanceTimersByTime(SECOND);
+    expect(host.sent).toHaveLength(1);
   });
 
-  test("runs a repeating job on its rhythm and keeps it pending", () => {
+  it("runs a repeating job on its rhythm and keeps it pending", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, every: MINUTE }));
 
-    mock.timers.tick(MINUTE);
-    mock.timers.tick(MINUTE);
-    assert.equal(host.sent.length, 2);
-    assert.equal(scheduler.pending()[0]?.dueAt, START + 3 * MINUTE);
-    assert.equal(scheduler.pending()[0]?.runs, 2);
+    vi.advanceTimersByTime(MINUTE);
+    vi.advanceTimersByTime(MINUTE);
+    expect(host.sent).toHaveLength(2);
+    expect(scheduler.pending()[0]?.dueAt).toBe(START + 3 * MINUTE);
+    expect(scheduler.pending()[0]?.runs).toBe(2);
   });
 
-  test("keeps the rhythm of a repeating job after a short wait", () => {
-    const { host, scheduler } = startScheduler();
-    scheduler.add(job({ dueAt: START + MINUTE, every: MINUTE }));
-    scheduler.agentStarted();
-    mock.timers.tick(MINUTE + 20 * SECOND);
-    scheduler.agentSettled();
-    mock.timers.tick(0);
-
-    assert.equal(host.sent.length, 1);
-    assert.equal(scheduler.pending()[0]?.dueAt, START + 2 * MINUTE);
-  });
-
-  test("runs a repeating job once after a long wait, then counts from now", () => {
+  it("keeps the rhythm of a repeating job after a short wait", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, every: MINUTE }));
     scheduler.agentStarted();
-    mock.timers.tick(3 * MINUTE + 30 * SECOND);
+    vi.advanceTimersByTime(MINUTE + 20 * SECOND);
     scheduler.agentSettled();
-    mock.timers.tick(0);
+    vi.advanceTimersByTime(0);
 
-    assert.equal(host.sent.length, 1);
-    assert.equal(scheduler.pending()[0]?.dueAt, Date.now() + MINUTE);
+    expect(host.sent).toHaveLength(1);
+    expect(scheduler.pending()[0]?.dueAt).toBe(START + 2 * MINUTE);
   });
 
-  test("tells the model to keep a repeating job unless the user cancels it", () => {
+  it("runs a repeating job once after a long wait, then counts from now", () => {
+    const { host, scheduler } = startScheduler();
+    scheduler.add(job({ dueAt: START + MINUTE, every: MINUTE }));
+    scheduler.agentStarted();
+    vi.advanceTimersByTime(3 * MINUTE + 30 * SECOND);
+    scheduler.agentSettled();
+    vi.advanceTimersByTime(0);
+
+    expect(host.sent).toHaveLength(1);
+    expect(scheduler.pending()[0]?.dueAt).toBe(Date.now() + MINUTE);
+  });
+
+  it("tells the model to keep a repeating job unless the user cancels it", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, every: 10 * MINUTE }));
-    mock.timers.tick(MINUTE);
+    vi.advanceTimersByTime(MINUTE);
 
     const content = host.sent[0]?.content ?? "";
-    assert.match(content, /It repeats every 10m\. The next run is at 16:11\./);
-    assert.match(content, /Keep it unless the user asks you to cancel it\./);
-    assert.doesNotMatch(content, /cancel_scheduled_job/);
+    expect(content).toMatch(/It repeats every 10m\. The next run is at 16:11\./);
+    expect(content).toMatch(/Keep it unless the user asks you to cancel it\./);
+    expect(content).not.toMatch(/cancel_scheduled_job/);
   });
 
-  test("does not run a cancelled job", () => {
+  it("does not run a cancelled job", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE }));
     scheduler.cancel("check-ci");
 
-    mock.timers.tick(2 * MINUTE);
-    assert.equal(host.sent.length, 0);
-    assert.equal(savedJobs(host).at(-1)?.status, "cancelled");
-    assert.throws(() => scheduler.cancel("check-ci"), /No pending job is named "check-ci"/);
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(host.sent).toHaveLength(0);
+    expect(savedJobs(host).at(-1)?.status).toBe("cancelled");
+    expect(() => scheduler.cancel("check-ci")).toThrow(/No pending job is named "check-ci"/);
   });
 
-  test("stops running jobs after dispose", async () => {
+  it("stops running jobs after dispose", async () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE }));
     await scheduler.dispose();
 
-    mock.timers.tick(2 * MINUTE);
-    assert.equal(host.sent.length, 0);
-    assert.throws(() => scheduler.add(job({ name: "after" })), /shutting down/);
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(host.sent).toHaveLength(0);
+    expect(() => scheduler.add(job({ name: "after" }))).toThrow(/shutting down/);
   });
 
-  test("tells subscribers about every change until they unsubscribe", () => {
+  it("tells subscribers about every change until they unsubscribe", () => {
     const { scheduler } = startScheduler();
     let changes = 0;
     const unsubscribe = scheduler.subscribe(() => changes++);
 
     scheduler.add(job({ dueAt: START + MINUTE }));
-    mock.timers.tick(MINUTE);
-    assert.equal(changes, 2);
+    vi.advanceTimersByTime(MINUTE);
+    expect(changes).toBe(2);
 
     unsubscribe();
     scheduler.add(job({ name: "other" }));
-    assert.equal(changes, 2);
+    expect(changes).toBe(2);
   });
 });
 
 describe("skip_if_late", () => {
-  test("skips a run that would start too late, without starting a turn", () => {
+  it("skips a run that would start too late, without starting a turn", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ prompt: "Merge PR 59.", dueAt: START + MINUTE, skipIfLate: MINUTE }));
     scheduler.agentStarted();
-    mock.timers.tick(3 * MINUTE);
+    vi.advanceTimersByTime(3 * MINUTE);
     scheduler.agentSettled();
-    mock.timers.tick(0);
+    vi.advanceTimersByTime(0);
 
-    assert.equal(host.sent.length, 1);
+    expect(host.sent).toHaveLength(1);
     const [message] = host.sent;
-    assert.equal(message?.triggerTurn, false);
-    assert.equal(message?.details.jobs[0]?.skipped, true);
-    assert.match(message?.content ?? "", /^Scheduled job check-ci was skipped\./);
-    assert.match(message?.content ?? "", /only start 2m late, and it may start at most 1m late/);
-    assert.doesNotMatch(message?.content ?? "", /Merge PR 59/);
-    assert.deepEqual(scheduler.pending(), []);
-    assert.equal(savedJobs(host).at(-1)?.status, "skipped");
-    assert.equal(savedJobs(host).at(-1)?.runs, 0);
+    expect(message?.triggerTurn).toBe(false);
+    expect(message?.details.jobs[0]?.skipped).toBe(true);
+    expect(message?.content ?? "").toMatch(/^Scheduled job check-ci was skipped\./);
+    expect(message?.content ?? "").toMatch(/only start 2m late, and it may start at most 1m late/);
+    expect(message?.content ?? "").not.toMatch(/Merge PR 59/);
+    expect(scheduler.pending()).toStrictEqual([]);
+    expect(savedJobs(host).at(-1)?.status).toBe("skipped");
+    expect(savedJobs(host).at(-1)?.runs).toBe(0);
   });
 
-  test("runs a late job that is within its limit", () => {
+  it("runs a late job that is within its limit", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, skipIfLate: 5 * MINUTE }));
     scheduler.agentStarted();
-    mock.timers.tick(3 * MINUTE);
+    vi.advanceTimersByTime(3 * MINUTE);
     scheduler.agentSettled();
-    mock.timers.tick(0);
+    vi.advanceTimersByTime(0);
 
-    assert.equal(host.sent[0]?.triggerTurn, true);
-    assert.equal(host.sent[0]?.details.jobs[0]?.skipped, undefined);
-    assert.equal(savedJobs(host).at(-1)?.status, "done");
+    expect(host.sent[0]?.triggerTurn).toBe(true);
+    expect(host.sent[0]?.details.jobs[0]?.skipped).toBeUndefined();
+    expect(savedJobs(host).at(-1)?.status).toBe("done");
   });
 
-  test("skips one run of a repeating job and keeps the job", () => {
+  it("skips one run of a repeating job and keeps the job", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE, every: 10 * MINUTE, skipIfLate: MINUTE }));
     scheduler.agentStarted();
-    mock.timers.tick(4 * MINUTE);
+    vi.advanceTimersByTime(4 * MINUTE);
     scheduler.agentSettled();
-    mock.timers.tick(0);
+    vi.advanceTimersByTime(0);
 
-    assert.equal(host.sent[0]?.details.jobs[0]?.skipped, true);
+    expect(host.sent[0]?.details.jobs[0]?.skipped).toBe(true);
     const [pending] = scheduler.pending();
-    assert.equal(pending?.dueAt, START + 11 * MINUTE);
-    assert.equal(pending?.runs, 0);
+    expect(pending?.dueAt).toBe(START + 11 * MINUTE);
+    expect(pending?.runs).toBe(0);
 
     // The clock is at 16:04, and the next run is at 16:11.
-    mock.timers.tick(7 * MINUTE - 1);
-    assert.equal(host.sent.length, 1);
-    mock.timers.tick(1);
-    assert.equal(host.sent.length, 2);
-    assert.equal(host.sent[1]?.triggerTurn, true);
+    vi.advanceTimersByTime(7 * MINUTE - 1);
+    expect(host.sent).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(host.sent).toHaveLength(2);
+    expect(host.sent[1]?.triggerTurn).toBe(true);
   });
 
-  test("starts a turn when a skipped job and a running job are due together", () => {
+  it("starts a turn when a skipped job and a running job are due together", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ name: "strict", dueAt: START + MINUTE, skipIfLate: MINUTE }));
     scheduler.add(job({ name: "relaxed", dueAt: START + MINUTE }));
     scheduler.agentStarted();
-    mock.timers.tick(3 * MINUTE);
+    vi.advanceTimersByTime(3 * MINUTE);
     scheduler.agentSettled();
-    mock.timers.tick(0);
+    vi.advanceTimersByTime(0);
 
-    assert.equal(host.sent.length, 1);
-    assert.equal(host.sent[0]?.triggerTurn, true);
-    assert.deepEqual(
+    expect(host.sent).toHaveLength(1);
+    expect(host.sent[0]?.triggerTurn).toBe(true);
+    expect(
       host.sent[0]?.details.jobs.map((item) => [item.name, item.skipped ?? false]),
-      [
-        ["strict", true],
-        ["relaxed", false],
-      ],
-    );
+    ).toStrictEqual([
+      ["strict", true],
+      ["relaxed", false],
+    ]);
   });
 });
 
 describe("saved jobs", () => {
-  test("restores the latest snapshot of this session's jobs only", () => {
+  it("restores the latest snapshot of this session's jobs only", () => {
     const { scheduler } = startScheduler({
       entries: [
         jobEntry({ id: "cancelled", dueAt: START + HOUR }),
@@ -367,39 +362,36 @@ describe("saved jobs", () => {
       ],
     });
 
-    assert.deepEqual(
-      scheduler.pending().map((item) => item.name),
-      ["kept"],
-    );
+    expect(scheduler.pending().map((item) => item.name)).toStrictEqual(["kept"]);
   });
 
-  test("runs a job that came due while Pi was closed once, and says how late it is", () => {
+  it("runs a job that came due while Pi was closed once, and says how late it is", () => {
     const { host } = startScheduler({
       entries: [jobEntry({ id: "tea", prompt: "Tea is ready.", dueAt: START - 5 * MINUTE })],
     });
 
-    assert.equal(host.sent.length, 1);
-    assert.match(host.sent[0]?.content ?? "", /It was due at 15:55 and runs 5m late\./);
-    mock.timers.tick(HOUR);
-    assert.equal(host.sent.length, 1);
+    expect(host.sent).toHaveLength(1);
+    expect(host.sent[0]?.content ?? "").toMatch(/It was due at 15:55 and runs 5m late\./);
+    vi.advanceTimersByTime(HOUR);
+    expect(host.sent).toHaveLength(1);
   });
 
-  test("skips a job that came due while Pi was closed when it is past its limit", () => {
+  it("skips a job that came due while Pi was closed when it is past its limit", () => {
     const { host } = startScheduler({
       entries: [jobEntry({ id: "merge", dueAt: START - 5 * MINUTE, skipIfLate: MINUTE })],
     });
 
-    assert.equal(host.sent[0]?.triggerTurn, false);
-    assert.equal(host.sent[0]?.details.jobs[0]?.skipped, true);
+    expect(host.sent[0]?.triggerTurn).toBe(false);
+    expect(host.sent[0]?.details.jobs[0]?.skipped).toBe(true);
   });
 
-  test("saves jobs but does not run them when Pi does not run jobs", () => {
+  it("saves jobs but does not run them when Pi does not run jobs", () => {
     const { host, scheduler } = startScheduler({ runsJobs: false });
     scheduler.add(job({ dueAt: START + MINUTE }));
 
-    mock.timers.tick(HOUR);
-    assert.equal(host.sent.length, 0);
-    assert.equal(scheduler.pending().length, 1);
-    assert.equal(savedJobs(host).length, 1);
+    vi.advanceTimersByTime(HOUR);
+    expect(host.sent).toHaveLength(0);
+    expect(scheduler.pending()).toHaveLength(1);
+    expect(savedJobs(host)).toHaveLength(1);
   });
 });

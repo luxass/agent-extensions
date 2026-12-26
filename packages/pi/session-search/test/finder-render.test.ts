@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
-import { after, before, describe, mock, test } from "node:test";
-
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
 import { FinderOverlay, type FinderScope } from "../src/finder-overlay.ts";
@@ -19,7 +17,10 @@ import {
 } from "./fixtures.ts";
 
 // The preview title shows a local time. Pin the zone so snapshots match on every machine.
-process.env.TZ = "UTC";
+vi.stubEnv("TZ", "UTC");
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 /** The picker's clock. Ages in the list are relative to it. */
 const NOW = Date.parse("2026-03-01T12:00:00.000Z");
@@ -196,7 +197,10 @@ async function renderAfter(
   }
   overlay.dispose();
   for (const line of lines) {
-    assert.ok(visibleWidth(line) <= width, `line wider than ${width}: ${JSON.stringify(line)}`);
+    expect(
+      visibleWidth(line),
+      `line wider than ${width}: ${JSON.stringify(line)}`,
+    ).toBeLessThanOrEqual(width);
   }
   // The preview title shows the hit's time in the machine's locale. Replace it with a fixed marker.
   const timestamps = [
@@ -231,16 +235,16 @@ const STATES: Array<[name: string, setup: OpenFinderSetup, keys: string[], width
 ];
 
 describe("finder output", () => {
-  before(() => {
-    mock.timers.enable({ apis: ["Date"], now: NOW });
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   });
-  after(() => {
-    mock.timers.reset();
+  afterAll(() => {
+    vi.useRealTimers();
   });
 
   for (const [name, setup, keys, width] of STATES) {
-    test(`renders ${name}`, async (t) => {
-      t.assert.snapshot(await renderAfter(setup, keys, width));
+    it(`renders ${name}`, async () => {
+      expect(await renderAfter(setup, keys, width)).toMatchSnapshot();
     });
   }
 });
@@ -268,31 +272,28 @@ function callsToMoveDown(rows: number): number {
 }
 
 describe("finder rendering work", () => {
-  before(() => {
-    mock.timers.enable({ apis: ["Date"], now: NOW });
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   });
-  after(() => {
-    mock.timers.reset();
+  afterAll(() => {
+    vi.useRealTimers();
   });
 
-  test("returns the last frame when nothing changed", () => {
+  it("returns the last frame when nothing changed", () => {
     const counter = countingTheme();
     const { overlay } = openFinder({ query: "index", theme: counter.theme });
     const first = overlay.render(100);
-    assert.equal(
-      countCalls(counter, () => assert.equal(overlay.render(100), first)),
-      0,
-    );
+    expect(countCalls(counter, () => expect(overlay.render(100)).toBe(first))).toBe(0);
     overlay.dispose();
   });
 
-  test("formats only the rows a selection move changes, whatever the list height", () => {
+  it("formats only the rows a selection move changes, whatever the list height", () => {
     // A 50-row terminal shows twice the list rows of a 30-row one. Formatting every
     // visible row again would cost two to four styling calls per extra row.
-    assert.equal(callsToMoveDown(50), callsToMoveDown(30));
+    expect(callsToMoveDown(50)).toBe(callsToMoveDown(30));
   });
 
-  test("keeps list rows while typing until the results change", () => {
+  it("keeps list rows while typing until the results change", () => {
     const counter = countingTheme();
     const tall = openFinder({ query: "index", theme: counter.theme, rows: 50 });
     tall.overlay.render(100);
@@ -306,66 +307,63 @@ describe("finder rendering work", () => {
       short.overlay.handleInput(" ");
       short.overlay.render(100);
     });
-    assert.equal(typingTall, typingShort);
+    expect(typingTall).toBe(typingShort);
     tall.overlay.dispose();
     short.overlay.dispose();
   });
 
-  test("redraws everything after a width or theme change", () => {
+  it("redraws everything after a width or theme change", () => {
     const counter = countingTheme();
     const { overlay } = openFinder({ query: "index", theme: counter.theme });
     const first = countCalls(counter, () => overlay.render(100));
     const narrow = overlay.render(80);
     for (const line of narrow) {
-      assert.equal(visibleWidth(line), 80);
+      expect(visibleWidth(line)).toBe(80);
     }
     overlay.render(100);
     overlay.invalidate();
-    assert.equal(
-      countCalls(counter, () => overlay.render(100)),
-      first,
-    );
+    expect(countCalls(counter, () => overlay.render(100))).toBe(first);
     overlay.dispose();
   });
 
-  test("redraws when focus moves away from the input", () => {
+  it("redraws when focus moves away from the input", () => {
     const { overlay } = openFinder({ query: "index" });
     const focused = overlay.render(100);
     overlay.focused = false;
-    assert.notDeepEqual(overlay.render(100), focused);
+    expect(overlay.render(100)).not.toStrictEqual(focused);
     overlay.dispose();
   });
 
-  test("updates ages as time passes without other changes", () => {
+  it("updates ages as time passes without other changes", () => {
     const { overlay } = openFinder({ query: "index" });
     // The newest message is a minute old; its age is the last text before the dim style ends.
     const before = overlay.render(100).join("\n");
-    assert.ok(before.includes(" 1m\u001b[39m"));
-    mock.timers.setTime(NOW + 5 * MINUTE);
+    expect(before).toContain(" 1m\u001b[39m");
+    vi.setSystemTime(NOW + 5 * MINUTE);
     const later = overlay.render(100).join("\n");
-    assert.ok(!later.includes(" 1m\u001b[39m"));
-    assert.ok(later.includes(" 6m\u001b[39m"));
-    mock.timers.setTime(NOW);
+    expect(later.includes(" 1m\u001b[39m")).toBeFalsy();
+    expect(later).toContain(" 6m\u001b[39m");
+    vi.setSystemTime(NOW);
     overlay.dispose();
   });
 
-  test("asks for a render on index progress only when the status line changes", async () => {
+  it("asks for a render on index progress only when the status line changes", async () => {
     const { overlay, renderRequests, progress } = openFinder({ query: "index", scope: "all" });
     await settle();
     overlay.render(100);
     const before = renderRequests();
     progress({ done: 1, total: 10, changed: false });
-    assert.equal(renderRequests(), before + 1);
-    assert.match(overlay.render(100).join("\n"), /indexing 1\/10/u);
+    expect(renderRequests()).toBe(before + 1);
+    expect(overlay.render(100).join("\n")).toMatch(/indexing 1\/10/u);
 
     progress({ done: 1, total: 10, changed: false });
-    assert.equal(renderRequests(), before + 1, "the same text needs no render");
+    expect(renderRequests(), "the same text needs no render").toBe(before + 1);
 
     // /find does not show index progress.
     overlay.handleInput(KEYS.ctrlS);
     const inCurrent = renderRequests();
     progress({ done: 2, total: 10, changed: false });
-    assert.equal(renderRequests(), inCurrent);
+    expect(renderRequests()).toBe(inCurrent);
     overlay.dispose();
   });
 });

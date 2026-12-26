@@ -36,11 +36,14 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "vitest run"
   },
   "dependencies": {
     "@opencode/plugin": "catalog:opencode",
     "effect": "catalog:opencode"
+  },
+  "devDependencies": {
+    "vitest": "catalog:testing"
   },
   "engines": {
     "node": ">=24"

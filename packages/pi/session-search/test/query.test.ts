@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import {
   findTermRanges,
@@ -17,89 +16,89 @@ import {
 describe("parseQuery", () => {
   it("splits plain words into terms", () => {
     const query = parseQuery("  index   worker ");
-    assert.deepEqual(query.terms, ["index", "worker"]);
-    assert.equal(query.caseSensitive, false);
-    assert.equal(query.kinds, undefined);
+    expect(query.terms).toStrictEqual(["index", "worker"]);
+    expect(query.caseSensitive).toBe(false);
+    expect(query.kinds).toBeUndefined();
   });
 
   it("keeps a quoted phrase as one literal term", () => {
-    assert.deepEqual(parseQuery('"two words" three').terms, ["two words", "three"]);
+    expect(parseQuery('"two words" three').terms).toStrictEqual(["two words", "three"]);
   });
 
   it("treats a quoted token with a colon as a literal, not a prefix", () => {
     const query = parseQuery('"a:b"');
-    assert.deepEqual(query.terms, ["a:b"]);
-    assert.equal(query.kinds, undefined);
+    expect(query.terms).toStrictEqual(["a:b"]);
+    expect(query.kinds).toBeUndefined();
   });
 
   it("turns on case sensitivity only when a term has an uppercase letter", () => {
-    assert.equal(parseQuery("readme").caseSensitive, false);
-    assert.equal(parseQuery("README").caseSensitive, true);
-    assert.equal(parseQuery("U:readme").caseSensitive, false);
-    assert.equal(parseQuery("t:Bash readme").caseSensitive, false);
+    expect(parseQuery("readme").caseSensitive).toBe(false);
+    expect(parseQuery("README").caseSensitive).toBe(true);
+    expect(parseQuery("U:readme").caseSensitive).toBe(false);
+    expect(parseQuery("t:Bash readme").caseSensitive).toBe(false);
   });
 
   it("reads role prefixes, with and without a value", () => {
-    assert.deepEqual(parseQuery("u:").kinds, ["user", "shell"]);
+    expect(parseQuery("u:").kinds).toStrictEqual(["user", "shell"]);
     const user = parseQuery("user:deploy now");
-    assert.deepEqual(user.kinds, ["user", "shell"]);
-    assert.deepEqual(user.terms, ["deploy", "now"]);
-    assert.deepEqual(parseQuery("a:done").kinds, ["assistant"]);
-    assert.deepEqual(parseQuery('assistant:"all good"').terms, ["all good"]);
+    expect(user.kinds).toStrictEqual(["user", "shell"]);
+    expect(user.terms).toStrictEqual(["deploy", "now"]);
+    expect(parseQuery("a:done").kinds).toStrictEqual(["assistant"]);
+    expect(parseQuery('assistant:"all good"').terms).toStrictEqual(["all good"]);
   });
 
   it("reads tool prefixes and their optional tool name", () => {
     const anyTool = parseQuery("t: error");
-    assert.deepEqual(anyTool.kinds, ["toolCall", "toolResult"]);
-    assert.equal(anyTool.toolName, undefined);
-    assert.deepEqual(anyTool.terms, ["error"]);
+    expect(anyTool.kinds).toStrictEqual(["toolCall", "toolResult"]);
+    expect(anyTool.toolName).toBeUndefined();
+    expect(anyTool.terms).toStrictEqual(["error"]);
 
     const bash = parseQuery("tool:bash rm");
-    assert.equal(bash.toolName, "bash");
-    assert.deepEqual(bash.terms, ["rm"]);
+    expect(bash.toolName).toBe("bash");
+    expect(bash.terms).toStrictEqual(["rm"]);
 
-    assert.deepEqual(parseQuery("tc:read").kinds, ["toolCall"]);
-    assert.deepEqual(parseQuery("call:").kinds, ["toolCall"]);
-    assert.deepEqual(parseQuery("tr:bash").kinds, ["toolResult"]);
-    assert.deepEqual(parseQuery("result:").kinds, ["toolResult"]);
+    expect(parseQuery("tc:read").kinds).toStrictEqual(["toolCall"]);
+    expect(parseQuery("call:").kinds).toStrictEqual(["toolCall"]);
+    expect(parseQuery("tr:bash").kinds).toStrictEqual(["toolResult"]);
+    expect(parseQuery("result:").kinds).toStrictEqual(["toolResult"]);
   });
 
   it("reads cwd: and leaves unknown prefixes as terms", () => {
     const query = parseQuery("cwd:dots http://example.com");
-    assert.equal(query.cwd, "dots");
-    assert.deepEqual(query.terms, ["http://example.com"]);
+    expect(query.cwd).toBe("dots");
+    expect(query.terms).toStrictEqual(["http://example.com"]);
   });
 
   it("recognizes standalone is:pinned only when enabled", () => {
     const literal = parseQuery("is:pinned");
-    assert.deepEqual(literal.terms, ["is:pinned"]);
-    assert.equal(literal.pinnedOnly, undefined);
+    expect(literal.terms).toStrictEqual(["is:pinned"]);
+    expect(literal.pinnedOnly).toBeUndefined();
 
     const pins = parseQuery("is:pinned", true);
-    assert.equal(pins.pinnedOnly, true);
-    assert.deepEqual(pins.terms, []);
-    assert.equal(isEmptyQuery(pins), false);
+    expect(pins.pinnedOnly).toBe(true);
+    expect(pins.terms).toStrictEqual([]);
+    expect(isEmptyQuery(pins)).toBe(false);
 
     const combined = parseQuery("u:deploy is:pinned failed", true);
-    assert.equal(combined.pinnedOnly, true);
-    assert.deepEqual(combined.kinds, ["user", "shell"]);
-    assert.deepEqual(combined.terms, ["deploy", "failed"]);
-    assert.equal(combined.fuzzyText, "deploy failed");
+    expect(combined.pinnedOnly).toBe(true);
+    expect(combined.kinds).toStrictEqual(["user", "shell"]);
+    expect(combined.terms).toStrictEqual(["deploy", "failed"]);
+    expect(combined.fuzzyText).toBe("deploy failed");
   });
 
   it("keeps quoted and embedded is:pinned tokens literal", () => {
     const query = parseQuery('"is:pinned" is:"pinned" xis:pinned is:pinned!', true);
-    assert.equal(query.pinnedOnly, undefined);
-    assert.deepEqual(query.terms, ["is:pinned", "is:pinned", "xis:pinned", "is:pinned!"]);
+    expect(query.pinnedOnly).toBeUndefined();
+    expect(query.terms).toStrictEqual(["is:pinned", "is:pinned", "xis:pinned", "is:pinned!"]);
   });
 
   it("knows when a query is empty", () => {
-    assert.equal(isEmptyQuery(parseQuery("")), true);
-    assert.equal(isEmptyQuery(parseQuery("u:")), false);
-    assert.equal(isEmptyQuery(parseQuery("name:auth")), false);
-    assert.equal(isEmptyQuery(parseQuery("since:2d")), false);
-    assert.equal(isEmptyQuery(parseQuery("until:2026-11-01")), false);
-    assert.equal(isEmptyQuery(parseQuery("since:soon")), true, "an invalid filter is ignored");
+    expect(isEmptyQuery(parseQuery(""))).toBe(true);
+    expect(isEmptyQuery(parseQuery("u:"))).toBe(false);
+    expect(isEmptyQuery(parseQuery("name:auth"))).toBe(false);
+    expect(isEmptyQuery(parseQuery("since:2d"))).toBe(false);
+    expect(isEmptyQuery(parseQuery("until:2026-11-01"))).toBe(false);
+    expect(isEmptyQuery(parseQuery("since:soon")), "an invalid filter is ignored").toBe(true);
   });
 });
 
@@ -107,91 +106,89 @@ describe("parseQuery filters: name:, since:, until:", () => {
   const hour = 60 * 60 * 1000;
 
   it("reads durations in hours, days, and weeks", () => {
-    assert.deepEqual(parseQuery("since:3h").since, { type: "ago", milliseconds: 3 * hour });
-    assert.deepEqual(parseQuery("since:2d").since, { type: "ago", milliseconds: 48 * hour });
-    assert.deepEqual(parseQuery("until:1w").until, { type: "ago", milliseconds: 168 * hour });
-    assert.deepEqual(parseQuery("SINCE:2D").since, { type: "ago", milliseconds: 48 * hour });
+    expect(parseQuery("since:3h").since).toStrictEqual({ type: "ago", milliseconds: 3 * hour });
+    expect(parseQuery("since:2d").since).toStrictEqual({ type: "ago", milliseconds: 48 * hour });
+    expect(parseQuery("until:1w").until).toStrictEqual({ type: "ago", milliseconds: 168 * hour });
+    expect(parseQuery("SINCE:2D").since).toStrictEqual({ type: "ago", milliseconds: 48 * hour });
   });
 
   it("reads a date as the start of that day in local time", () => {
     const startOfDay = new Date(2026, 10, 1).getTime();
-    assert.deepEqual(parseQuery("since:2026-11-01").since, { type: "date", time: startOfDay });
-    assert.deepEqual(parseQuery("until:2026-11-01").until, { type: "date", time: startOfDay });
+    expect(parseQuery("since:2026-11-01").since).toStrictEqual({ type: "date", time: startOfDay });
+    expect(parseQuery("until:2026-11-01").until).toStrictEqual({ type: "date", time: startOfDay });
   });
 
   it("keeps terms and other filters next to time filters", () => {
     const query = parseQuery("deploy since:2d u: until:3h failed");
-    assert.deepEqual(query.terms, ["deploy", "failed"]);
-    assert.deepEqual(query.kinds, ["user", "shell"]);
-    assert.equal(query.since?.type, "ago");
-    assert.equal(query.until?.type, "ago");
-    assert.equal(query.invalidFilterNotes, undefined);
+    expect(query.terms).toStrictEqual(["deploy", "failed"]);
+    expect(query.kinds).toStrictEqual(["user", "shell"]);
+    expect(query.since?.type).toBe("ago");
+    expect(query.until?.type).toBe("ago");
+    expect(query.invalidFilterNotes).toBeUndefined();
   });
 
   it("ignores an invalid time value and explains what it needs", () => {
     for (const value of ["yesterday", "", "2", "2m", "-2d", "1.5d", "2026-02-30", "2026-1-1"]) {
       const query = parseQuery(`retry since:${value}`);
-      assert.equal(query.since, undefined, value);
-      assert.deepEqual(query.terms, ["retry"], value);
-      assert.deepEqual(
-        query.invalidFilterNotes,
-        ["since: needs a duration like 2d or a date like 2026-11-01"],
-        value,
-      );
+      expect(query.since, value).toBeUndefined();
+      expect(query.terms, value).toStrictEqual(["retry"]);
+      expect(query.invalidFilterNotes, value).toStrictEqual([
+        "since: needs a duration like 2d or a date like 2026-11-01",
+      ]);
     }
-    assert.deepEqual(parseQuery("until:later since:nope").invalidFilterNotes, [
+    expect(parseQuery("until:later since:nope").invalidFilterNotes).toStrictEqual([
       "until: needs a duration like 2d or a date like 2026-11-01",
       "since: needs a duration like 2d or a date like 2026-11-01",
     ]);
   });
 
   it("reads name: and its alias title:, with quoted values", () => {
-    assert.equal(parseQuery("name:auth retry").name, "auth");
-    assert.equal(parseQuery("title:auth").name, "auth");
+    expect(parseQuery("name:auth retry").name).toBe("auth");
+    expect(parseQuery("title:auth").name).toBe("auth");
     const quoted = parseQuery('name:"auth refactor" retry');
-    assert.equal(quoted.name, "auth refactor");
-    assert.deepEqual(quoted.terms, ["retry"]);
-    assert.equal(parseQuery('title:"auth refactor"').name, "auth refactor");
-    assert.equal(parseQuery("name:").name, undefined);
-    assert.equal(parseQuery("Name:Auth").caseSensitive, false, "the name does not set term case");
+    expect(quoted.name).toBe("auth refactor");
+    expect(quoted.terms).toStrictEqual(["retry"]);
+    expect(parseQuery('title:"auth refactor"').name).toBe("auth refactor");
+    expect(parseQuery("name:").name).toBeUndefined();
+    expect(parseQuery("Name:Auth").caseSensitive, "the name does not set term case").toBe(false);
   });
 
   it("treats a quoted filter as a literal term", () => {
     const query = parseQuery('"since:2d" "name:auth"');
-    assert.deepEqual(query.terms, ["since:2d", "name:auth"]);
-    assert.equal(query.since, undefined);
-    assert.equal(query.name, undefined);
+    expect(query.terms).toStrictEqual(["since:2d", "name:auth"]);
+    expect(query.since).toBeUndefined();
+    expect(query.name).toBeUndefined();
   });
 
   it("resolves relative bounds from the given time", () => {
     const now = Date.parse("2026-11-10T12:00:00.000Z");
-    assert.deepEqual(resolveTimeRange(parseQuery("since:2d until:3h"), now), {
+    expect(resolveTimeRange(parseQuery("since:2d until:3h"), now)).toStrictEqual({
       since: now - 48 * hour,
       until: now - 3 * hour,
     });
-    assert.deepEqual(resolveTimeRange(parseQuery("since:2026-11-01"), now), {
+    expect(resolveTimeRange(parseQuery("since:2026-11-01"), now)).toStrictEqual({
       since: new Date(2026, 10, 1).getTime(),
     });
-    assert.deepEqual(resolveTimeRange(parseQuery("retry"), now), {});
+    expect(resolveTimeRange(parseQuery("retry"), now)).toStrictEqual({});
   });
 
   it("keeps times from since up to, but not including, until", () => {
     const range = { since: 100, until: 200 };
-    assert.equal(inTimeRange(99, range), false);
-    assert.equal(inTimeRange(100, range), true);
-    assert.equal(inTimeRange(199, range), true);
-    assert.equal(inTimeRange(200, range), false);
-    assert.equal(inTimeRange(0, {}), true);
+    expect(inTimeRange(99, range)).toBe(false);
+    expect(inTimeRange(100, range)).toBe(true);
+    expect(inTimeRange(199, range)).toBe(true);
+    expect(inTimeRange(200, range)).toBe(false);
+    expect(inTimeRange(0, {})).toBe(true);
   });
 
   it("matches session names with smart case and never matches no name", () => {
-    assert.equal(sessionNameMatches("Auth refactor", "auth"), true);
-    assert.equal(sessionNameMatches("Auth refactor", "Auth"), true);
-    assert.equal(sessionNameMatches("auth refactor", "Auth"), false);
-    assert.equal(sessionNameMatches("auth refactor", "h re"), true);
-    assert.equal(sessionNameMatches("a.b", "a.b"), true);
-    assert.equal(sessionNameMatches("axb", "a.b"), false);
-    assert.equal(sessionNameMatches(undefined, "auth"), false);
+    expect(sessionNameMatches("Auth refactor", "auth")).toBe(true);
+    expect(sessionNameMatches("Auth refactor", "Auth")).toBe(true);
+    expect(sessionNameMatches("auth refactor", "Auth")).toBe(false);
+    expect(sessionNameMatches("auth refactor", "h re")).toBe(true);
+    expect(sessionNameMatches("a.b", "a.b")).toBe(true);
+    expect(sessionNameMatches("axb", "a.b")).toBe(false);
+    expect(sessionNameMatches(undefined, "auth")).toBe(false);
   });
 });
 
@@ -199,54 +196,54 @@ describe("matchesItem", () => {
   const item = { kind: "assistant" as const, text: "The Index Worker runs off the main thread." };
 
   it("requires every term (AND)", () => {
-    assert.equal(matchesItem(item, parseQuery("index thread"), "all"), true);
-    assert.equal(matchesItem(item, parseQuery("index missing"), "all"), false);
+    expect(matchesItem(item, parseQuery("index thread"), "all")).toBe(true);
+    expect(matchesItem(item, parseQuery("index missing"), "all")).toBe(false);
   });
 
   it("uses smart case", () => {
-    assert.equal(matchesItem(item, parseQuery("index worker"), "all"), true);
-    assert.equal(matchesItem(item, parseQuery("Index"), "all"), true);
-    assert.equal(matchesItem(item, parseQuery("INDEX"), "all"), false);
+    expect(matchesItem(item, parseQuery("index worker"), "all")).toBe(true);
+    expect(matchesItem(item, parseQuery("Index"), "all")).toBe(true);
+    expect(matchesItem(item, parseQuery("INDEX"), "all")).toBe(false);
   });
 
   it("matches a quoted phrase literally", () => {
-    assert.equal(matchesItem(item, parseQuery('"main thread"'), "all"), true);
-    assert.equal(matchesItem(item, parseQuery('"thread main"'), "all"), false);
+    expect(matchesItem(item, parseQuery('"main thread"'), "all")).toBe(true);
+    expect(matchesItem(item, parseQuery('"thread main"'), "all")).toBe(false);
   });
 
   it("escapes regular-expression characters", () => {
     const code = { kind: "toolCall" as const, toolName: "bash", text: "bash grep -E 'a.*b' (x)" };
-    assert.equal(matchesItem(code, parseQuery("a.*b"), "all"), true);
-    assert.equal(matchesItem(code, parseQuery("(x)"), "all"), true);
-    assert.equal(matchesItem(code, parseQuery("a.b"), "all"), false);
+    expect(matchesItem(code, parseQuery("a.*b"), "all")).toBe(true);
+    expect(matchesItem(code, parseQuery("(x)"), "all")).toBe(true);
+    expect(matchesItem(code, parseQuery("a.b"), "all")).toBe(false);
   });
 
   it("combines role prefixes with the picker's role filter", () => {
-    assert.equal(matchesItem(item, parseQuery("a:index"), "all"), true);
-    assert.equal(matchesItem(item, parseQuery("u:index"), "all"), false);
-    assert.equal(matchesItem(item, parseQuery("index"), "user"), false);
-    assert.equal(matchesItem(item, parseQuery("index"), "assistant"), true);
+    expect(matchesItem(item, parseQuery("a:index"), "all")).toBe(true);
+    expect(matchesItem(item, parseQuery("u:index"), "all")).toBe(false);
+    expect(matchesItem(item, parseQuery("index"), "user")).toBe(false);
+    expect(matchesItem(item, parseQuery("index"), "assistant")).toBe(true);
     const shell = { kind: "shell" as const, text: "!ls" };
-    assert.equal(matchesItem(shell, parseQuery("ls"), "user"), true);
+    expect(matchesItem(shell, parseQuery("ls"), "user")).toBe(true);
   });
 
   it("filters by tool name", () => {
     const result = { kind: "toolResult" as const, toolName: "mcp__tools__bash", text: "done" };
-    assert.equal(matchesItem(result, parseQuery("tr:bash done"), "all"), true);
-    assert.equal(matchesItem(result, parseQuery("tc:bash done"), "all"), false);
-    assert.equal(matchesItem(result, parseQuery("t:read"), "all"), false);
-    assert.equal(toolNameMatches("Bash", "bash"), true);
-    assert.equal(toolNameMatches("rebash", "bash"), false);
+    expect(matchesItem(result, parseQuery("tr:bash done"), "all")).toBe(true);
+    expect(matchesItem(result, parseQuery("tc:bash done"), "all")).toBe(false);
+    expect(matchesItem(result, parseQuery("t:read"), "all")).toBe(false);
+    expect(toolNameMatches("Bash", "bash")).toBe(true);
+    expect(toolNameMatches("rebash", "bash")).toBe(false);
   });
 });
 
 describe("foldForIndex", () => {
   it("maps every member of a case-folding class to the same text", () => {
-    assert.equal(foldForIndex("k"), foldForIndex("\u212a"), "Kelvin sign");
-    assert.equal(foldForIndex("s"), foldForIndex("\u017f"), "long s");
-    assert.equal(foldForIndex("σ"), foldForIndex("ς"), "final sigma");
-    assert.equal(foldForIndex("ß"), foldForIndex("\u1e9e"), "capital sharp s");
-    assert.equal(foldForIndex("é"), foldForIndex("É"));
+    expect(foldForIndex("k"), "Kelvin sign").toBe(foldForIndex("\u212a"));
+    expect(foldForIndex("s"), "long s").toBe(foldForIndex("\u017f"));
+    expect(foldForIndex("σ"), "final sigma").toBe(foldForIndex("ς"));
+    expect(foldForIndex("ß"), "capital sharp s").toBe(foldForIndex("\u1e9e"));
+    expect(foldForIndex("é")).toBe(foldForIndex("É"));
   });
 
   it("keeps every case-insensitive match a substring of the folded text", () => {
@@ -278,14 +275,14 @@ describe("foldForIndex", () => {
         }
       }
     }
-    assert.deepEqual(failures, []);
+    expect(failures).toStrictEqual([]);
   });
 });
 
 describe("findTermRanges", () => {
   it("returns sorted, merged ranges for highlighting", () => {
     const patterns = termPatterns(parseQuery("ab bc"));
-    assert.deepEqual(findTermRanges("xabcx ab", patterns), [
+    expect(findTermRanges("xabcx ab", patterns)).toStrictEqual([
       { start: 1, end: 4 },
       { start: 6, end: 8 },
     ]);

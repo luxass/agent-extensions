@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import { getCapabilities, setCapabilities } from "@earendil-works/pi-tui";
+import { expect, it, vi } from "vitest";
 
 import { createComponent } from "../src/component.ts";
 import { createGrid } from "../src/grid.ts";
@@ -9,53 +7,53 @@ import type { Panel } from "../src/spec.ts";
 
 const spec: Panel = { title: "Builds", marks: [{ type: "bar", y: [1, 3, 2] }] };
 
-test("a responsive grid draws a single image and routes focus without taking ownership", async (t) => {
+it("a responsive grid draws a single image and routes focus without taking ownership", async (t) => {
   const saved = getCapabilities();
-  t.after(() => setCapabilities(saved));
+  t.onTestFinished(() => setCapabilities(saved));
   setCapabilities({ ...saved, images: "kitty" });
-  const redraw = t.mock.fn();
+  const redraw = vi.fn();
   const first = await createComponent(spec, { requestRender: redraw });
   const second = await createComponent({ ...spec, title: "Tests" });
   const grid = createGrid({ columns: 2, children: [first, second] });
   const image = grid.render(96, 14);
-  assert.equal(image.filter((line) => line.includes("\x1b_G")).length, 1);
-  assert.ok(image.length <= 14);
-  assert.equal(grid.render(96, 14), image);
-  assert.equal(grid.handleInput("\x1b[C"), false);
-  assert.equal(grid.handleInput("\r"), true);
+  expect(image.filter((line) => line.includes("\x1b_G"))).toHaveLength(1);
+  expect(image.length).toBeLessThanOrEqual(14);
+  expect(grid.render(96, 14)).toBe(image);
+  expect(grid.handleInput("\x1b[C")).toBe(false);
+  expect(grid.handleInput("\r")).toBe(true);
   const focused = grid.render(96, 14);
-  assert.notDeepEqual(focused, image);
-  assert.equal(grid.handleInput("\x1b[C"), true);
-  assert.notDeepEqual(grid.render(96, 14), focused);
-  assert.equal(redraw.mock.callCount(), 2);
-  assert.equal(grid.handleInput("\x1b"), true);
+  expect(focused).not.toStrictEqual(image);
+  expect(grid.handleInput("\x1b[C")).toBe(true);
+  expect(grid.render(96, 14)).not.toStrictEqual(focused);
+  expect(redraw).toHaveBeenCalledTimes(2);
+  expect(grid.handleInput("\x1b")).toBe(true);
   const narrow = grid.render(42, 22);
-  assert.ok(narrow.length > 0 && narrow.length <= 22);
+  expect(narrow.length > 0 && narrow.length <= 22).toBeTruthy();
   grid.invalidate();
-  assert.notEqual(grid.render(42, 22), narrow);
+  expect(grid.render(42, 22)).not.toBe(narrow);
   grid.dispose();
-  assert.deepEqual(grid.render(42, 22), []);
-  assert.ok(first.render(42, 12).length);
+  expect(grid.render(42, 22)).toStrictEqual([]);
+  expect(first.render(42, 12).length).toBeTruthy();
   first.dispose();
   second.dispose();
 });
 
-test("reject nested grids, invalid dimensions and missing or disposed children", async () => {
+it("reject nested grids, invalid dimensions and missing or disposed children", async () => {
   const child = await createComponent(spec);
   const options = { columns: 1, children: [child] };
   const grid = createGrid(options);
-  assert.throws(() => createGrid({ ...options, children: [grid] }), /single-chart/);
-  assert.throws(() => createGrid({ ...options, columns: 0 }), /columns/);
-  assert.throws(() => createGrid({ ...options, gap: NaN }), /gap/);
-  assert.throws(() => createGrid({ ...options, children: [] }), /charts/);
+  expect(() => createGrid({ ...options, children: [grid] })).toThrow(/single-chart/);
+  expect(() => createGrid({ ...options, columns: 0 })).toThrow(/columns/);
+  expect(() => createGrid({ ...options, gap: NaN })).toThrow(/gap/);
+  expect(() => createGrid({ ...options, children: [] })).toThrow(/charts/);
   child.dispose();
-  assert.throws(() => createGrid(options), /single-chart/);
-  assert.equal(grid.handleInput("\r"), false);
-  assert.deepEqual(grid.render(90, 14), []);
+  expect(() => createGrid(options)).toThrow(/single-chart/);
+  expect(grid.handleInput("\r")).toBe(false);
+  expect(grid.render(90, 14)).toStrictEqual([]);
   grid.dispose();
 });
 
-test("aborting any child retires the entire composition", async () => {
+it("aborting any child retires the entire composition", async () => {
   const controller = new AbortController();
   const children = [
     await createComponent(spec),
@@ -63,8 +61,8 @@ test("aborting any child retires the entire composition", async () => {
   ];
   const grid = createGrid({ columns: 2, children });
   controller.abort();
-  assert.equal(grid.handleInput("\r"), false);
-  assert.deepEqual(grid.render(90, 14), []);
+  expect(grid.handleInput("\r")).toBe(false);
+  expect(grid.render(90, 14)).toStrictEqual([]);
   grid.dispose();
   for (const child of children) child.dispose();
 });

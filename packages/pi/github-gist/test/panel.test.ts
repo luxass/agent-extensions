@@ -1,38 +1,41 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { parseGistSummary } from "../src/gists.ts";
 import { apiGist, fakeGh, pathOf } from "./fixtures.ts";
 import { mountGistViewer } from "./viewer-fixture.ts";
 
-test("the panel fetches only the settled selection and reuses cached previews", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("the panel fetches only the settled selection and reuses cached previews", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const gh = fakeGh(() => apiGist("last", { files: { "demo.txt": "preview content" } }));
   const { explorer, render, dispose } = await mountGistViewer(gh);
   const ids = ["first", "second", "last"];
   explorer.owned = ids.map((id) => parseGistSummary(apiGist(id)));
   for (const id of ids) {
     explorer.select(id);
-    assert.match(render(), /Loading files/);
-    t.mock.timers.tick(80);
+    expect(render()).toMatch(/Loading files/);
+    vi.advanceTimersByTime(80);
   }
-  assert.equal(gh.calls.length, 0);
+  expect(gh.calls).toHaveLength(0);
   render();
-  t.mock.timers.tick(40);
+  vi.advanceTimersByTime(40);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(gh.calls.map(pathOf), ["/gists/last"]);
+  expect(gh.calls.map(pathOf)).toStrictEqual(["/gists/last"]);
   explorer.select("first");
   render();
   explorer.select("last");
-  assert.match(render(), /preview content/);
+  expect(render()).toMatch(/preview content/);
   explorer.select("second");
   render();
   dispose();
-  t.mock.timers.tick(500);
-  assert.equal(gh.calls.length, 1);
+  vi.advanceTimersByTime(500);
+  expect(gh.calls).toHaveLength(1);
 });
 
-test("a failed reload leaves the list visible and shows the reason in the panel", async () => {
+it("a failed reload leaves the list visible and shows the reason in the panel", async () => {
   const gh = fakeGh(() => {
     throw new Error("offline");
   });
@@ -41,6 +44,6 @@ test("a failed reload leaves the list visible and shows the reason in the panel"
   await explorer.load();
   const panel = render();
   dispose();
-  assert.match(panel, /Gist cached/);
-  assert.match(panel, /Reload failed: offline/);
+  expect(panel).toMatch(/Gist cached/);
+  expect(panel).toMatch(/Reload failed: offline/);
 });

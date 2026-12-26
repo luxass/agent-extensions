@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { formatter } from "../src/axes.ts";
 import { layoutChart } from "../src/render.ts";
@@ -20,25 +18,22 @@ const bars: Panel = {
   ],
 };
 
-test("numeric-looking category names keep their order and orientation is explicit", () => {
+it("numeric-looking category names keep their order and orientation is explicit", () => {
   const ax = layoutChart({ ...bars, marks: [...bars.marks, { type: "rule", x: "2026" }] }).axes[0]!;
-  assert.deepEqual(
-    ax.get_xticklabels().map((label) => label.get_text()),
-    ["2025", "2026"],
-  );
+  expect(ax.get_xticklabels().map((label) => label.get_text())).toStrictEqual(["2025", "2026"]);
   const rule = ax.artists.at(-1);
-  assert.ok(rule?.kind === "line");
-  assert.equal(rule.x[0], 1);
+  if (rule?.kind !== "line") expect.fail("Expected line content");
+  expect(rule.x[0]).toBe(1);
   const grouped = svg(bars);
   const stacked = svg({ ...bars, barMode: "stack" });
   const horizontal = svg({ ...bars, horizontal: true, barMode: "stack" });
-  assert.notEqual(grouped, stacked);
-  assert.notEqual(horizontal, stacked);
-  for (const text of ["Input", "Output", "2025", "2026"]) assert.ok(horizontal.includes(text));
-  assert.match(stacked, />6<\/text>/);
+  expect(grouped).not.toBe(stacked);
+  expect(horizontal).not.toBe(stacked);
+  for (const text of ["Input", "Output", "2025", "2026"]) expect(horizontal).toContain(text);
+  expect(stacked).toMatch(/>6<\/text>/);
 });
 
-test("stacked bars accumulate each sign separately even with a rule between series", () => {
+it("stacked bars accumulate each sign separately even with a rule between series", () => {
   for (const horizontal of [false, true]) {
     const figure = layoutChart({
       horizontal,
@@ -52,7 +47,7 @@ test("stacked bars accumulate each sign separately even with a rule between seri
     });
     const bars = figure.axes[0]!.artists.filter((artist) => artist.kind === "bar");
     const baselines = bars.map((bar) => Array.from(horizontal ? bar.x : bar.y));
-    assert.deepEqual(baselines, [
+    expect(baselines).toStrictEqual([
       [0, 0],
       [0, 0],
       [3, -2],
@@ -60,7 +55,7 @@ test("stacked bars accumulate each sign separately even with a rule between seri
   }
 });
 
-test("a panel can combine marks, label a reference, override numeric x and leave a line gap", () => {
+it("a panel can combine marks, label a reference, override numeric x and leave a line gap", () => {
   const chart = svg({
     title: "Latency",
     x: [1, 2, 3],
@@ -74,7 +69,7 @@ test("a panel can combine marks, label a reference, override numeric x and leave
     yAxis: { format: "milliseconds" },
   });
   for (const text of ["Latency", "Mean", "Peak", "SLA", "Deploy", " ms"])
-    assert.ok(chart.includes(text), text);
+    expect(chart, text).toContain(text);
 });
 
 function redPixels(panel: Panel) {
@@ -87,26 +82,29 @@ function redPixels(panel: Panel) {
   return { w, h, pixels };
 }
 
-test("isolated line and area observations are visible without connecting across a gap", () => {
+it("isolated line and area observations are visible without connecting across a gap", () => {
   for (const type of ["line", "area"] as const) {
     const { w, pixels } = redPixels({ marks: [{ type, y: [50, null, 80], color: "#ff0000" }] });
-    assert.ok(
+    expect(
       pixels.some((p) => p.x < w / 3),
       type,
-    );
-    assert.ok(
+    ).toBeTruthy();
+    expect(
       pixels.some((p) => p.x > (2 * w) / 3),
       type,
-    );
-    assert.ok(!pixels.some((p) => Math.abs(p.x - w / 2) < w / 8), type);
+    ).toBeTruthy();
+    expect(
+      pixels.some((p) => Math.abs(p.x - w / 2) < w / 8),
+      type,
+    ).toBeFalsy();
     const single = redPixels({ marks: [{ type, y: [null, 50, null], color: "#ff0000" }] });
-    assert.ok(single.pixels.length > 10, type);
+    expect(single.pixels.length, type).toBeGreaterThan(10);
     const legend = svg({ marks: [{ type, y: [1, 2, null, 4], label: "Mixed", color: "#ff0000" }] });
-    assert.equal(legend.split(">Mixed</text>").length, 2);
+    expect(legend.split(">Mixed</text>")).toHaveLength(2);
   }
 });
 
-test("text above or outside a series stays inside the raster regardless of mark order", () => {
+it("text above or outside a series stays inside the raster regardless of mark order", () => {
   const text = { type: "text", x: 2, y: 4, text: "Peak", color: "#ff0000" } as const;
   const bar = { type: "bar" as const, y: [1, 2, 3] };
   for (const marks of [
@@ -118,12 +116,12 @@ test("text above or outside a series stays inside the raster regardless of mark 
     ],
   ]) {
     const { w, h, pixels } = redPixels({ marks });
-    assert.ok(pixels.length > 10);
-    assert.ok(pixels.every((p) => p.x > 0 && p.x < w - 1 && p.y > 0 && p.y < h - 1));
+    expect(pixels.length).toBeGreaterThan(10);
+    expect(pixels.every((p) => p.x > 0 && p.x < w - 1 && p.y > 0 && p.y < h - 1)).toBeTruthy();
   }
 });
 
-test("dashboard metrics and panels share a canvas and currency formatting", () => {
+it("dashboard metrics and panels share a canvas and currency formatting", () => {
   const chart = svg({
     title: "Usage",
     subtitle: "This week",
@@ -135,10 +133,10 @@ test("dashboard metrics and panels share a canvas and currency formatting", () =
     ],
   });
   for (const text of ["Spend", "$12.35", "This week", "Sessions", "Cost"])
-    assert.ok(chart.includes(text));
+    expect(chart).toContain(text);
 });
 
-test("heatmaps and donut charts can share a dashboard", () => {
+it("heatmaps and donut charts can share a dashboard", () => {
   const chart = svg({
     panels: [
       {
@@ -167,11 +165,11 @@ test("heatmaps and donut charts can share a dashboard", () => {
       },
     ],
   });
-  assert.match(chart, /North/);
-  assert.match(chart, /75%/);
+  expect(chart).toMatch(/North/);
+  expect(chart).toMatch(/75%/);
 });
 
-test("message backgrounds never tint the chart, even without terminal colors", () => {
+it("message backgrounds never tint the chart, even without terminal colors", () => {
   const light = {
     appearance: "light",
     colors: {
@@ -180,13 +178,13 @@ test("message backgrounds never tint the chart, even without terminal colors", (
     },
   } as unknown as Theme;
   const chart = svg(bars, light);
-  assert.match(chart, /#0c2238/);
-  assert.doesNotMatch(chart, /#1e3466/);
-  assert.match(chart, /fill="#ffffff"/);
-  assert.match(svg(bars), /fill="#000000"/);
+  expect(chart).toMatch(/#0c2238/);
+  expect(chart).not.toMatch(/#1e3466/);
+  expect(chart).toMatch(/fill="#ffffff"/);
+  expect(svg(bars)).toMatch(/fill="#000000"/);
 });
 
-test("the figure and axes follow Pi's cached terminal background on each render", async (t) => {
+it("the figure and axes follow Pi's cached terminal background on each render", async (t) => {
   // Pi does not export the terminal cache setter from its public entry point.
   const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
   const module = new URL("./modes/interactive/theme/theme.js", sdk);
@@ -194,35 +192,34 @@ test("the figure and axes follow Pi's cached terminal background on each render"
     getThemeByName: (name: string) => Theme | undefined;
     setTerminalColors: (colors: { background?: { r: number; g: number; b: number } }) => void;
   };
-  t.after(() => setTerminalColors({}));
+  t.onTestFinished(() => setTerminalColors({}));
   const dark = getThemeByName("dark");
-  assert.ok(dark);
-  assert.equal(themeSettings(dark)["figure.facecolor"], "#000000");
-  assert.equal(themeSettings(getThemeByName("light"))["figure.facecolor"], "#ffffff");
+  if (!dark) expect.fail("Missing dark");
+  expect(themeSettings(dark)["figure.facecolor"]).toBe("#000000");
+  expect(themeSettings(getThemeByName("light"))["figure.facecolor"]).toBe("#ffffff");
 
   setTerminalColors({ background: { r: 5, g: 10, b: 15 } });
   const settings = themeSettings(dark);
-  assert.equal(settings["figure.facecolor"], "#050a0f");
-  assert.equal(settings["axes.facecolor"], "#050a0f");
+  expect(settings["figure.facecolor"]).toBe("#050a0f");
+  expect(settings["axes.facecolor"]).toBe("#050a0f");
 });
 
-test("dates without a zone are UTC and number formatting runs outside the sandbox", () => {
-  assert.equal(dateValue("2026-03-01T11:00"), Date.UTC(2026, 2, 1, 11));
-  assert.equal(formatter({ format: "time" })(dateValue("2026-03-01T11:00+02:00")), "09:00");
-  assert.equal(formatter({ format: "percent" })(0.25), "25%");
-  assert.equal(formatter({ format: "bytes" })(2048), "2 KiB");
-  assert.equal(formatter({ format: "duration" })(90), "1.5 min");
-  assert.match(
+it("dates without a zone are UTC and number formatting runs outside the sandbox", () => {
+  expect(dateValue("2026-03-01T11:00")).toBe(Date.UTC(2026, 2, 1, 11));
+  expect(formatter({ format: "time" })(dateValue("2026-03-01T11:00+02:00"))).toBe("09:00");
+  expect(formatter({ format: "percent" })(0.25)).toBe("25%");
+  expect(formatter({ format: "bytes" })(2048)).toBe("2 KiB");
+  expect(formatter({ format: "duration" })(90)).toBe("1.5 min");
+  expect(
     svg({
       marks: [{ type: "line", y: [4, 3] }],
       x: ["2026-01-01", "2026-01-08"],
       xAxis: { format: "date" },
     }),
-    /Jan/,
-  );
+  ).toMatch(/Jan/);
 });
 
-test("ambiguous, unsupported or malformed charts never reach the renderer", () => {
+it("ambiguous, unsupported or malformed charts never reach the renderer", () => {
   for (const spec of [
     { calls: [["plot", [[1, 2, 3]]]] },
     { panels: [bars], marks: bars.marks },
@@ -245,5 +242,5 @@ test("ambiguous, unsupported or malformed charts never reach the renderer", () =
     { marks: [{ type: "scatter", y: [1] }] },
     { ...bars, marks: [...bars.marks, { type: "text", x: "missing", y: 1, text: "a" }] },
   ])
-    assert.throws(() => parseChart(spec), /chart_render/);
+    expect(() => parseChart(spec)).toThrow(/chart_render/);
 });

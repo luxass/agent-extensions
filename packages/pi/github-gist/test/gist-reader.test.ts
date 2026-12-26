@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { parseGistDetail } from "../src/gists.ts";
 import { FileBodyCache } from "../src/ui/file-body.ts";
@@ -26,37 +24,37 @@ function openReader() {
   return { reader, detail, render };
 }
 
-test("folding from inside a long file anchors the viewport to its header", () => {
+it("folding from inside a long file anchors the viewport to its header", () => {
   const { reader, detail, render } = openReader();
   reader.scrollTo(60);
   // Two quick presses can arrive before Pi draws the folded frame.
   reader.toggleSelected(detail);
   reader.toggleSelected(detail);
-  assert.match(render()[0] ?? "", /› ▾ a.txt/);
+  expect(render()[0] ?? "").toMatch(/› ▾ a.txt/);
   reader.scrollTo(60);
   reader.toggleSelected(detail);
-  assert.match(render()[0] ?? "", /› ▸ a.txt/);
+  expect(render()[0] ?? "").toMatch(/› ▸ a.txt/);
   reader.toggleSelected(detail);
-  assert.match(render()[0] ?? "", /› ▾ a.txt/);
+  expect(render()[0] ?? "").toMatch(/› ▾ a.txt/);
 });
 
-test("scrolling retargets file actions before the next render", () => {
+it("scrolling retargets file actions before the next render", () => {
   const { reader, detail, render } = openReader();
   reader.scrollBy(250);
-  assert.equal(reader.selectedFile(detail)?.filename, "c.txt");
+  expect(reader.selectedFile(detail)?.filename).toBe("c.txt");
   render();
   reader.moveCursor(detail, -1);
-  assert.equal(reader.selectedFile(detail)?.filename, "b.txt");
+  expect(reader.selectedFile(detail)?.filename).toBe("b.txt");
   reader.scrollTo(0);
-  assert.equal(reader.selectedFile(detail)?.filename, "a.txt");
+  expect(reader.selectedFile(detail)?.filename).toBe("a.txt");
 });
 
-test("scrolling keeps an explicitly selected file while its header is visible", () => {
+it("scrolling keeps an explicitly selected file while its header is visible", () => {
   const { reader, detail, render } = openReader();
   reader.selectFile("b.txt");
-  assert.match(render()[0] ?? "", /› ▾ b.txt/);
+  expect(render()[0] ?? "").toMatch(/› ▾ b.txt/);
   reader.scrollBy(-2);
-  assert.equal(reader.selectedFile(detail)?.filename, "b.txt");
+  expect(reader.selectedFile(detail)?.filename).toBe("b.txt");
   reader.scrollBy(-10);
-  assert.equal(reader.selectedFile(detail)?.filename, "a.txt");
+  expect(reader.selectedFile(detail)?.filename).toBe("a.txt");
 });

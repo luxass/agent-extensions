@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { reduceSummaryInput } from "../src/summary-budget.ts";
 
@@ -52,19 +50,20 @@ const synthetic: Transcript = [
 ];
 
 for (const message of synthetic) {
-  test(`${message.role} cannot displace the latest user constraint`, () => {
+  it(`${message.role} cannot displace the latest user constraint`, () => {
     const reduced = reduce([{ ...bash, excludeFromContext: true }, user, message]);
     const prompt = reduced?.messages[1];
-    assert.ok(prompt?.role === "user" && Array.isArray(prompt.content));
+    if (!(prompt?.role === "user" && Array.isArray(prompt.content)))
+      expect.fail("Expected a user prompt with content blocks");
     const block = prompt.content[0];
-    assert.ok(block?.type === "text");
-    assert.ok(block.text.includes(constraint));
-    assert.ok(block.text.includes("[message shortened]"));
+    if (block?.type !== "text") expect.fail("Expected text content");
+    expect(block.text).toContain(constraint);
+    expect(block.text).toContain("[message shortened]");
   });
 }
 
-test("declines a split-turn reduction when the user constraint alone exceeds the target", () => {
-  assert.equal(
+it("declines a split-turn reduction when the user constraint alone exceeds the target", () => {
+  expect(
     reduce(
       [
         { ...user, content: constraint.repeat(2) },
@@ -72,6 +71,5 @@ test("declines a split-turn reduction when the user constraint alone exceeds the
       ],
       true,
     ),
-    undefined,
-  );
+  ).toBeUndefined();
 });

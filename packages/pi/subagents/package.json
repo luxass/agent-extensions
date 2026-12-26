@@ -29,7 +29,7 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "vitest run"
   },
   "dependencies": {
     "@earendil-works/pi-schema": "catalog:pi"
@@ -37,7 +37,8 @@
   "devDependencies": {
     "@earendil-works/pi-ai": "catalog:pi",
     "@earendil-works/pi-coding-agent": "catalog:pi",
-    "@earendil-works/pi-tui": "catalog:pi"
+    "@earendil-works/pi-tui": "catalog:pi",
+    "vitest": "catalog:testing"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

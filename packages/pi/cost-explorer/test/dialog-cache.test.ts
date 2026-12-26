@@ -1,13 +1,14 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { analyze, type Analysis } from "../src/analysis.ts";
 import { countingTheme, KEYS, openDialog, sampleSession } from "./fixtures.ts";
 
-process.env.TZ = "UTC";
+vi.stubEnv("TZ", "UTC");
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 const WIDTH = 100;
 
@@ -41,19 +42,19 @@ describe("cost dialog rendering work", () => {
   const small = analysisOf(20, 8);
   const large = analysisOf(400, 8);
 
-  test("formats only the visible rows, however long the list is", () => {
-    assert.ok(large.records.length > 10 * small.records.length);
+  it("formats only the visible rows, however long the list is", () => {
+    expect(large.records.length).toBeGreaterThan(10 * small.records.length);
     for (const keys of [["5"], ["5", KEYS.pageDown, KEYS.down], ["5", KEYS.enter]]) {
       // The first pages hold the same requests, so the work must match exactly.
-      assert.equal(callsToShow(large, keys), callsToShow(small, keys), `keys ${keys.join(" ")}`);
+      expect(callsToShow(large, keys), `keys ${keys.join(" ")}`).toBe(callsToShow(small, keys));
     }
     // Both counts include the overview shown first. Formatting all 3,968 requests or all 400
     // prompts, at two to four styling calls a row, would take over 8,000 and 1,200.
-    assert.ok(callsToShow(large, ["5"]) < 600);
-    assert.ok(callsToShow(large, ["3"]) < 600);
+    expect(callsToShow(large, ["5"])).toBeLessThan(600);
+    expect(callsToShow(large, ["3"])).toBeLessThan(600);
   });
 
-  test("reuses formatted rows when a key only moves the selection", () => {
+  it("reuses formatted rows when a key only moves the selection", () => {
     const counter = countingTheme();
     const { dialog } = openDialog({ analysis: large, theme: counter.theme });
     dialog.handleInput("5");
@@ -65,7 +66,7 @@ describe("cost dialog rendering work", () => {
       dialog.render(WIDTH);
     });
     // Moving within the page restyles only the frame and the highlighted row.
-    assert.equal(moveDown, rerender);
+    expect(moveDown).toBe(rerender);
 
     // Going back to rows already shown formats nothing new either.
     dialog.handleInput(KEYS.pageDown);
@@ -74,10 +75,10 @@ describe("cost dialog rendering work", () => {
       dialog.handleInput(KEYS.pageUp);
       dialog.render(WIDTH);
     });
-    assert.equal(pageBack, rerender);
+    expect(pageBack).toBe(rerender);
   });
 
-  test("keeps each tab's screen while switching tabs", () => {
+  it("keeps each tab's screen while switching tabs", () => {
     const counter = countingTheme();
     const { dialog } = openDialog({ analysis: large, theme: counter.theme });
     const tabs = ["1", "2", "3", "4", "5"];
@@ -95,26 +96,26 @@ describe("cost dialog rendering work", () => {
         dialog.handleInput(tab);
         dialog.render(WIDTH);
       });
-      assert.equal(comeBack, rerender, `tab ${tab}`);
+      expect(comeBack, `tab ${tab}`).toBe(rerender);
       // The frame takes about a hundred calls. Rebuilding a list would add thousands.
-      assert.ok(rerender < 300, `tab ${tab} took ${rerender} calls`);
+      expect(rerender, `tab ${tab} took ${rerender} calls`).toBeLessThan(300);
     }
   });
 
-  test("loads the analysis once per open, and again only on b, r, or refresh", () => {
+  it("loads the analysis once per open, and again only on b, r, or refresh", () => {
     const { dialog, loads } = openDialog();
     for (const key of ["2", "3", KEYS.down, KEYS.enter, KEYS.escape, "5", "s", KEYS.end]) {
       dialog.handleInput(key);
       dialog.render(WIDTH);
     }
-    assert.equal(loads(), 1);
+    expect(loads()).toBe(1);
     dialog.handleInput("b");
     dialog.handleInput("r");
     dialog.refresh();
-    assert.equal(loads(), 4);
+    expect(loads()).toBe(4);
   });
 
-  test("renders a list of 150,000 requests", () => {
+  it("renders a list of 150,000 requests", () => {
     const base = analysisOf(4, 3);
     const records = Array.from({ length: 150_000 }, (_, index) => ({
       ...base.records[index % base.records.length]!,
@@ -134,8 +135,8 @@ describe("cost dialog rendering work", () => {
       dialog.render(WIDTH);
     });
     const lines = dialog.render(WIDTH);
-    assert.match(lines.at(-1)!, /150000 \/ 150000/);
-    assert.ok(calls < 600, `${calls} styling calls`);
+    expect(lines.at(-1)!).toMatch(/150000 \/ 150000/);
+    expect(calls, `${calls} styling calls`).toBeLessThan(600);
   });
 });
 
@@ -147,28 +148,28 @@ function freshRender(keys: readonly string[], width: number, theme?: Theme): str
 }
 
 describe("cost dialog screen cache", () => {
-  test("rebuilds screens when the width changes", () => {
+  it("rebuilds screens when the width changes", () => {
     const keys = ["5", KEYS.down, KEYS.down];
     const { dialog } = openDialog();
     for (const key of keys) dialog.handleInput(key);
     const wide = dialog.render(WIDTH);
 
     const narrow = dialog.render(70);
-    for (const line of narrow) assert.equal(visibleWidth(line), 70);
-    assert.deepEqual(narrow, freshRender(keys, 70));
+    for (const line of narrow) expect(visibleWidth(line)).toBe(70);
+    expect(narrow).toStrictEqual(freshRender(keys, 70));
 
-    assert.deepEqual(dialog.render(WIDTH), wide);
+    expect(dialog.render(WIDTH)).toStrictEqual(wide);
   });
 
-  test("rebuilds screens when the width changes between a key and the render", () => {
+  it("rebuilds screens when the width changes between a key and the render", () => {
     const { dialog } = openDialog();
     dialog.handleInput("3");
     dialog.render(WIDTH);
     dialog.handleInput(KEYS.down);
-    assert.deepEqual(dialog.render(64), freshRender(["3", KEYS.down], 64));
+    expect(dialog.render(64)).toStrictEqual(freshRender(["3", KEYS.down], 64));
   });
 
-  test("rebuilds screens on invalidate, which Pi calls when the theme changes", () => {
+  it("rebuilds screens on invalidate, which Pi calls when the theme changes", () => {
     let dark = true;
     const counter = countingTheme();
     // Switching to light draws all text in one color, so every styled line changes.
@@ -184,32 +185,32 @@ describe("cost dialog screen cache", () => {
     dark = false;
     dialog.invalidate();
     const after = dialog.render(WIDTH);
-    assert.notDeepEqual(after, before);
-    assert.deepEqual(after, freshRender(["5"], WIDTH, theme));
+    expect(after).not.toStrictEqual(before);
+    expect(after).toStrictEqual(freshRender(["5"], WIDTH, theme));
   });
 
-  test("rebuilds screens with the new analysis on refresh", () => {
+  it("rebuilds screens with the new analysis on refresh", () => {
     const grown = analysisOf(30, 2);
     const expected = openDialog({ analysis: grown }).dialog.render(WIDTH);
 
     // The session grows under an open dialog, as it does when a turn ends.
     let current = analysisOf(3, 2);
     const { dialog } = openDialog({ analysis: () => current });
-    assert.notDeepEqual(dialog.render(WIDTH), expected);
+    expect(dialog.render(WIDTH)).not.toStrictEqual(expected);
     current = grown;
     dialog.refresh();
-    assert.deepEqual(dialog.render(WIDTH), expected);
+    expect(dialog.render(WIDTH)).toStrictEqual(expected);
   });
 });
 
 describe("analysis lookups", () => {
-  test("indexes every record and turn by id", () => {
+  it("indexes every record and turn by id", () => {
     const analysis = analysisOf(12, 3);
-    assert.equal(analysis.recordsById.size, analysis.records.length);
+    expect(analysis.recordsById.size).toBe(analysis.records.length);
     for (const record of analysis.records) {
-      assert.equal(analysis.recordsById.get(record.entryId), record);
+      expect(analysis.recordsById.get(record.entryId)).toBe(record);
     }
-    assert.equal(analysis.turnsById.size, analysis.turns.length);
-    for (const turn of analysis.turns) assert.equal(analysis.turnsById.get(turn.id), turn);
+    expect(analysis.turnsById.size).toBe(analysis.turns.length);
+    for (const turn of analysis.turns) expect(analysis.turnsById.get(turn.id)).toBe(turn);
   });
 });

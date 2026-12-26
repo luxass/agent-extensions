@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
-
 import type {
   ExtensionCommandContext,
   KeybindingsManager,
@@ -12,6 +9,7 @@ import {
   type TUI,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { JobScheduler } from "../src/jobs.ts";
 import { installScheduleStatus, registerScheduleCommand, SCHEDULE_STATUS } from "../src/ui.ts";
@@ -26,47 +24,50 @@ const START = new Date(2026, 11, 3, 16, 0, 0).getTime();
 function createScheduler(host: FakeHost): JobScheduler {
   const scheduler = new JobScheduler(host.pi, host.ctx, FAKE_SESSION_ID, true);
   scheduler.start();
-  mock.timers.tick(0);
+  vi.advanceTimersByTime(0);
   return scheduler;
 }
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: START });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    now: START,
+  });
 });
 
 afterEach(() => {
-  mock.timers.reset();
+  vi.useRealTimers();
 });
 
 describe("installScheduleStatus", () => {
-  test("shows the next job, counts down, and hides when no job is pending", () => {
+  it("shows the next job, counts down, and hides when no job is pending", () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     installScheduleStatus(host.ctx, scheduler);
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), undefined);
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
 
     scheduler.add({ name: "later", prompt: "Later.", dueAt: START + 20 * MINUTE });
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + 2 * MINUTE });
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), "⏰ check-ci in 2m +1");
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBe("⏰ check-ci in 2m +1");
 
-    mock.timers.tick(MINUTE + 30 * SECOND);
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), "⏰ check-ci in 30s +1");
+    vi.advanceTimersByTime(MINUTE + 30 * SECOND);
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBe("⏰ check-ci in 30s +1");
 
     scheduler.cancel("later");
-    mock.timers.tick(30 * SECOND);
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), undefined);
+    vi.advanceTimersByTime(30 * SECOND);
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
   });
 
-  test("clears the status when removed", () => {
+  it("clears the status when removed", () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     const remove = installScheduleStatus(host.ctx, scheduler);
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
 
     remove();
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), undefined);
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
     scheduler.add({ name: "other", prompt: "Other.", dueAt: START + MINUTE });
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), undefined);
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
   });
 });
 
@@ -93,17 +94,17 @@ describe("/schedule in RPC mode", () => {
     return notifications;
   }
 
-  test("says so when no job is scheduled", async () => {
+  it("says so when no job is scheduled", async () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     const notifications = await runCommand(host, scheduler, {
-      choose: () => assert.fail("no list expected"),
-      confirm: () => assert.fail("no confirmation expected"),
+      choose: () => expect.fail("no list expected"),
+      confirm: () => expect.fail("no confirmation expected"),
     });
-    assert.deepEqual(notifications, ["No jobs are scheduled."]);
+    expect(notifications).toStrictEqual(["No jobs are scheduled."]);
   });
 
-  test("cancels the chosen job after confirmation", async () => {
+  it("cancels the chosen job after confirmation", async () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
@@ -114,14 +115,11 @@ describe("/schedule in RPC mode", () => {
       confirm: () => true,
     });
 
-    assert.deepEqual(notifications, ["Cancelled ping."]);
-    assert.deepEqual(
-      scheduler.pending().map((job) => job.name),
-      ["check-ci"],
-    );
+    expect(notifications).toStrictEqual(["Cancelled ping."]);
+    expect(scheduler.pending().map((job) => job.name)).toStrictEqual(["check-ci"]);
   });
 
-  test("shows watches alongside timers in the footer and cancels one from /schedule", async () => {
+  it("shows watches alongside timers in the footer and cancels one from /schedule", async () => {
     const host = createFakeHost();
     const calls = installFakeBash(host);
     const scheduler = createScheduler(host);
@@ -134,30 +132,30 @@ describe("/schedule in RPC mode", () => {
       trigger: "exit",
     } as const;
     await scheduler.watch(request, host.toolContext);
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), "👀 ci");
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBe("👀 ci");
     scheduler.add({ name: "later", prompt: "Later.", dueAt: START + 10 * MINUTE });
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), "⏰ later in 10m · 👀 ci");
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBe("⏰ later in 10m · 👀 ci");
 
     const messages = await runCommand(host, scheduler, {
       choose: (options) => options.find((option) => option.startsWith("ci · watch exit")),
       confirm: () => true,
     });
-    assert.deepEqual(messages, ["Cancelled ci."]);
-    assert.equal(calls[0]?.signal?.aborted, true);
-    assert.equal(host.statuses.get(SCHEDULE_STATUS), "⏰ later in 10m");
+    expect(messages).toStrictEqual(["Cancelled ci."]);
+    expect(calls[0]?.signal?.aborted).toBe(true);
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBe("⏰ later in 10m");
     remove();
   });
 
-  test("keeps the job when the confirmation is declined", async () => {
+  it("keeps the job when the confirmation is declined", async () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
 
     await runCommand(host, scheduler, { choose: (options) => options[0], confirm: () => false });
-    assert.equal(scheduler.pending().length, 1);
+    expect(scheduler.pending()).toHaveLength(1);
   });
 
-  test("does not cancel a new job that took the name while the dialog was open", async () => {
+  it("does not cancel a new job that took the name while the dialog was open", async () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
@@ -166,16 +164,13 @@ describe("/schedule in RPC mode", () => {
       choose: (options) => options[0],
       confirm: () => {
         // The chosen job runs, and the model schedules a new one with the same name.
-        mock.timers.tick(MINUTE);
+        vi.advanceTimersByTime(MINUTE);
         scheduler.add({ name: "check-ci", prompt: "Check CI again.", dueAt: Date.now() + MINUTE });
         return true;
       },
     });
 
-    assert.deepEqual(
-      scheduler.pending().map((job) => job.prompt),
-      ["Check CI again."],
-    );
+    expect(scheduler.pending().map((job) => job.prompt)).toStrictEqual(["Check CI again."]);
   });
 });
 
@@ -216,16 +211,16 @@ describe("/schedule in the terminal", () => {
             render(width = 80, rows = 24) {
               terminal.rows = rows;
               const lines = component.render(width);
-              assert.ok(lines.length <= rows - 5);
-              for (const line of lines) assert.ok(visibleWidth(line) <= width);
+              expect(lines.length).toBeLessThanOrEqual(rows - 5);
+              for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
               return lines.map(stripTerminalSequences).join("\n");
             },
             press(key) {
-              assert.ok(!closed, "picker already closed");
+              expect(closed, "picker already closed").toBe(false);
               component.handleInput?.(key);
             },
           });
-          assert.ok(closed, "picker still open");
+          expect(closed, "picker still open").toBe(true);
           return choice;
         },
         async confirm(title: string, message: string) {
@@ -239,7 +234,7 @@ describe("/schedule in the terminal", () => {
     return confirmations;
   }
 
-  test("previews only the selected job and keeps long prompts out of the list", async () => {
+  it("previews only the selected job and keeps long prompts out of the list", async () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     scheduler.add({
@@ -253,27 +248,27 @@ describe("/schedule in the terminal", () => {
 
     const confirmations = await runPicker(host, scheduler, ({ render, press }) => {
       const list = render();
-      assert.match(list, /→ digest +16:17 \(in 17m\) +every 1h\n +later +16:46 \(in 46m\)/);
-      assert.match(list, /skip if 2m late\n +First line/);
-      assert.match(list, /…\n/);
-      assert.doesNotMatch(list, /End of digest|Other prompt/);
+      expect(list).toMatch(/→ digest +16:17 \(in 17m\) +every 1h\n +later +16:46 \(in 46m\)/);
+      expect(list).toMatch(/skip if 2m late\n +First line/);
+      expect(list).toMatch(/…\n/);
+      expect(list).not.toMatch(/End of digest|Other prompt/);
       press(" ");
-      assert.match(render(), /Job details/);
+      expect(render()).toMatch(/Job details/);
       press("\u001b[F");
-      assert.match(render(), /End of digest/);
+      expect(render()).toMatch(/End of digest/);
       press("\u001b");
       press("\u001b[B");
       const next = render();
-      assert.match(next, /→ later/);
-      assert.match(next, /Other prompt/);
-      assert.doesNotMatch(next, /First line|skip if/);
+      expect(next).toMatch(/→ later/);
+      expect(next).toMatch(/Other prompt/);
+      expect(next).not.toMatch(/First line|skip if/);
       press("\u001b");
     });
-    assert.deepEqual(confirmations, []);
-    assert.equal(scheduler.pending().length, 2);
+    expect(confirmations).toStrictEqual([]);
+    expect(scheduler.pending()).toHaveLength(2);
   });
 
-  test("scrolls through the full watch command and prompt, then returns to the watch", async () => {
+  it("scrolls through the full watch command and prompt, then returns to the watch", async () => {
     const host = createFakeHost();
     const calls = installFakeBash(host);
     const scheduler = createScheduler(host);
@@ -293,33 +288,30 @@ describe("/schedule in the terminal", () => {
     const confirmations = await runPicker(host, scheduler, ({ render, press }) => {
       press("\u001b[B");
       const preview = render();
-      assert.match(preview, /→ check-ci +30m left +watch output/);
-      assert.match(preview, /Command · matching "ERROR"\n +echo start/);
-      assert.doesNotMatch(preview, /echo last|Report errors/);
+      expect(preview).toMatch(/→ check-ci +30m left +watch output/);
+      expect(preview).toMatch(/Command · matching "ERROR"\n +echo start/);
+      expect(preview).not.toMatch(/echo last|Report errors/);
       press(" ");
-      assert.match(render(42, 18), /echo start\n +echo 測試 🔎/);
+      expect(render(42, 18)).toMatch(/echo start\n +echo 測試 🔎/);
       press("\r");
       press("\u001b[6~");
-      assert.doesNotMatch(render(42, 18), /echo start/);
+      expect(render(42, 18)).not.toMatch(/echo start/);
       press("\u001b[F");
-      assert.match(render(36, 16), /echo last\s+Prompt\s+Report errors\.\s+Keep it short/);
+      expect(render(36, 16)).toMatch(/echo last\s+Prompt\s+Report errors\.\s+Keep it short/);
       press("\u001b");
-      assert.equal(render(), preview);
-      assert.equal(calls.length, 1);
-      assert.equal(calls[0]?.signal?.aborted, false);
+      expect(render()).toBe(preview);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.signal?.aborted).toBe(false);
       press("\r");
     });
-    assert.deepEqual(confirmations, [
+    expect(confirmations).toStrictEqual([
       "Cancel check-ci? This stops the command and discards pending output.",
     ]);
-    assert.equal(calls[0]?.signal?.aborted, true);
-    assert.deepEqual(
-      scheduler.list().map((job) => job.name),
-      ["first"],
-    );
+    expect(calls[0]?.signal?.aborted).toBe(true);
+    expect(scheduler.list().map((job) => job.name)).toStrictEqual(["first"]);
   });
 
-  test("selects by job identity even when a narrow pane clips identical prefixes", async () => {
+  it("selects by job identity even when a narrow pane clips identical prefixes", async () => {
     const host = createFakeHost();
     const scheduler = createScheduler(host);
     for (let index = 1; index <= 20; index++) {
@@ -330,15 +322,15 @@ describe("/schedule in the terminal", () => {
       });
     }
     const confirmations = await runPicker(host, scheduler, ({ render, press }) => {
-      assert.match(render(32, 16), /→ very-long-.*… +in 1m/);
+      expect(render(32, 16)).toMatch(/→ very-long-.*… +in 1m/);
       press("\u001b[6~");
-      assert.match(render(32, 16), /4\/20/);
+      expect(render(32, 16)).toMatch(/4\/20/);
       press("\u001b[F");
-      assert.match(render(32, 16), /Job 20\./);
+      expect(render(32, 16)).toMatch(/Job 20\./);
       press("\r");
     });
-    assert.match(confirmations[0]!, /job-name-20\?/);
-    assert.equal(scheduler.pending().length, 19);
-    assert.equal(scheduler.find("very-long-indistinguishable-job-name-20"), undefined);
+    expect(confirmations[0]!).toMatch(/job-name-20\?/);
+    expect(scheduler.pending()).toHaveLength(19);
+    expect(scheduler.find("very-long-indistinguishable-job-name-20")).toBeUndefined();
   });
 });

@@ -1,20 +1,24 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { firstPromptTokens, preparationStart } from "../src/scheduling.ts";
 import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
 
-test("preparation starts halfway through the remaining cycle, at most 60k early", () => {
-  assert.equal(preparationStart(160000, 10000), 100000);
-  assert.equal(preparationStart(160000, 80000), 120000);
-  assert.equal(preparationStart(160000, 130000), 145000);
-  assert.equal(preparationStart(1000000), 940000);
-  assert.equal(preparationStart(10001), 5001);
+afterEach(() => {
+  vi.useRealTimers();
 });
 
-test("the first measured prompt after compaction includes cache reads and writes", () => {
+it("preparation starts halfway through the remaining cycle, at most 60k early", () => {
+  expect(preparationStart(160000, 10000)).toBe(100000);
+  expect(preparationStart(160000, 80000)).toBe(120000);
+  expect(preparationStart(160000, 130000)).toBe(145000);
+  expect(preparationStart(1000000)).toBe(940000);
+  expect(preparationStart(10001)).toBe(5001);
+});
+
+it("the first measured prompt after compaction includes cache reads and writes", () => {
   const first = assistant("first", "empty", 1000);
-  assert.ok(first.type === "message" && first.message.role === "assistant");
+  if (first.type !== "message" || first.message.role !== "assistant")
+    expect.fail("Expected an assistant message");
   first.message.usage.cacheRead = 2000;
   first.message.usage.cacheWrite = 300;
   const branch = [
@@ -34,11 +38,11 @@ test("the first measured prompt after compaction includes cache reads and writes
     first,
     assistant("later", "first", 7000),
   ];
-  assert.equal(firstPromptTokens(branch, "test/test"), 3300);
-  assert.equal(firstPromptTokens(branch, "test/other"), 0);
+  expect(firstPromptTokens(branch, "test/test")).toBe(3300);
+  expect(firstPromptTokens(branch, "test/other")).toBe(0);
 });
 
-test("plain status reports the effective schedule without starting preparation", async () => {
+it("plain status reports the effective schedule without starting preparation", async () => {
   for (const [contextWindow, reserves, apply] of [
     [500000, {}, 425000],
     [500000, { reserveTokens: 16384 }, 483616],
@@ -52,42 +56,44 @@ test("plain status reports the effective schedule without starting preparation",
   ] as const) {
     const host = compactionHost({ contextWindow, reserves });
     await host.status();
-    assert.equal(host.notices.length, 1);
-    assert.ok(host.notices[0]?.includes(`prepare ${preparationStart(apply)} · apply ${apply}`));
-    assert.equal(host.requests.length, 0);
+    expect(host.notices).toHaveLength(1);
+    expect(
+      host.notices[0]?.includes(`prepare ${preparationStart(apply)} · apply ${apply}`),
+    ).toBeTruthy();
+    expect(host.requests).toHaveLength(0);
   }
 });
 
-test("waits half the remaining cycle and retains the measured response, not Pi's original tail", async () => {
+it("waits half the remaining cycle and retains the measured response, not Pi's original tail", async () => {
   const host = compactionHost({ keepRecentTokens: 20000 });
   host.branch.push(assistant("first", "b", 7400));
   host.usage.tokens = 8699;
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 0);
+  expect(host.requests).toHaveLength(0);
   host.usage.tokens = 8700;
   host.branch.push(user("q", "first"), assistant("second", "q", 8699));
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 1);
+  expect(host.requests).toHaveLength(1);
   await host.reply("## Goal\nMerged history");
   const result = await host.compact();
-  assert.equal(result?.compaction?.firstKeptEntryId, "second");
+  expect(result?.compaction?.firstKeptEntryId).toBe("second");
 });
 
-test("disabled automatic compaction sends no requests", () => {
+it("disabled automatic compaction sends no requests", () => {
   const host = compactionHost({ enabled: false });
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 0);
+  expect(host.requests).toHaveLength(0);
 });
 
-test("the cache safety margin skips a stale request until a fresh response", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+it("the cache safety margin skips a stale request until a fresh response", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: 1000 });
   const host = compactionHost({ cacheSeconds: 90 });
   await host.emit("context_with_system", { messages: [] });
-  t.mock.timers.tick(61000);
+  vi.advanceTimersByTime(61000);
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 0);
+  expect(host.requests).toHaveLength(0);
   await host.emit("context_with_system", { messages: [] });
   host.nonBlockingTurn();
-  assert.equal(host.requests.length, 1);
+  expect(host.requests).toHaveLength(1);
   await host.emit("session_shutdown");
 });

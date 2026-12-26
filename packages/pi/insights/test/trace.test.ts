@@ -1,12 +1,10 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
   RegisteredCommand,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { sampleSession } from "../../cost-explorer/test/fixtures.ts";
 import { buildTraceSpec, readTrace } from "../src/trace-data.ts";
@@ -57,56 +55,54 @@ const branch = [
   { ...reply("last", { ...usage, cacheRead: 0 }), parentId: compaction.id },
 ];
 
-test("trace follows parent order, not timestamps, and marks compaction between requests", () => {
+it("trace follows parent order, not timestamps, and marks compaction between requests", () => {
   const spec = buildTraceSpec(readTrace(branch));
-  assert.ok(spec);
-  assert.deepEqual(
-    spec.metrics.map((metric) => metric.value),
-    [2, 1, 0.5],
-  );
-  assert.deepEqual(
-    spec.panels.map((panel) => panel.yAxis.format),
-    ["compact", "percent", "currency", "compact"],
-  );
+  if (!spec) expect.fail("Missing spec");
+  expect(spec.metrics.map((metric) => metric.value)).toStrictEqual([2, 1, 0.5]);
+  expect(spec.panels.map((panel) => panel.yAxis.format)).toStrictEqual([
+    "compact",
+    "percent",
+    "currency",
+    "compact",
+  ]);
   const series = spec.panels.map((panel) => {
-    assert.deepEqual(panel.x, [1, 2]);
+    expect(panel.x).toStrictEqual([1, 2]);
     const [line, rule] = panel.marks;
-    assert.ok(line?.type === "line");
-    assert.ok(rule?.type === "rule");
-    assert.equal(rule.x, 1.5);
+    if (line?.type !== "line") expect.fail("Expected line content");
+    if (rule?.type !== "rule") expect.fail("Expected rule content");
+    expect(rule.x).toBe(1.5);
     return line.y;
   });
-  assert.deepEqual(series, [
+  expect(series).toStrictEqual([
     [100, 50],
     [0.5, 0],
     [0.5, 0.5],
     [20, 20],
   ]);
-  assert.doesNotMatch(JSON.stringify(spec), /private|first|last/);
+  expect(JSON.stringify(spec)).not.toMatch(/private|first|last/);
 });
 
-test("the peak metric fits a dashboard without changing recorded request costs", () => {
+it("the peak metric fits a dashboard without changing recorded request costs", () => {
   const total = 0.123456789123456;
   const trace = readTrace([reply("usage", { ...usage, cost: { ...usage.cost, total } })]);
   const spec = buildTraceSpec(trace);
-  assert.equal(spec?.metrics.at(-1)?.value, 0.123457);
+  expect(spec?.metrics.at(-1)?.value).toBe(0.123457);
   const mark = spec?.panels.find((panel) => panel.yAxis.format === "currency")?.marks[0];
-  assert.ok(mark?.type === "line");
-  assert.deepEqual(mark.y, [total]);
+  if (mark?.type !== "line") expect.fail("Expected line content");
+  expect(mark.y).toStrictEqual([total]);
 });
 
-test("only assistant usage contributes, never tool, agent, or background records", () => {
+it("only assistant usage contributes, never tool, agent, or background records", () => {
   const { entries, branchIds } = sampleSession(8, 3);
   const trace = readTrace(entries.filter((entry) => branchIds.has(entry.id)));
-  assert.equal(trace.requests.length, 21);
-  assert.equal(trace.events.length, 22);
-  assert.doesNotMatch(
-    JSON.stringify(buildTraceSpec(trace)),
+  expect(trace.requests).toHaveLength(21);
+  expect(trace.events).toHaveLength(22);
+  expect(JSON.stringify(buildTraceSpec(trace))).not.toMatch(
     /Prompt 5|Working on it|done|bash|review|scout/,
   );
 });
 
-test("absent observations leave gaps, not zeros or an empty chart", () => {
+it("absent observations leave gaps, not zeros or an empty chart", () => {
   const empty = reply("empty", {
     input: 0,
     output: 0,
@@ -115,19 +111,19 @@ test("absent observations leave gaps, not zeros or an empty chart", () => {
     totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   });
-  assert.equal(buildTraceSpec(readTrace([])), undefined);
-  assert.equal(buildTraceSpec(readTrace([empty, compaction])), undefined);
+  expect(buildTraceSpec(readTrace([]))).toBeUndefined();
+  expect(buildTraceSpec(readTrace([empty, compaction]))).toBeUndefined();
   const spec = buildTraceSpec(readTrace([empty, reply("priced"), compaction]));
-  assert.ok(spec);
+  if (!spec) expect.fail("Missing spec");
   for (const { marks } of spec.panels) {
-    assert.ok(marks[0]?.type === "line");
-    assert.equal(marks[0].y[0], null);
-    assert.ok(marks[1]?.type === "rule");
-    assert.equal(marks[1].x, 2.5);
+    if (marks[0]?.type !== "line") expect.fail("Expected line content");
+    expect(marks[0].y[0]).toBeNull();
+    if (marks[1]?.type !== "rule") expect.fail("Expected rule content");
+    expect(marks[1].x).toBe(2.5);
   }
 });
 
-test("a long trace preserves actual spikes and cache drops within the dashboard limits", () => {
+it("a long trace preserves actual spikes and cache drops within the dashboard limits", () => {
   const entries: SessionEntry[] = [];
   for (let n = 1; n <= 4000; n++) {
     entries.push(
@@ -140,26 +136,23 @@ test("a long trace preserves actual spikes and cache drops within the dashboard 
     if (n % 10 === 0) entries.push(compaction);
   }
   const spec = buildTraceSpec(readTrace(entries));
-  assert.ok(spec);
-  assert.match(spec.subtitle, /sampled.*last 12/);
-  assert.deepEqual(
-    spec.metrics.map((metric) => metric.value),
-    [4000, 400, 12],
-  );
+  if (!spec) expect.fail("Missing spec");
+  expect(spec.subtitle).toMatch(/sampled.*last 12/);
+  expect(spec.metrics.map((metric) => metric.value)).toStrictEqual([4000, 400, 12]);
   for (const { x, marks, yAxis } of spec.panels) {
-    assert.ok(x.length <= 240);
-    assert.equal(x[0], 1);
-    assert.equal(x.at(-1), 4000);
-    assert.ok(marks.length <= 32);
+    expect(x.length).toBeLessThanOrEqual(240);
+    expect(x[0]).toBe(1);
+    expect(x.at(-1)).toBe(4000);
+    expect(marks.length).toBeLessThanOrEqual(32);
     for (const rule of marks.slice(1)) {
-      assert.ok(rule.type === "rule");
-      assert.ok(x.includes(rule.x - 0.5));
-      if (rule.x < 4000) assert.ok(x.includes(rule.x + 0.5));
+      if (rule.type !== "rule") expect.fail("Expected rule content");
+      expect(x).toContain(rule.x - 0.5);
+      if (rule.x < 4000) expect(x).toContain(rule.x + 0.5);
     }
-    assert.ok(marks[0]?.type === "line");
-    assert.equal(marks[0].y.length, x.length);
-    if (yAxis.format === "currency") assert.equal(marks[0].y[x.indexOf(15)], 12);
-    if (yAxis.format === "percent") assert.equal(marks[0].y[x.indexOf(25)], 0);
+    if (marks[0]?.type !== "line") expect.fail("Expected line content");
+    expect(marks[0].y.length).toBe(x.length);
+    if (yAxis.format === "currency") expect(marks[0].y[x.indexOf(15)]).toBe(12);
+    if (yAxis.format === "percent") expect(marks[0].y[x.indexOf(25)]).toBe(0);
   }
 });
 
@@ -182,12 +175,12 @@ function fakePi(entries: SessionEntry[] = branch, mode = "tui") {
       registerCommand: (name: string, command: RegisteredCommand) => commands.set(name, command),
     } as unknown as ExtensionAPI,
     async (context, tab) => {
-      assert.equal(context, ctx);
+      expect(context).toBe(ctx);
       state.opened.push(tab);
     },
   );
   const command = commands.get("trace");
-  assert.ok(command);
+  if (!command) expect.fail("Missing command");
   const ctx = {
     mode,
     sessionManager: {
@@ -202,7 +195,7 @@ function fakePi(entries: SessionEntry[] = branch, mode = "tui") {
       select(title: string, options: string[]) {
         state.dialogs.push({ title, options });
         const choice = state.choices.shift();
-        if (typeof choice === "string") assert.ok(options.includes(choice));
+        if (typeof choice === "string") expect(options).toContain(choice);
         return typeof choice === "number" ? options[choice] : choice;
       },
       confirm(title: string, message: string) {
@@ -219,84 +212,84 @@ function fakePi(entries: SessionEntry[] = branch, mode = "tui") {
   return { state, ctx, run: (args = "") => command.handler(args, ctx) };
 }
 
-test("/trace opens Trace and shares one snapshot across rows, chart and picker", async () => {
+it("/trace opens Trace and shares one snapshot across rows, chart and picker", async () => {
   const { state, ctx, run } = fakePi();
   await run();
   const tab = traceTab(ctx);
-  assert.equal(tab.label, "Trace");
-  assert.deepEqual(state.opened, [tab.label]);
-  assert.equal(state.reads, 0);
+  expect(tab.label).toBe("Trace");
+  expect(state.opened).toStrictEqual([tab.label]);
+  expect(state.reads).toBe(0);
   const page = await tab.load(new AbortController().signal);
-  assert.deepEqual(page.metrics, [
+  expect(page.metrics).toStrictEqual([
     ["Requests", "2"],
     ["Compactions", "1"],
     ["Peak request cost", "#1 · $0.500"],
   ]);
   const rows = page.sections[0]!.rows;
-  assert.equal(rows[0]!.amount, 100);
-  assert.match(rows[0]!.detail!, /50% cached/);
-  assert.equal(rows[0]!.value, "$0.500");
-  assert.match(rows[1]!.label, /Compaction after #1/);
-  assert.equal(rows[1]!.value, "~80k tokens before");
-  assert.match(rows[2]!.label, /#2/);
-  assert.deepEqual(page.chart, buildTraceSpec(readTrace(branch)));
-  assert.doesNotMatch(JSON.stringify(page), /private/);
-  assert.ok(page.action);
-  assert.equal(await page.action.run(), undefined);
-  assert.match(state.dialogs[0]!.title, /events 1–3/);
-  assert.equal(state.reads, 1);
-  assert.deepEqual(state.notices, []);
+  expect(rows[0]!.amount).toBe(100);
+  expect(rows[0]!.detail!).toMatch(/50% cached/);
+  expect(rows[0]!.value).toBe("$0.500");
+  expect(rows[1]!.label).toMatch(/Compaction after #1/);
+  expect(rows[1]!.value).toBe("~80k tokens before");
+  expect(rows[2]!.label).toMatch(/#2/);
+  expect(page.chart).toStrictEqual(buildTraceSpec(readTrace(branch)));
+  expect(JSON.stringify(page)).not.toMatch(/private/);
+  if (!page.action) expect.fail("Missing page.action");
+  expect(await page.action.run()).toBeUndefined();
+  expect(state.dialogs[0]!.title).toMatch(/events 1–3/);
+  expect(state.reads).toBe(1);
+  expect(state.notices).toStrictEqual([]);
 });
 
-test("Trace can browse without a chart and closes after a successful move", async () => {
+it("Trace can browse without a chart and closes after a successful move", async () => {
   const { ctx, state } = fakePi([compaction, { ...compaction, id: "second" }]);
   const page = await traceTab(ctx).load(new AbortController().signal);
-  assert.equal(page.chart, undefined);
-  assert.ok(page.action);
+  expect(page.chart).toBeUndefined();
+  if (!page.action) expect.fail("Missing page.action");
   state.confirm = true;
   state.choices.push(0, "Move session here…");
-  assert.equal(await page.action.run(), "close");
-  assert.deepEqual(state.moves, [["compact", { summarize: false }]]);
+  expect(await page.action.run()).toBe("close");
+  expect(state.moves).toStrictEqual([["compact", { summarize: false }]]);
 });
 
-test("an empty Trace tab has no chart or picker", async () => {
+it("an empty Trace tab has no chart or picker", async () => {
   const { ctx } = fakePi([]);
   const page = await traceTab(ctx).load(new AbortController().signal);
-  assert.match(page.warning!, /No assistant requests/);
-  assert.equal(page.chart, undefined);
-  assert.equal(page.action, undefined);
+  expect(page.warning!).toMatch(/No assistant requests/);
+  expect(page.chart).toBeUndefined();
+  expect(page.action).toBeUndefined();
 });
 
-test("non-TUI trace commands report the branch summary without opening the dashboard", async () => {
+it("non-TUI trace commands report the branch summary without opening the dashboard", async () => {
   const { state, run } = fakePi(branch, "print");
   await run();
   await run("events 1");
-  assert.deepEqual(state.opened, []);
-  assert.equal(state.notices.length, 2);
+  expect(state.opened).toStrictEqual([]);
+  expect(state.notices).toHaveLength(2);
   for (const message of state.notices) {
-    assert.match(message, /2 requests · 1 compaction/);
-    assert.match(message, /100 prompt · 50% cached · \$0.500/);
-    assert.match(message, /\/trace events/);
+    expect(message).toMatch(/2 requests · 1 compaction/);
+    expect(message).toMatch(/100 prompt · 50% cached · \$0.500/);
+    expect(message).toMatch(/\/trace events/);
   }
   const empty = fakePi([], "print");
   await empty.run();
-  assert.match(empty.state.notices[0]!, /No assistant requests/);
+  expect(empty.state.notices[0]!).toMatch(/No assistant requests/);
 });
 
-test("events step through the same snapshot and never navigate just by opening details", async () => {
+it("events step through the same snapshot and never navigate just by opening details", async () => {
   const { state, run } = fakePi();
   state.choices.push(0, "Next event", "Previous event", "Move session here…");
   await run("events");
-  assert.equal(state.reads, 1);
-  assert.match(state.dialogs[1]!.title, /Entry first/);
-  assert.match(state.dialogs[2]!.title, /Compaction after #1/);
-  assert.match(state.dialogs[2]!.title, /Previous request #1 · prompt 100/);
-  assert.match(state.dialogs[2]!.title, /Next request #2 · prompt 50/);
-  assert.match(state.confirmations[0]!, /Later entries stay in \/tree/);
-  assert.deepEqual(state.moves, []);
+  expect(state.reads).toBe(1);
+  expect(state.dialogs[1]!.title).toMatch(/Entry first/);
+  expect(state.dialogs[2]!.title).toMatch(/Compaction after #1/);
+  expect(state.dialogs[2]!.title).toMatch(/Previous request #1 · prompt 100/);
+  expect(state.dialogs[2]!.title).toMatch(/Next request #2 · prompt 50/);
+  expect(state.confirmations[0]!).toMatch(/Later entries stay in \/tree/);
+  expect(state.moves).toStrictEqual([]);
 });
 
-test("events page back and distinguish two compactions at the same boundary", async () => {
+it("events page back and distinguish two compactions at the same boundary", async () => {
   const entries = [
     compaction,
     { ...compaction, id: "second" },
@@ -305,14 +298,14 @@ test("events page back and distinguish two compactions at the same boundary", as
   const { state, run } = fakePi(entries);
   state.choices.push("Older events", 1, "Next event", "Back to events");
   await run("events");
-  assert.match(state.dialogs[2]!.title, /Entry second/);
-  assert.match(state.dialogs[3]!.title, /Entry 0/);
-  assert.match(state.dialogs[4]!.title, /events 3–10/);
-  assert.equal(state.reads, 1);
-  assert.equal(buildTraceSpec(readTrace(entries))?.panels[0]?.marks.length, 2);
+  expect(state.dialogs[2]!.title).toMatch(/Entry second/);
+  expect(state.dialogs[3]!.title).toMatch(/Entry 0/);
+  expect(state.dialogs[4]!.title).toMatch(/events 3–10/);
+  expect(state.reads).toBe(1);
+  expect(buildTraceSpec(readTrace(entries))?.panels[0]?.marks.length).toBe(2);
 });
 
-test("the picker never offers to move to a tool call or the current leaf", async () => {
+it("the picker never offers to move to a tool call or the current leaf", async () => {
   const call = reply("tool-call");
   const { state, run } = fakePi([
     { ...call, message: { ...call.message, stopReason: "toolUse" } },
@@ -328,11 +321,12 @@ test("the picker never offers to move to a tool call or the current leaf", async
   ]);
   state.choices.push("Next event", "Next event");
   await run("events 1");
-  for (const dialog of state.dialogs) assert.ok(!dialog.options.includes("Move session here…"));
-  assert.deepEqual(state.moves, []);
+  for (const dialog of state.dialogs)
+    expect(dialog.options.includes("Move session here…")).toBeFalsy();
+  expect(state.moves).toStrictEqual([]);
 });
 
-test("a move requires explicit confirmation, an idle Pi and an unchanged branch", async () => {
+it("a move requires explicit confirmation, an idle Pi and an unchanged branch", async () => {
   const { state, run } = fakePi();
   state.confirm = true;
   state.idle = false;
@@ -342,9 +336,9 @@ test("a move requires explicit confirmation, an idle Pi and an unchanged branch"
   state.leaf = "changed";
   state.choices.push("Move session here…");
   await run("events 1");
-  assert.deepEqual(state.moves, []);
+  expect(state.moves).toStrictEqual([]);
   state.leaf = "last";
   state.choices.push("Next event", "Move session here…");
   await run("events 1");
-  assert.deepEqual(state.moves, [["compact", { summarize: false }]]);
+  expect(state.moves).toStrictEqual([["compact", { summarize: false }]]);
 });

@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
 
 import type { Provider } from "@earendil-works/pi-ai";
 import type {
@@ -12,6 +10,7 @@ import type {
   ModelRuntime,
   ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
+import { afterAll, expect, it, vi } from "vitest";
 
 import {
   createSideSession,
@@ -23,10 +22,13 @@ import {
 import type { BtwToolName } from "../src/settings.ts";
 import { SIDE_MODEL } from "./fake-pi.ts";
 
-// Pi reads models.json and auth.json from the agent directory. This file runs in its own process.
+// Pi reads models.json and auth.json from the agent directory.
 const agentDir = mkdtempSync(join(tmpdir(), "pi-btw-agent-"));
-process.env.PI_CODING_AGENT_DIR = agentDir;
-after(() => rmSync(agentDir, { recursive: true, force: true }));
+vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+afterAll(() => {
+  vi.unstubAllEnvs();
+  rmSync(agentDir, { recursive: true, force: true });
+});
 
 type ProviderConfig = NonNullable<
   ReturnType<SideSessionOptions["ctx"]["modelRegistry"]["getRegisteredProviderConfig"]>
@@ -90,7 +92,7 @@ function fakeRegistry() {
 }
 
 function runtimeOf(options: CreateAgentSessionOptions | undefined): FakeRuntime {
-  assert.ok(options);
+  if (!options) expect.fail("Missing options");
   return options.modelRuntime as unknown as FakeRuntime;
 }
 
@@ -116,7 +118,7 @@ function openSide(
   });
 }
 
-test("opening /btw again reuses the resource loader and model runtime", async () => {
+it("opening /btw again reuses the resource loader and model runtime", async () => {
   const { sdk, counts, created } = countingSdk();
   const { registry, configs } = fakeRegistry();
   configs.set("proxy", { baseUrl: "https://proxy.example" });
@@ -126,13 +128,13 @@ test("opening /btw again reuses the resource loader and model runtime", async ()
   await openSide(setup, sdk, registry);
   await openSide(setup, sdk, registry);
 
-  assert.deepEqual(counts, { reloads: 1, runtimes: 1 });
-  assert.equal(created[2]?.resourceLoader, created[0]?.resourceLoader);
-  assert.equal(created[2]?.modelRuntime, created[0]?.modelRuntime);
-  assert.deepEqual(runtimeOf(created[0]).configs, [["proxy", configs.get("proxy")]]);
+  expect(counts).toStrictEqual({ reloads: 1, runtimes: 1 });
+  expect(created[2]?.resourceLoader).toBe(created[0]?.resourceLoader);
+  expect(created[2]?.modelRuntime).toBe(created[0]?.modelRuntime);
+  expect(runtimeOf(created[0]).configs).toStrictEqual([["proxy", configs.get("proxy")]]);
 });
 
-test("without a setup cache every side session loads again", async () => {
+it("without a setup cache every side session loads again", async () => {
   const { sdk, counts } = countingSdk();
   const { registry } = fakeRegistry();
   const ctx = {
@@ -152,10 +154,10 @@ test("without a setup cache every side session loads again", async () => {
     });
   }
 
-  assert.deepEqual(counts, { reloads: 2, runtimes: 2 });
+  expect(counts).toStrictEqual({ reloads: 2, runtimes: 2 });
 });
 
-test("another cwd or other tools get their own resource loader", async () => {
+it("another cwd or other tools get their own resource loader", async () => {
   const { sdk, counts } = countingSdk();
   const { registry } = fakeRegistry();
   const setup = createSideSessionSetup();
@@ -166,10 +168,10 @@ test("another cwd or other tools get their own resource loader", async () => {
   await openSide(setup, sdk, registry, { tools: ["read", "bash"] });
   await openSide(setup, sdk, registry);
 
-  assert.deepEqual(counts, { reloads: 3, runtimes: 1 });
+  expect(counts).toStrictEqual({ reloads: 3, runtimes: 1 });
 });
 
-test("providers registered or removed in the main chat get a new model runtime", async () => {
+it("providers registered or removed in the main chat get a new model runtime", async () => {
   const { sdk, counts, created } = countingSdk();
   const { registry, native, configs } = fakeRegistry();
   const setup = createSideSessionSetup();
@@ -178,27 +180,27 @@ test("providers registered or removed in the main chat get a new model runtime",
   const local = { id: "local" } as Provider;
   native.set("local", local);
   await openSide(setup, sdk, registry);
-  assert.equal(counts.runtimes, 2);
-  assert.deepEqual(runtimeOf(created[1]).native, [local]);
+  expect(counts.runtimes).toBe(2);
+  expect(runtimeOf(created[1]).native).toStrictEqual([local]);
 
   // Registering the same provider id again replaces its config.
   configs.set("proxy", { baseUrl: "https://one.example" });
   await openSide(setup, sdk, registry);
   configs.set("proxy", { baseUrl: "https://two.example" });
   await openSide(setup, sdk, registry);
-  assert.equal(counts.runtimes, 4);
-  assert.deepEqual(runtimeOf(created[3]).configs, [["proxy", configs.get("proxy")]]);
+  expect(counts.runtimes).toBe(4);
+  expect(runtimeOf(created[3]).configs).toStrictEqual([["proxy", configs.get("proxy")]]);
 
   native.delete("local");
   await openSide(setup, sdk, registry);
-  assert.equal(counts.runtimes, 5);
-  assert.deepEqual(runtimeOf(created[4]).native, []);
+  expect(counts.runtimes).toBe(5);
+  expect(runtimeOf(created[4]).native).toStrictEqual([]);
 
   await openSide(setup, sdk, registry);
-  assert.equal(counts.runtimes, 5);
+  expect(counts.runtimes).toBe(5);
 });
 
-test("changes to models.json or auth.json get a new model runtime", async () => {
+it("changes to models.json or auth.json get a new model runtime", async () => {
   const { sdk, counts } = countingSdk();
   const { registry } = fakeRegistry();
   const setup = createSideSessionSetup();
@@ -206,21 +208,21 @@ test("changes to models.json or auth.json get a new model runtime", async () => 
 
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: {} }));
   await openSide(setup, sdk, registry);
-  assert.equal(counts.runtimes, 2);
+  expect(counts.runtimes).toBe(2);
 
   writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ proxy: { type: "api_key" } }));
   await openSide(setup, sdk, registry);
-  assert.equal(counts.runtimes, 3);
+  expect(counts.runtimes).toBe(3);
 
   rmSync(join(agentDir, "models.json"));
   await openSide(setup, sdk, registry);
-  assert.equal(counts.runtimes, 4);
+  expect(counts.runtimes).toBe(4);
 
   await openSide(setup, sdk, registry);
-  assert.deepEqual(counts, { reloads: 1, runtimes: 4 });
+  expect(counts).toStrictEqual({ reloads: 1, runtimes: 4 });
 });
 
-test("clear drops the cached loader and runtime", async () => {
+it("clear drops the cached loader and runtime", async () => {
   const { sdk, counts } = countingSdk();
   const { registry } = fakeRegistry();
   const setup = createSideSessionSetup();
@@ -229,18 +231,18 @@ test("clear drops the cached loader and runtime", async () => {
   setup.clear();
   await openSide(setup, sdk, registry);
 
-  assert.deepEqual(counts, { reloads: 2, runtimes: 2 });
+  expect(counts).toStrictEqual({ reloads: 2, runtimes: 2 });
 });
 
-test("a failed resource load is tried again on the next opening", async () => {
+it("a failed resource load is tried again on the next opening", async () => {
   const { sdk, counts, failNextReload } = countingSdk();
   const { registry } = fakeRegistry();
   const setup = createSideSessionSetup();
 
   failNextReload();
-  await assert.rejects(openSide(setup, sdk, registry), /Could not read resources/);
+  await expect(openSide(setup, sdk, registry)).rejects.toThrow(/Could not read resources/);
   await openSide(setup, sdk, registry);
   await openSide(setup, sdk, registry);
 
-  assert.equal(counts.reloads, 2);
+  expect(counts.reloads).toBe(2);
 });
