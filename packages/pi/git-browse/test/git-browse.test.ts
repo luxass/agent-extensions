@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { expect, it, type TestContext } from "vitest";
+import { expect, it, vi, type TestContext } from "vitest";
 
 import { planGitBrowse } from "../src/git-browse.ts";
 
@@ -28,6 +28,7 @@ function checkout(t: TestContext) {
   git("remote", "add", "origin", "git@github.com:org/project.git");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const chooseRemote = vi.fn(async (_names: string[]) => undefined);
   function browse(
     input: string,
     dir = ".",
@@ -45,10 +46,10 @@ function checkout(t: TestContext) {
         });
         return Promise.resolve({ code: result.status ?? -1, stdout: result.stdout });
       },
-      { chooseRemote: () => Promise.resolve(undefined), chooseFile },
+      { chooseRemote, chooseFile },
     );
   }
-  return { git, browse, cwd };
+  return { git, browse, cwd, chooseRemote };
 }
 
 const home = "https://github.com/org/project";
@@ -67,8 +68,9 @@ it("resolve branch, paths, subdirectories, and commits from a real checkout", as
 });
 
 it("permalinks stay on HEAD when a new branch has no remote ref", async (t) => {
-  const { browse, git } = checkout(t);
-  git("checkout", "-b", "topic/new");
+  const { browse, git } = aheadOfRemote(t);
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("checkout", "-b", "topic/new", "HEAD~1");
   expect((await browse(""))?.url).toBe(home);
   expect((await browse("main"))?.url).toBe(`${home}/blob/main/main`);
   const sha = git("rev-parse", "HEAD");
@@ -82,10 +84,13 @@ it("permalinks stay on HEAD when a new branch has no remote ref", async (t) => {
 });
 
 it("remote selection respects cancellation and an explicit push remote", async (t) => {
-  const { browse, git } = checkout(t);
+  const { browse, git, chooseRemote } = checkout(t);
   git("remote", "rename", "origin", "upstream");
   git("remote", "add", "fork", "git@work:me/project.git");
   expect(await browse("repo")).toBeUndefined();
+  expect(chooseRemote).toHaveBeenCalledExactlyOnceWith(
+    expect.arrayContaining(["fork", "upstream"]),
+  );
   git("config", "branch.main.pushRemote", "fork");
   expect((await browse("repo"))?.url).toBe("https://github.com/me/project");
 });
@@ -120,7 +125,8 @@ it("browse an earlier tree without switching the working copy", async (t) => {
   await expect(browse("--ref unknown")).rejects.toThrow(/Unknown Git revision/u);
   const comparison = await browse("compare main...HEAD");
   expect(comparison?.url).toBe(`${home}/compare/main...${head}`);
-  expect(comparison?.warnings.length).toBe(1);
+  expect(comparison?.warnings).toStrictEqual([expect.stringMatching(/may not work/)]);
+  expect(git("symbolic-ref", "--short", "HEAD")).toBe("main");
   expect(git("rev-parse", "HEAD")).toBe(head);
   expect(git("status", "--porcelain")).toBe("");
 });
@@ -135,13 +141,14 @@ it("history and blame require files and honor revision and line options", async 
   await expect(browse("blame src")).rejects.toThrow(/Expected a tracked file/u);
 });
 
-it("file picker uses paths relative to the session and respects cancellation", async (t) => {
-  const { browse } = checkout(t);
+it("file picker uses session-relative remote paths after a local rename and respects cancellation", async (t) => {
+  const { browse } = aheadOfRemote(t);
   expect(await browse("pick")).toBeUndefined();
   const plan = await browse("--markdown pick", "src", (files) => {
     expect(files).toStrictEqual(["a #b"]);
     return Promise.resolve(files[0]);
   });
+  expect(plan?.url).toBe(`${home}/blob/main/src/a%20%23b`);
   expect(plan?.copy).toBe(true);
   if (!(plan && "clipboardText" in plan)) expect.fail("Expected a clipboard plan");
   expect(plan.clipboardText).toBe(`[src/a #b](${home}/blob/main/src/a%20%23b)`);
@@ -163,17 +170,6 @@ it("rejects links to a file added only on the local branch", async (t) => {
   await expect(browse("src/new.ts")).rejects.toThrow(/not found.*origin\/main/i);
   await expect(browse("history src/new.ts")).rejects.toThrow(/tracked file/i);
   await expect(browse("blame src/new.ts:1")).rejects.toThrow(/tracked file/i);
-});
-
-it("the picker lists the remote tree even after a local rename", async (t) => {
-  const { browse } = aheadOfRemote(t);
-
-  const plan = await browse("pick", "src", (files) => {
-    expect(files).toStrictEqual(["a #b"]);
-    return Promise.resolve(files[0]);
-  });
-
-  expect(plan?.url).toBe(`${home}/blob/main/src/a%20%23b`);
 });
 
 it("a missing branch uses the remote default tree for files and blame", async (t) => {
@@ -205,12 +201,12 @@ it("checks line bounds against the linked revision, including unterminated lines
 });
 
 it("warns about unstaged changes for permalink line links without changing the range", async (t) => {
-  const { browse, cwd } = checkout(t);
+  const { browse, cwd, git } = checkout(t);
   writeFileSync(join(cwd, "src", "a #b"), "inserted\nfirst\nsecond\n");
 
   const plan = await browse("--permalink a #b:2", "src");
 
-  expect(plan?.url.endsWith("/src/a%20%23b#L2")).toBeTruthy();
+  expect(plan?.url).toBe(`${home}/blob/${git("rev-parse", "HEAD")}/src/a%20%23b#L2`);
   expect(plan?.warnings.join(" ") ?? "").toMatch(/working tree/i);
   await expect(browse("src/a #b:3")).rejects.toThrow(/only 2 lines/i);
 });
@@ -237,6 +233,7 @@ it("warns when no local tracking data can verify a branch link", async (t) => {
 
   const plan = await browse("--remote other main");
 
+  expect(plan?.url).toBe("https://github.com/org/other/blob/HEAD/main");
   expect(plan?.warnings.join(" ") ?? "").toMatch(/cannot verify/i);
 });
 

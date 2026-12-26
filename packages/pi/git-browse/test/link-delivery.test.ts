@@ -30,11 +30,15 @@ it("browser success leaves the clipboard alone and browser failure falls back to
 });
 
 it("the URL remains visible if neither destination works", async () => {
+  const copy = vi
+    .fn<(text: string) => Promise<void>>()
+    .mockRejectedValue(new Error("clipboard unavailable"));
   const result = await deliverBrowseLink(browse, {
     env: {},
     open: () => Promise.reject(new Error("missing opener")),
-    copy: () => Promise.reject(new Error("clipboard unavailable")),
+    copy,
   });
+  expect(copy).toHaveBeenCalledExactlyOnceWith(url);
   expect(result.failed).toBe(true);
   expect(result.message).toContain(url);
 });

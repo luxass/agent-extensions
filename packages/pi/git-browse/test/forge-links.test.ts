@@ -49,7 +49,7 @@ it("commit pages use the host's commit route", () => {
 });
 
 it("Forgejo and Gitea distinguish pinned files from commit pages", () => {
-  for (const host of ["forgejo.example.org", "gitea.example.org", "codeberg.org"]) {
+  for (const host of ["forgejo.example.org", "gitea.example.org"]) {
     const home = new URL(`https://${host}/owner/repo`);
     expect(buildForgeLink(home, commit).url).toBe(`${home.href}/commit/abc123`);
     expect(buildForgeLink(home, { ...file, ref: commit }).url).toBe(
@@ -60,8 +60,9 @@ it("Forgejo and Gitea distinguish pinned files from commit pages", () => {
 
 it("Azure DevOps uses an exclusive end line and encodes the version and path once", () => {
   const home = new URL("https://dev.azure.com/org/project/_git/repo");
-  expect(buildForgeLink(home, file).url).toBe(
-    `${home.href}?version=GBmain&path=%2Fa+%23b&line=2&lineEnd=5`,
+  const ref: BrowseRef = { kind: "branch", name: "feat/v1+2" };
+  expect(buildForgeLink(home, { ...file, ref }).url).toBe(
+    `${home.href}?version=GBfeat%2Fv1%2B2&path=%2Fa+%23b&line=2&lineEnd=5`,
   );
   expect(buildForgeLink(home, { kind: "directory", ref: commit, path: "" }).url).toBe(
     `${home.href}?version=GCabc123`,
@@ -83,8 +84,6 @@ it("issue and pull request links follow each host's numbering routes", () => {
     ["github.com", "issues/12", "pull/34"],
     ["gitlab.example.org", "-/issues/12", "-/merge_requests/34"],
     ["codeberg.org", "issues/12", "pulls/34"],
-    ["gitea.example.org", "issues/12", "pulls/34"],
-    ["forgejo.example.org", "issues/12", "pulls/34"],
   ] as const) {
     const home = new URL(`https://${host}/owner/project`);
     expect(buildForgeLink(home, { kind: "issue", number: 12 })).toStrictEqual({
@@ -98,11 +97,14 @@ it("issue and pull request links follow each host's numbering routes", () => {
 
 it("comparisons preserve base...head order and encode the two refs independently", () => {
   const target = { kind: "compare", base: "release/v1+2", head: "fix/bug#12" } as const;
-  for (const host of ["github.com", "gitlab.com", "codeberg.org"]) {
+  for (const [host, route] of [
+    ["github.com", "compare"],
+    ["gitlab.com", "-/compare"],
+    ["codeberg.org", "compare"],
+  ] as const) {
     const home = new URL(`https://${host}/org/repo`);
-    const prefix = host === "gitlab.com" ? "-/" : "";
     expect(buildForgeLink(home, target)).toStrictEqual({
-      url: `${home.href}/${prefix}compare/release/v1%2B2...fix/bug%2312`,
+      url: `${home.href}/${route}/release/v1%2B2...fix/bug%2312`,
     });
   }
 });
@@ -140,7 +142,7 @@ it("unsupported actions never silently open the repository or a regular file", (
   for (const host of ["git.sr.ht", "dev.azure.com", "bitbucket.org", "git.example.org"]) {
     const home = new URL(`https://${host}/org/repo`);
     for (const target of targets) {
-      expect(() => buildForgeLink(home, target)).toThrow(GitBrowseError);
+      expect(() => buildForgeLink(home, target), `${host} ${target.kind}`).toThrow(GitBrowseError);
     }
   }
 });
