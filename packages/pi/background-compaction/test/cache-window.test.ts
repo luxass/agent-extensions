@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { cacheLifetimeMs, idleWindow, requestCacheLifetimeMs } from "../src/cache-window.ts";
 import { idleAnchor } from "../src/idle-compaction.ts";
@@ -48,22 +48,20 @@ function fixture() {
 }
 
 it("cache lifetime uses seconds from only the selected Pi retention tier", (t) => {
-  const previous = process.env.PI_CACHE_RETENTION;
   t.onTestFinished(() => {
-    if (previous === undefined) delete process.env.PI_CACHE_RETENTION;
-    else process.env.PI_CACHE_RETENTION = previous;
+    vi.unstubAllEnvs();
   });
-  delete process.env.PI_CACHE_RETENTION;
+  vi.stubEnv("PI_CACHE_RETENTION", undefined);
   const { ctx } = fixture();
   expect(cacheLifetimeMs(ctx)).toBeUndefined();
   if (!ctx.model) expect.fail("Missing ctx.model");
   ctx.model.promptCache = { short: 300, long: 3600 };
   expect(cacheLifetimeMs(ctx)).toBe(300_000);
-  process.env.PI_CACHE_RETENTION = "long";
+  vi.stubEnv("PI_CACHE_RETENTION", "long");
   expect(cacheLifetimeMs(ctx)).toBe(3_600_000);
   ctx.model.promptCache = { short: 300 };
   expect(cacheLifetimeMs(ctx)).toBeUndefined();
-  process.env.PI_CACHE_RETENTION = "none";
+  vi.stubEnv("PI_CACHE_RETENTION", "none");
   expect(cacheLifetimeMs(ctx)).toBe(0);
 });
 

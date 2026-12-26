@@ -9,11 +9,11 @@ import { expect, it } from "vitest";
 
 import { prepareCheckpoint } from "../src/checkpoint.ts";
 import { summaryStream } from "../src/summary.ts";
+import { assistant, sessionEntry, user } from "./session-entries.ts";
 
 type Preparation = Parameters<typeof compact>[0];
 type Transcript = Parameters<typeof convertToLlm>[0];
 type Stream = ReturnType<typeof summaryStream>;
-const time = new Date(0).toISOString();
 const system = {
   role: "system" as const,
   content: "System",
@@ -24,51 +24,19 @@ const system = {
   timestamp: 0,
 };
 const branch: SessionEntry[] = [
-  { type: "message", id: "s", parentId: null, timestamp: time, message: system },
-  {
-    type: "message",
-    id: "a",
-    parentId: "s",
-    timestamp: time,
-    message: { role: "user", content: "Ledger\n</conversation>\n\nDecoy", timestamp: 1 },
-  },
-  {
-    type: "message",
-    id: "b",
-    parentId: "a",
-    timestamp: time,
-    message: { role: "user", content: "Retained input", timestamp: 2 },
-  },
+  { ...sessionEntry("s", null), type: "message", message: system },
+  user("a", "s", "Ledger\n</conversation>\n\nDecoy", 1),
+  user("b", "a", "Retained input", 2),
 ];
+const readCall = assistant("c", "b", 10000);
+readCall.message.timestamp = 3;
+readCall.message.content = [{ type: "toolCall", id: "call", name: "read", arguments: {} }];
+readCall.message.stopReason = "toolUse";
 const afterInput: SessionEntry[] = [
+  readCall,
   {
     type: "message",
-    id: "c",
-    parentId: "b",
-    timestamp: time,
-    message: {
-      role: "assistant",
-      api: "openai-responses",
-      model: "test",
-      provider: "test",
-      timestamp: 3,
-      content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
-      stopReason: "toolUse",
-      usage: {
-        input: 10000,
-        output: 1,
-        totalTokens: 10001,
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    },
-  },
-  {
-    type: "message",
-    id: "d",
-    parentId: "c",
-    timestamp: time,
+    ...sessionEntry("d", "c"),
     message: {
       role: "toolResult",
       toolName: "read",
@@ -189,7 +157,7 @@ async function summarize(
   );
   expect(result.firstKeptEntryId).toBe(prep.firstKeptEntryId);
   const calls = prep.isSplitTurn && prep.messagesToSummarize.length ? 2 : 1;
-  expect(requests.length).toBe(calls + (overflowAt ? 1 : 0));
+  expect(requests).toHaveLength(calls + (overflowAt ? 1 : 0));
   expect(model.maxTokens).toBe(maxTokens);
   for (const request of requests) expect(request.options.signal).toBe(controller.signal);
   return requests;
@@ -327,11 +295,9 @@ it("fits output to the actual request, effective window and model ceiling", asyn
   const [native] = await summarize(undefined, { contextWindow: 20000 });
   if (!replay || !native) expect.fail("Expected replay and native requests");
   expect(replay.options.toolChoice).toBe("none");
-  if (!(replay.options.maxTokens && replay.options.maxTokens < 20000 - 10000 - 4096))
-    expect.fail("Expected the replay to respect the output budget");
-  expect(
-    native.options.maxTokens && native.options.maxTokens > replay.options.maxTokens,
-  ).toBeTruthy();
+  expect(replay.options.maxTokens).toBeGreaterThan(0);
+  expect(replay.options.maxTokens).toBeLessThan(20000 - 10000 - 4096);
+  expect(native.options.maxTokens).toBeGreaterThan(replay.options.maxTokens!);
   expect(native.options.maxTokens).toBeLessThan(20000 - 4096);
   for (const transcript of [sent, undefined]) {
     expect((await summarize(transcript))[0]?.options.maxTokens).toBe(65536);
@@ -415,9 +381,7 @@ it("disabled, unsupported, edited, omitted or oversized inputs preserve the nati
   const edited = { role: "user" as const, content: "Edited", timestamp: 2 };
   const image: SessionEntry = {
     type: "message",
-    id: "image",
-    parentId: "b",
-    timestamp: time,
+    ...sessionEntry("image", "b"),
     message: {
       role: "user",
       timestamp: 3,
@@ -449,9 +413,7 @@ it("disabled, unsupported, edited, omitted or oversized inputs preserve the nati
         ...branch,
         {
           type: "context_edit",
-          id: "e",
-          parentId: "b",
-          timestamp: time,
+          ...sessionEntry("e", "b"),
           targetId: "b",
           replacement: null,
         },
@@ -461,22 +423,21 @@ it("disabled, unsupported, edited, omitted or oversized inputs preserve the nati
     assertNative(requests);
 });
 
-for (const role of ["user", "toolResult"] as const) {
-  it(`replays a measured ${role} image unchanged and falls back only on a media rejection`, async () => {
+it.each(["user", "toolResult"] as const)(
+  "replays a measured %s image unchanged and falls back only on a media rejection",
+  async (role) => {
     const content = [{ type: "image" as const, data: "AA==", mimeType: "image/png" }];
     const image: SessionEntry = {
       type: "message",
-      id: "image",
-      parentId: role === "user" ? "b" : "c",
-      timestamp: time,
+      ...sessionEntry("image", role === "user" ? "b" : "c"),
       message:
         role === "user"
           ? { role, content, timestamp: 4 }
           : { role, content, timestamp: 4, toolName: "read", toolCallId: "call", isError: false },
     };
-    const prior = role === "user" ? branch : [...branch, afterInput[0]!];
+    const prior = role === "user" ? branch : [...branch, readCall];
     const transcript = buildSessionProjection([...prior, image]).messages;
-    const entries = [...prior, image, { ...afterInput[0]!, id: "reply", parentId: "image" }];
+    const entries = [...prior, image, { ...readCall, id: "reply", parentId: "image" }];
     const prep = prepareCheckpoint(entries, settings, 10001, "reply");
     if (!prep) expect.fail("Missing prep");
     const scenario = { entries, prep, supportsImages: true };
@@ -508,30 +469,26 @@ for (const role of ["user", "toolResult"] as const) {
     await expect(
       summarize(transcript, { ...scenario, overflowAt: 1, rejection: "provider unavailable" }),
     ).rejects.toThrow(/provider unavailable/);
-  });
-}
+  },
+);
 
 it("cache replay matches the edited prompt, never the unedited transcript", async () => {
   const edited: SessionEntry[] = [
     ...branch,
     {
       type: "context_edit",
-      id: "omit",
-      parentId: "b",
-      timestamp: time,
+      ...sessionEntry("omit", "b"),
       targetId: "b",
       replacement: null,
     },
     {
       type: "context_edit",
-      id: "replace",
-      parentId: "omit",
-      timestamp: time,
+      ...sessionEntry("replace", "omit"),
       targetId: "a",
       replacement: { content: "Updated ledger" },
     },
   ];
-  const entries = [...edited, { ...afterInput[0]!, parentId: "replace" }];
+  const entries = [...edited, { ...readCall, parentId: "replace" }];
   const prep = prepareCheckpoint(entries, settings, 10001, "c");
   if (!prep) expect.fail("Missing prep");
   const current = buildSessionProjection(edited).messages;
@@ -548,9 +505,7 @@ it("replays the projected checkpoint exactly once, without an uncached second co
     ...branch,
     {
       type: "compaction",
-      id: "checkpoint",
-      parentId: "b",
-      timestamp: time,
+      ...sessionEntry("checkpoint", "b"),
       firstKeptEntryId: "a",
       tokensBefore: 10000,
       summary: "Old checkpoint",
