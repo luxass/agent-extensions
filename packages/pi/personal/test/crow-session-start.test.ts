@@ -125,7 +125,7 @@ describe("crow session_start", () => {
     try {
       const host = await loadCrow();
       expect(await host.startSession("startup", "tui")).toBe("settled");
-      expect(host.refresh).toHaveBeenCalledOnce();
+      expect(host.refresh).toHaveBeenCalledExactlyOnceWith(refreshOptions);
       await host.shutdown();
     } finally {
       delete process.env.PI_OFFLINE;
@@ -166,12 +166,13 @@ describe("crow session_start", () => {
     } as unknown as Parameters<RefreshModels>[0];
 
     await expect(host.refreshModels(refreshContext)).rejects.toThrow(/connection refused/);
-    // Later refreshes report their own failures, as the model selector does.
-    await expect(host.refreshModels(refreshContext)).rejects.toThrow(/connection refused/);
-
     expect(warnings()).toStrictEqual([
       "failed to refresh models (connection refused); keeping Pi's stored catalog.",
     ]);
+
+    // Later refreshes report their own failures, as the model selector does.
+    await expect(host.refreshModels(refreshContext)).rejects.toThrow(/connection refused/);
+    expect(warnings()).toHaveLength(1);
     await host.shutdown();
   });
 });

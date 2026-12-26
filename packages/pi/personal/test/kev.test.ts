@@ -40,6 +40,7 @@ it("Kev offers login without environment variables and only exposes a text class
   if (!model) expect.fail("Missing model");
   expect(model.input).toStrictEqual(["text"]);
   expect(model.api).toBe("typesafe-system-one");
+  expect(models.getAllModels("kev")).toStrictEqual([model]);
   expect(models.getModels("kev")).toStrictEqual([]);
 
   const credential = await models.login("kev", "api_key", {

@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  SessionEntry,
-  TurnEndEvent,
+import {
+  estimateTokens,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type SessionEntry,
+  type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -134,6 +135,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   syncBuiltinESMExports();
   fs.rmSync(agentDir, { recursive: true, force: true });
   fs.rmSync(cwd, { recursive: true, force: true });
@@ -178,12 +180,14 @@ async function startController() {
 describe("proactive compaction on turn_end", () => {
   it("a turn without tool calls reads no settings and does not measure the context", async () => {
     const host = await startController();
+    const getLeaf = vi.spyOn(host.session, "getLeafEntry");
 
-    for (let turn = 0; turn < 3; turn++) {
-      await host.endTurn(storeTurn(host.session, assistant(95_000, "stop"), []));
-    }
+    // An unchanged file would hide a settings refresh behind the cache.
+    writeSettings({ enabled: true, reserveTokens: 20_000 });
+    await host.endTurn(storeTurn(host.session, assistant(95_000, "stop"), []));
 
     expect(settingsReads).toBe(0);
+    expect(getLeaf).not.toHaveBeenCalled();
     expect(host.getContextUsageCalls).toBe(0);
     expect(await host.nextRequestError()).toBeUndefined();
   });
@@ -201,28 +205,33 @@ describe("proactive compaction on turn_end", () => {
     writeSettings({ enabled: true, reserveTokens: 20_000 });
     await host.endToolTurn(85_000);
     expect(settingsReads).toBe(1);
-    expect((await host.nextRequestError()) ?? "").toMatch(/\(85001 > 80000\)$/);
+    const tokens = 85_000 + estimateTokens(toolResult("ok"));
+    expect(await host.nextRequestError()).toContain(`(${tokens} > 80000)`);
   });
 
   it("reads a settings file changed in the last two seconds on every tool-use turn", async () => {
     const host = await startController();
+    const path = join(agentDir, "settings.json");
     fs.writeFileSync(
-      join(agentDir, "settings.json"),
+      path,
       JSON.stringify({ compaction: { enabled: true, reserveTokens: 20_000 } }),
     );
+    vi.useFakeTimers({ toFake: ["Date"], now: fs.statSync(path).mtimeMs + 1_000 });
 
-    await host.endToolTurn(85_000);
     await host.endToolTurn(1_000);
-
+    expect(settingsReads).toBe(1);
+    await host.endToolTurn(1_000);
     expect(settingsReads).toBe(2);
   });
 
   it("disabled compaction does not measure the context", async () => {
     writeSettings({ enabled: false });
     const host = await startController();
+    const getLeaf = vi.spyOn(host.session, "getLeafEntry");
 
     await host.endToolTurn(99_000);
 
+    expect(getLeaf).not.toHaveBeenCalled();
     expect(host.getContextUsageCalls).toBe(0);
     expect(await host.nextRequestError()).toBeUndefined();
   });
@@ -234,15 +243,19 @@ describe("proactive compaction on turn_end", () => {
     await host.endToolTurn(85_000, output);
 
     expect(host.getContextUsageCalls).toBe(0);
-    // 85,000 reported tokens plus 40,000 characters at four characters a token.
-    expect((await host.nextRequestError()) ?? "").toMatch(/\(95000 > 90000\)$/);
+    const tokens = 85_000 + estimateTokens(toolResult(output));
+    expect(await host.nextRequestError()).toContain(`(${tokens} > 90000)`);
   });
 
-  it("asks Pi when the session holds more than the turn", async () => {
+  it("asks Pi for context usage after a stored edit to a tool result", async () => {
     const host = await startController();
     host.contextUsageTokens = 95_000;
     const event = storeTurn(host.session, assistant(1_000), [toolResult("ok")]);
-    host.session.append({ type: "context_edit", targetId: event.toolResultEntryIds[0] });
+    host.session.append({
+      type: "context_edit",
+      targetId: event.toolResultEntryIds[0],
+      replacement: null,
+    });
 
     await host.endTurn(event);
 
@@ -255,24 +268,37 @@ describe("estimateTurnContextTokens", () => {
   it("adds Pi's estimate of each tool result to the reported usage", () => {
     const session = new FakeSession();
     session.append({ type: "message", message: { role: "user", content: "hi", timestamp: 0 } });
-    const event = storeTurn(session, assistant(1_000), [toolResult("abcd"), toolResult("abcde")]);
+    const message = assistant(1_000);
+    message.content.push({
+      type: "toolCall",
+      id: "call-2",
+      name: "read",
+      arguments: { path: "b.ts" },
+    });
+    // Estimating the two results separately differs from estimating their concatenation.
+    const first = toolResult("abc");
+    const second = { ...toolResult("abcde"), toolCallId: "call-2" };
+    const event = storeTurn(session, message, [first, second]);
 
-    expect(estimateTurnContextTokens(event, session)).toBe(1_000 + 1 + 2);
+    expect(estimateTurnContextTokens(event, session)).toBe(
+      1_000 + estimateTokens(first) + estimateTokens(second),
+    );
   });
 
   it("skips entries that add nothing to the context", () => {
     const session = new FakeSession();
-    const event = storeTurn(session, assistant(1_000), [toolResult("abcd")]);
+    const result = toolResult("abcd");
+    const event = storeTurn(session, assistant(1_000), [result]);
     session.append({ type: "custom", customType: "state", data: {} });
     session.append({ type: "label", targetId: event.messageEntryId, label: "x" });
 
-    expect(estimateTurnContextTokens(event, session)).toBe(1_001);
+    expect(estimateTurnContextTokens(event, session)).toBe(1_000 + estimateTokens(result));
   });
 
-  it("leaves the answer to Pi when it would compute it differently", () => {
+  it("declines to estimate with changed context, missing usage or an off-branch turn", () => {
     for (const entry of [
-      { type: "custom_message", content: "x" },
-      { type: "context_edit" },
+      { type: "custom_message", customType: "note", content: "x", display: false },
+      { type: "context_edit", replacement: null },
       { type: "compaction", summary: "s" },
       { type: "message", message: { role: "user", content: "steer", timestamp: 0 } },
     ]) {
@@ -289,8 +315,8 @@ describe("estimateTurnContextTokens", () => {
     expect(estimateTurnContextTokens(noUsage, session), "no usage").toBeUndefined();
 
     const elsewhere = new FakeSession();
-    const missing = { ...storeTurn(new FakeSession(), assistant(1_000), []), messageEntryId: "x" };
-    elsewhere.append({ type: "message", message: toolResult("abcd") });
+    const missing = { message: assistant(1_000), messageEntryId: "other-branch" };
+    elsewhere.append({ type: "custom", customType: "state" });
     expect(estimateTurnContextTokens(missing, elsewhere), "not on the branch").toBeUndefined();
   });
 });

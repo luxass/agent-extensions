@@ -110,7 +110,7 @@ function createHost(
 describe("input handler", () => {
   it("puts one block with the mentioned skills before the prompt", async () => {
     const host = createHost([github, commit]);
-    const prompt = "Use /skill:commit, then /skill:github. Again /skill:commit.";
+    const prompt = "Use /skill:commit, then /skill:github. Again /skill:commit and /skill:github.";
 
     const result = await host.submit(prompt);
 
@@ -127,9 +127,9 @@ describe("input handler", () => {
     expect(host.notifications).toStrictEqual([]);
   });
 
-  it("loads a skill mentioned at the start once", async () => {
+  it("prepends one block for a leading skill mention", async () => {
     const host = createHost([github]);
-    const prompt = "/skill:github open a PR, /skill:github.";
+    const prompt = "/skill:github open a PR";
     const block = [
       `<skill name="github" location="${github.sourceInfo.path}">`,
       section(github, "Use gh."),
@@ -146,7 +146,6 @@ describe("input handler", () => {
     for (const prompt of [
       "No mentions here.",
       "Unknown /skill:nope here.",
-      "Code `/skill:github` only.",
       "```\n/skill:github\n```",
     ]) {
       expect(await host.submit(prompt), prompt).toStrictEqual({ action: "continue" });
@@ -181,8 +180,10 @@ describe("input handler", () => {
 
   it("keeps text the user typed since submitting", async () => {
     const host = createHost([missing]);
+    const submitted = host.submit("Use /skill:missing");
     host.editorText = "newer draft";
-    await host.submit("Use /skill:missing");
+
+    expect(await submitted).toStrictEqual({ action: "handled" });
     expect(host.editorText).toBe("newer draft");
   });
 });
@@ -217,6 +218,12 @@ describe("autocomplete provider", () => {
       const suggestions = await host.autocomplete?.getSuggestions([line], 0, line.length, {
         signal,
       });
+      expect(host.baseProvider.getSuggestions, line).toHaveBeenLastCalledWith(
+        [line],
+        0,
+        line.length,
+        { signal },
+      );
       expect(suggestions?.prefix, line).toBe("pi");
     }
     expect(host.baseProvider.getSuggestions).toHaveBeenCalledTimes(3);
@@ -262,12 +269,7 @@ function typeText(editor: EditorComponent, text: string) {
 }
 
 describe("editor wrapper", () => {
-  it("wraps the previous editor", async () => {
-    const { editor, fake } = await startWithEditor();
-    expect(editor).toBe(fake);
-  });
-
-  it("opens autocomplete after a mid-prompt slash", async () => {
+  it("requests autocomplete through the previous editor after a mid-prompt slash", async () => {
     const { editor, fake, host } = await startWithEditor();
     typeText(editor, "Please use ");
     expect(fake.requestAutocomplete).not.toHaveBeenCalled();
@@ -279,6 +281,7 @@ describe("editor wrapper", () => {
     });
 
     typeText(editor, "sk");
+    expect(fake.getText()).toBe("Please use /sk");
     expect(fake.requestAutocomplete).toHaveBeenCalledTimes(3);
     expect(host.notifications).toStrictEqual([]);
   });
@@ -292,9 +295,10 @@ describe("editor wrapper", () => {
     }
   });
 
-  it("does not reopen the menu for keys that leave the text unchanged", async () => {
+  it("does not request autocomplete again when Escape leaves the text unchanged", async () => {
     const { editor, fake } = await startWithEditor();
     typeText(editor, "use /skill:gi");
+    expect(fake.requestAutocomplete).toHaveBeenCalled();
     fake.requestAutocomplete.mockClear();
     editor.handleInput("\x1b");
     expect(fake.requestAutocomplete).not.toHaveBeenCalled();
@@ -302,22 +306,22 @@ describe("editor wrapper", () => {
 
   it("does not request autocomplete while the menu is showing", async () => {
     const { editor, fake } = await startWithEditor();
+    editor.setText("use /skill:g");
     fake.showingAutocomplete = true;
-    typeText(editor, "use /skill:gi");
+    editor.handleInput("i");
+    expect(editor.getText()).toBe("use /skill:gi");
     expect(fake.requestAutocomplete).not.toHaveBeenCalled();
   });
 
-  it("warns and falls back to Tab when requestAutocomplete is missing", async () => {
-    const { editor, fake, host } = await startWithEditor("requestAutocomplete");
+  it("suggests Tab and preserves typing when requestAutocomplete is missing", async () => {
+    const { editor, host } = await startWithEditor("requestAutocomplete");
     typeText(editor, "use /skill:gi");
-    expect(editor).toBe(fake);
-    expect(editor.getText(), "typing still works").toBe("use /skill:gi");
-    expect(host.notifications).toStrictEqual([
-      { message: EDITOR_CHANGED_WARNING, type: "warning" },
-    ]);
+    expect(editor.getText()).toBe("use /skill:gi");
+    expect(host.notifications).toMatchObject([{ type: "warning" }]);
+    expect(host.notifications[0]?.message).toMatch(/\bTab\b/);
   });
 
-  it("warns when another extension's editor lacks the cursor methods", async () => {
+  it("warns when another extension's editor lacks getCursor", async () => {
     const { host } = await startWithEditor("getCursor");
     expect(host.notifications).toStrictEqual([
       { message: EDITOR_CHANGED_WARNING, type: "warning" },

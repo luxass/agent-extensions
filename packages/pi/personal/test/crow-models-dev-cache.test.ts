@@ -22,6 +22,17 @@ const claudeCost = {
   context_over_200k: { input: 6, output: 22.5 },
 };
 
+function costOnlyProviders(gptInputPrice = 1.25) {
+  return {
+    openai: {
+      models: { "gpt-5": { cost: { input: gptInputPrice, output: 10, cache_read: 0.125 } } },
+    },
+    anthropic: {
+      models: { "claude-sonnet-9": { cost: claudeCost } },
+    },
+  };
+}
+
 /** A models.dev payload with the extra fields crow does not read. */
 function modelsDevPayload(gptInputPrice = 1.25): Record<string, unknown> {
   return {
@@ -114,23 +125,23 @@ afterEach(() => {
 
 describe("models.dev cost cache", () => {
   it("reads a fresh cache once and reuses it until the file changes", async () => {
-    writeCache({ timestamp: Date.now(), costOnly: true, providers: modelsDevPayload() });
+    writeCache({ timestamp: Date.now(), costOnly: true, providers: costOnlyProviders() });
 
     for (let call = 0; call < 3; call++) {
       const catalog = await fetchModelsDevCostMap(agentDir);
       expect(matchModelCost("gpt-5", catalog).input).toBe(1.25);
     }
     expect(cacheReads).toBe(1);
-    expect(fetchCalls).toBe(0);
 
-    writeCache({ timestamp: Date.now(), costOnly: true, providers: modelsDevPayload(2.5) });
+    writeCache({ timestamp: Date.now(), costOnly: true, providers: costOnlyProviders(2.5) });
     const changed = await fetchModelsDevCostMap(agentDir);
     expect(matchModelCost("gpt-5", changed).input).toBe(2.5);
     expect(cacheReads).toBe(2);
+    expect(fetchCalls).toBe(0);
   });
 
   it("keeps the parsed cache when the module is loaded again, as /reload does", async () => {
-    writeCache({ timestamp: Date.now(), costOnly: true, providers: modelsDevPayload() });
+    writeCache({ timestamp: Date.now(), costOnly: true, providers: costOnlyProviders() });
     await fetchModelsDevCostMap(agentDir);
 
     vi.resetModules();
@@ -168,16 +179,7 @@ describe("models.dev cost cache", () => {
     const rewritten = readCache();
     expect(rewritten.timestamp).toBe(timestamp);
     expect(rewritten.costOnly).toBe(true);
-    expect(rewritten.providers).toStrictEqual({
-      openai: {
-        models: { "gpt-5": { cost: { input: 1.25, output: 10, cache_read: 0.125 } } },
-      },
-      anthropic: {
-        models: {
-          "claude-sonnet-9": { cost: claudeCost },
-        },
-      },
-    });
+    expect(rewritten.providers).toStrictEqual(costOnlyProviders());
 
     // The rewritten cache gives the same prices and is not parsed again.
     const again = await fetchModelsDevCostMap(agentDir);
@@ -196,10 +198,7 @@ describe("models.dev cost cache", () => {
     expect(matchModelCost("gpt-5", catalog).input).toBe(1.25);
     const written = readCache();
     expect(written.costOnly).toBe(true);
-    expect(Object.keys(written.providers)).toStrictEqual(["openai", "anthropic"]);
-    expect(written.providers.openai).toStrictEqual({
-      models: { "gpt-5": { cost: { input: 1.25, output: 10, cache_read: 0.125 } } },
-    });
+    expect(written.providers).toStrictEqual(costOnlyProviders());
 
     // The file just written is not read back.
     await fetchModelsDevCostMap(agentDir);
@@ -212,7 +211,7 @@ describe("models.dev cost cache", () => {
     writeCache({
       timestamp: Date.now() - MODELS_DEV_CACHE_TTL_MS - 1,
       costOnly: true,
-      providers: modelsDevPayload(),
+      providers: costOnlyProviders(),
     });
     mockFetch(() => Promise.reject(new Error("offline")));
 
@@ -230,10 +229,10 @@ describe("models.dev cost cache", () => {
     expect(fetchCalls).toBe(2);
 
     // The second failure doubles the wait.
-    vi.advanceTimersByTime(MODELS_DEV_RETRY_BASE_MS);
-    await fetchModelsDevCostMap(agentDir);
+    vi.advanceTimersByTime(2 * MODELS_DEV_RETRY_BASE_MS - 1);
+    expect(matchModelCost("gpt-5", await fetchModelsDevCostMap(agentDir)).input).toBe(1.25);
     expect(fetchCalls).toBe(2);
-    vi.advanceTimersByTime(MODELS_DEV_RETRY_BASE_MS);
+    vi.advanceTimersByTime(1);
     mockFetch(async () => Response.json(modelsDevPayload(2.5)));
     const fresh = await fetchModelsDevCostMap(agentDir);
     expect(fetchCalls).toBe(3);
