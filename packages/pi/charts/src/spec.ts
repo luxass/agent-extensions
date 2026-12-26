@@ -13,6 +13,7 @@ export const chartParameters = Type.Object({
   yAxis: optional,
   horizontal: optional,
   barMode: optional,
+  legend: optional,
   panels: optional,
   columns: optional,
   metrics: optional,
@@ -32,6 +33,25 @@ const formats = [...numericFormats, "date", "time"] as const;
 const colorNames = ["blue", "purple", "green", "orange", "red", "teal", "yellow", "pink"] as const;
 const series = ["line", "area", "point", "bar"] as const;
 const markTypes = [...series, "rule", "text", "histogram", "pie", "heatmap"] as const;
+// The first four are outside the plot and never cover data. The others are matplotlib's loc
+// names for a legend inside the plot, without its "right" alias for "center right".
+const legendPositions = [
+  "right",
+  "left",
+  "top",
+  "bottom",
+  "best",
+  "upper left",
+  "upper center",
+  "upper right",
+  "center left",
+  "center",
+  "center right",
+  "lower left",
+  "lower center",
+  "lower right",
+  "none",
+] as const;
 /** Date and time formats are only valid on the logical x axis. */
 export type Axis = { label?: string; format?: (typeof formats)[number]; currency?: string };
 type X = number[] | string[];
@@ -67,6 +87,7 @@ export interface Panel {
   yAxis?: Axis;
   barMode?: "group" | "stack";
   horizontal?: boolean;
+  legend?: (typeof legendPositions)[number];
 }
 interface Dashboard {
   title?: string;
@@ -172,6 +193,7 @@ export function parseChart(input: unknown): Panel | Dashboard {
       "yAxis",
       "barMode",
       "horizontal",
+      "legend",
     ]);
     checkText(obj, path, ["title", "subtitle"]);
     choice(obj.barMode, `${path}.barMode`, ["stack", "group"]);
@@ -195,6 +217,11 @@ export function parseChart(input: unknown): Panel | Dashboard {
     const histograms = marks.some((m) => isRecord(m) && m.type === "histogram");
     if (!bars && (obj.horizontal !== undefined || obj.barMode !== undefined))
       problem(path, "horizontal and barMode require bars.");
+    // A pie and a heatmap label themselves. Do not also ask for one of the positions.
+    const unlabeled = marks.find((m) => isRecord(m) && (m.type === "pie" || m.type === "heatmap"));
+    if (obj.legend !== undefined && isRecord(unlabeled))
+      problem(`${path}.legend`, `a ${String(unlabeled.type)} has no legend. Omit legend.`);
+    else choice(obj.legend, `${path}.legend`, legendPositions);
     let domain: unknown[] | undefined;
     const references: { path: string; value: unknown }[] = [];
     function coords(value: unknown, location: string) {

@@ -78,6 +78,12 @@ image(
 
 The chart grows to fit named categories. If the labels need more space than one image allows, split the data across images.
 
+Marks with a `label` get a legend entry, unless the label starts with `_`. Set `legend` on a single chart or on a dashboard panel to choose where the legend goes. A dashboard itself, a pie, and a heatmap take no `legend`.
+
+`"right"` (the default), `"left"`, `"top"`, and `"bottom"` put the legend outside the plot, where it never covers data. The image grows to make room. A legend above or below the plot wraps into rows.
+
+`"best"`, `"center"`, and a corner or edge such as `"upper left"`, `"center right"`, or `"lower center"` put the legend inside the plot, where it can cover marks. The plot grows if the legend would not fit inside it. `"none"` hides the legend.
+
 By default, bars appear side by side. Set `barMode: "stack"` on the panel to stack them. For horizontal bars, set `horizontal: true`. Keep categories in `x` and quantities in `y`, including the axis options.
 
 ### Errors and retries
