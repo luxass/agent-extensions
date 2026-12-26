@@ -1,5 +1,19 @@
 # @luxass/pi-charts
 
+## 0.4.0
+
+### Minor Changes
+
+- [#113](https://github.com/luxass/agent-extensions/pull/113) [`e262b7a`](https://github.com/luxass/agent-extensions/commit/e262b7a02cdd0f33db53a07bfb915fe6bc474576) Thanks [@luxass](https://github.com/luxass)! - Set `legend` on a chart or panel to choose where its legend goes: `right` (the default), `left`, `top`, `bottom`, a position inside the plot such as `upper left`, or `none`.
+
+### Patch Changes
+
+- [#174](https://github.com/luxass/agent-extensions/pull/174) [`da6657a`](https://github.com/luxass/agent-extensions/commit/da6657a1934a585cc558eb964a80a5990bfca387) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Make room for every line of a chart title, subtitle, or metric label, so text with line breaks no longer runs into the plot or its legend.
+
+- [#113](https://github.com/luxass/agent-extensions/pull/113) [`5cd5c04`](https://github.com/luxass/agent-extensions/commit/5cd5c04f0d76271e03e301f7a3fca18c4076d1e5) Thanks [@luxass](https://github.com/luxass)! - By default, place each legend beside its plot so it no longer covers bars, lines, or other chart data.
+
+- [#175](https://github.com/luxass/agent-extensions/pull/175) [`2356d36`](https://github.com/luxass/agent-extensions/commit/2356d36809c369131f31c632db9a1155458f93ae) Thanks [@luxass-devbox](https://github.com/apps/luxass-devbox)! - Keep the labels of a pie inside the image and out of the next panel. A pie with long labels in a narrow space gets smaller, and the image grows before the pie becomes too small to read.
+
 ## 0.3.0
 
 ### Minor Changes

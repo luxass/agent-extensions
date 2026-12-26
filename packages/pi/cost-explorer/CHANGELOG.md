@@ -1,5 +1,11 @@
 # @luxass/pi-cost-explorer
 
+## 0.2.4
+
+### Patch Changes
+
+- [#170](https://github.com/luxass/agent-extensions/pull/170) [`a636a22`](https://github.com/luxass/agent-extensions/commit/a636a22ea01ad73abd311af44b031ba8ee885c68) Thanks [@luxass](https://github.com/luxass)! - Correct the agent cost note in `/cost`. Pi's footer includes native usage records but not older custom entries. The count shows usage records, not agent runs.
+
 ## 0.2.3
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @luxass/pi-personal
 
+## 0.7.0
+
+### Minor Changes
+
+- [#169](https://github.com/luxass/agent-extensions/pull/169) [`be4427b`](https://github.com/luxass/agent-extensions/commit/be4427bf535f015f82d3ee7172cfb20b848aac0e) Thanks [@luxass](https://github.com/luxass)! - Use `/fast` or `pi --fast` to request priority processing for GPT models on Crow and OpenAI. The footer and `/fast status` show which tier the provider reported. Priority can cost more.
+
+### Patch Changes
+
+- [#173](https://github.com/luxass/agent-extensions/pull/173) [`565a013`](https://github.com/luxass/agent-extensions/commit/565a0133e8511beb38b64c56d9241368f0363e71) Thanks [@luxass](https://github.com/luxass)! - Use the final token counts and service tier for the Fast mode footer and `/fast status` when a stream ends with `response.incomplete` or `response.done`.
+
+- [#172](https://github.com/luxass/agent-extensions/pull/172) [`6722c1c`](https://github.com/luxass/agent-extensions/commit/6722c1c1cbf7fe3dc5e134eb09055bfaa6d13bf7) Thanks [@luxass](https://github.com/luxass)! - Show the Fast setting and output speed in the footer. Use `/fast status` to see the service tier the provider reported.
+
 ## 0.6.1
 
 ### Patch Changes
