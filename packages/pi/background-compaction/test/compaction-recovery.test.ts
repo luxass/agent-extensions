@@ -2,7 +2,8 @@ import { setImmediate } from "node:timers/promises";
 
 import { afterEach, expect, it, vi } from "vitest";
 
-import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
+import { compactionHost } from "./compaction-host.ts";
+import { assistant, sessionEntry, user } from "./session-entries.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -16,11 +17,11 @@ it("a stale in-flight summary cannot overwrite its replacement", async () => {
     assistant("anchor", "middle", 5500),
   );
   host.usage.tokens = 5600;
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(1);
   host.usage.tokens = 9700;
   host.branch.push(user("more", "anchor"), assistant("later", "more", 9600));
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(2);
   expect(host.requests[0]?.signal.aborted).toBeTruthy();
   await host.reply("## Goal\nNew snapshot", 1);
@@ -32,7 +33,7 @@ it("a stale in-flight summary cannot overwrite its replacement", async () => {
 
 it("malformed text gets one immediate format reminder while Pi waits for the same snapshot", async () => {
   const host = compactionHost();
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   const waiting = host.compact();
   await host.reply("I continued the task instead of summarizing.");
   expect(host.requests).toHaveLength(2);
@@ -46,19 +47,19 @@ it("malformed text gets one immediate format reminder while Pi waits for the sam
 
 it("two malformed replies exhaust a snapshot and two failed snapshots exhaust the cycle", async () => {
   const host = compactionHost();
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   await host.reply("Invalid first summary");
   await host.reply("Still invalid");
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(2);
 
   host.branch.push(user("c", "b"));
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(3);
   await host.reply("Invalid second summary");
   await host.reply("Still invalid");
   host.branch.push(user("d", "c"));
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(4);
   expect(await host.compact()).toBeUndefined();
   expect(host.notices).toStrictEqual([]);
@@ -67,18 +68,22 @@ it("two malformed replies exhaust a snapshot and two failed snapshots exhaust th
 it("slow generation survives two minutes and only records the actual foreground wait", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: 0 });
   const host = compactionHost();
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   vi.advanceTimersByTime(125000);
-  await host.status();
+  await host.command.run();
   expect(host.notices.at(-1)!).toMatch(/Preparing for 125s/);
   const waiting = host.compact();
   vi.advanceTimersByTime(3000);
   expect(host.requests[0]?.signal.aborted).toBe(false);
+  await host.command.run();
+  expect(host.notices.at(-1)).toMatch(
+    /compaction: waiting .*\nRequest: standalone · no captured request\nPreparing for 128s · foreground wait: 3s/,
+  );
   await host.reply("## Goal\nSlow but valid");
   const result = await waiting;
   if (!result?.compaction) expect.fail("Missing result.compaction");
   await host.emit("session_compact", { fromExtension: true, compactionEntry: result.compaction });
-  await host.status();
+  await host.command.run();
   expect(host.notices.at(-1)!).toMatch(/Preparation: 128.0s · foreground wait: 3000ms/);
 });
 
@@ -92,7 +97,7 @@ it("Pi retries transient stream errors within one snapshot using configured prov
       provider: { maxRetries: 3, timeoutMs: 450000 },
     },
   });
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests[0]?.maxRetries).toBe(3);
   expect(host.requests[0]?.timeoutMs).toBe(450000);
   host.requests[0]!.fail("terminated");
@@ -107,7 +112,7 @@ it("Pi retries transient stream errors within one snapshot using configured prov
 it("a transient error during correction does not reset the format retry", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const host = compactionHost({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 100 } });
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   await host.reply("Malformed");
   host.requests[1]!.fail("terminated");
   await setImmediate();
@@ -121,7 +126,7 @@ it("a transient error during correction does not reset the format retry", async 
 
 it("Pi respects disabled session and provider retries", async () => {
   const host = compactionHost({ retry: { enabled: false, provider: { maxRetries: 0 } } });
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests[0]?.maxRetries).toBe(0);
   host.requests[0]!.fail("terminated");
   expect(await host.compact()).toBeUndefined();
@@ -131,18 +136,15 @@ it("Pi respects disabled session and provider retries", async () => {
 function recoverableHost() {
   const host = compactionHost();
   // Leave enough history to remove 15% of the entire request, including Pi's instructions.
-  const first = host.branch[0]!;
-  if (first.type !== "message" || first.message.role !== "user")
-    expect.fail("Expected a user message");
-  first.message.content = "a".repeat(2400);
+  host.branch[0] = user("a", null, "a".repeat(2400));
   host.branch.push(user("c", "b"));
-  host.nonBlockingTurn();
-  expect(host.requests).toHaveLength(1);
   return host;
 }
 
 it("format correction after overflow stays reduced and keeps the original cut", async () => {
   const host = recoverableHost();
+  expect(host.turn()).toBeUndefined();
+  expect(host.requests).toHaveLength(1);
   const waiting = host.compact();
   host.requests[0]?.reject(new Error("413 Request Entity Too Large"));
   await setImmediate();
@@ -160,40 +162,34 @@ it("format correction after overflow stays reduced and keeps the original cut", 
   expect(result?.compaction?.summary).toBe("## Goal\nRecovered");
 });
 
-for (const error of [
+it.each([
   "prompt exceeds max length",
   "context window exceeds limit",
   "exceeded model token limit",
-]) {
-  it(`reduces an explicit provider overflow: ${error}`, async () => {
-    const host = recoverableHost();
-    host.requests[0]!.fail(error);
-    await setImmediate();
-    expect(host.requests[1]!.prompt).toMatch(/Older exchanges omitted/);
-    await host.reply("## Goal\nRecovered");
-    expect((await host.compact())?.compaction).toBeTruthy();
-    expect(host.requests).toHaveLength(2);
-  });
-}
+])("reduces an explicit provider overflow: %s", async (error) => {
+  const host = recoverableHost();
+  expect(host.turn()).toBeUndefined();
+  expect(host.requests).toHaveLength(1);
+  host.requests[0]!.fail(error);
+  await setImmediate();
+  expect(host.requests[1]!.prompt).toMatch(/Older exchanges omitted/);
+  await host.reply("## Goal\nRecovered");
+  expect((await host.compact())?.compaction).toBeTruthy();
+  expect(host.requests).toHaveLength(2);
+});
 
 function longHistory() {
   const host = compactionHost({ contextWindow: 50000, reserves: { reserveTokens: 40000 } });
-  const earlier = user("a", null);
-  if (earlier.type !== "message" || earlier.message.role !== "user")
-    expect.fail("Expected a user message");
-  earlier.message.content = "obsolete";
-  host.branch[0] = earlier;
+  host.branch[0] = user("a", null, "obsolete");
   const output = assistant("tool", "b", 0);
-  if (output.type !== "message" || output.message.role !== "assistant")
-    expect.fail("Expected an assistant message");
   output.message.content = [{ type: "text", text: "start" + "x".repeat(24000) + "diagnosis" }];
   host.branch.push(output, user("kept", "tool"));
-  host.nonBlockingTurn();
   return host;
 }
 
 it("four progressively smaller requests use the first rejected input as their baseline", async () => {
   const host = longHistory();
+  expect(host.turn()).toBeUndefined();
   const waiting = host.compact();
   const original = host.requests[0]!.prompt.length;
   for (const [index, fraction] of [0.85, 0.7, 0.5, 0.35].entries()) {
@@ -214,12 +210,12 @@ it("recovery skips repeated cuts and stops at the first successful smaller input
   host.branch.splice(
     0,
     2,
-    user("a".repeat(75), null),
-    user("b".repeat(60), "a".repeat(75)),
-    user("c".repeat(45), "b".repeat(60)),
-    user("tail", "c".repeat(45)),
+    user("a", null, "a".repeat(7500)),
+    user("b", "a", "b".repeat(6000)),
+    user("c", "b", "c".repeat(4500)),
+    user("tail", "c"),
   );
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   const waiting = host.compact();
   host.requests[0]!.fail("context_length_exceeded");
   await setImmediate();
@@ -236,6 +232,7 @@ it("recovery skips repeated cuts and stops at the first successful smaller input
 
 it("a transient failure on a smaller request does not trigger further shrinking", async () => {
   const host = longHistory();
+  expect(host.turn()).toBeUndefined();
   const waiting = host.compact();
   host.requests[0]!.fail("prompt is too long");
   await setImmediate();
@@ -246,6 +243,8 @@ it("a transient failure on a smaller request does not trigger further shrinking"
 
 it("a second native overflow stops if further cuts would repeat the same exchange", async () => {
   const host = recoverableHost();
+  expect(host.turn()).toBeUndefined();
+  expect(host.requests).toHaveLength(1);
   const waiting = host.compact();
   host.requests[0]?.reject(new Error("prompt is too long"));
   await setImmediate();
@@ -258,6 +257,8 @@ it("a second native overflow stops if further cuts would repeat the same exchang
 it("foreground timeout releases Pi even if a retry ignores cancellation", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: 0 });
   const host = recoverableHost();
+  expect(host.turn()).toBeUndefined();
+  expect(host.requests).toHaveLength(1);
   vi.advanceTimersByTime(180_000);
   const waiting = host.compact();
   vi.advanceTimersByTime(119_999);
@@ -269,7 +270,7 @@ it("foreground timeout releases Pi even if a retry ignores cancellation", async 
   expect(await waiting).toBeUndefined();
   expect(host.requests[1]!.signal.aborted).toBeTruthy();
   await host.reply("## Goal\nToo late");
-  await host.status();
+  await host.command.run();
   expect(host.notices.at(-1)!).toMatch(/1\/2.*foreground timeout/);
   expect(host.notices.at(-1)!).toMatch(/Preparation: 300.0s · foreground wait: 120000ms/);
   expect(await host.compact()).toBeUndefined();
@@ -278,6 +279,8 @@ it("foreground timeout releases Pi even if a retry ignores cancellation", async 
 it("shutdown releases the waiting turn even when size recovery ignores cancellation", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const host = recoverableHost();
+  expect(host.turn()).toBeUndefined();
+  expect(host.requests).toHaveLength(1);
   const waiting = host.compact();
   vi.advanceTimersByTime(119000);
   host.requests[0]?.reject(new Error("Your input exceeds the context window of this model"));
@@ -294,31 +297,22 @@ it("shutdown releases the waiting turn even when size recovery ignores cancellat
 
 it("provider errors fall back without a format retry or a new request every turn", async () => {
   const host = compactionHost();
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   host.requests[0]?.reject(new Error("provider unavailable"));
   expect(await host.compact()).toBeUndefined();
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(1);
 });
 
-for (const reason of [
-  "manual",
-  "overflow",
-  "growth",
-  "edit",
-  "branch",
-  "model_select",
-  "session_shutdown",
-]) {
-  it(`${reason} invalidates the checkpoint and leaves Pi in control`, async () => {
+it.each(["manual", "overflow", "growth", "edit", "branch", "model_select", "session_shutdown"])(
+  "%s invalidates the checkpoint and leaves Pi in control",
+  async (reason) => {
     const host = compactionHost();
-    host.nonBlockingTurn();
+    expect(host.turn()).toBeUndefined();
     if (reason === "edit")
       host.branch.push({
         type: "context_edit",
-        id: "edit",
-        parentId: "b",
-        timestamp,
+        ...sessionEntry("edit", "b"),
         targetId: "a",
         replacement: null,
       });
@@ -332,5 +326,5 @@ for (const reason of [
     ).toBeUndefined();
     expect(host.requests[0]?.signal.aborted).toBeTruthy();
     expect(host.notices).toStrictEqual([]);
-  });
-}
+  },
+);

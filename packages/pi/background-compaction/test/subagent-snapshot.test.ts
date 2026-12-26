@@ -3,14 +3,13 @@ import { expect, it } from "vitest";
 
 import { withSubagentSnapshot } from "../src/subagent-snapshot.ts";
 import { compactionHost } from "./compaction-host.ts";
+import { sessionEntry } from "./session-entries.ts";
 
 function record(name: string, status = "queued", run = 1, sessionId = "current"): SessionEntry {
   return {
     type: "custom",
     customType: "subagents-record",
-    id: `${name}-${run}-${status}`,
-    timestamp: new Date(0).toISOString(),
-    parentId: null,
+    ...sessionEntry(`${name}-${run}-${status}`, null),
     data: {
       sessionId,
       id: `internal-${name}`,
@@ -31,7 +30,7 @@ it("a run finishing during preparation is reported at application, not at snapsh
   const host = compactionHost();
   const launch = { ...record("review", "queued", 1, "test"), parentId: "b" };
   host.branch.push(launch);
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   host.branch.push({ ...record("review", "completed", 1, "test"), parentId: launch.id });
   await host.reply("## Goal\nReview changes");
   const saved = (await host.compact())?.compaction;

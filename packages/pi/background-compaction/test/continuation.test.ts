@@ -1,7 +1,8 @@
 import { buildSessionContext, convertToLlm } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 
-import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
+import { compactionHost } from "./compaction-host.ts";
+import { assistant, sessionEntry, user } from "./session-entries.ts";
 
 it("changing the thinking level invalidates the captured prompt and in-flight summary", async () => {
   const host = compactionHost();
@@ -35,9 +36,7 @@ it("five consecutive checkpoints carry identifiers into Pi's next model input", 
     previous = `saved-${code}`;
     host.branch.push({
       ...draft,
-      id: previous,
-      parentId: response,
-      timestamp,
+      ...sessionEntry(previous, response),
       firstKeptEntryId: response,
       tokensBefore: host.usage.tokens,
       fromHook: true,

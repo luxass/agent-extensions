@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
+import { compactionHost } from "./compaction-host.ts";
+import { assistant, sessionEntry, user } from "./session-entries.ts";
 
 const hour = 3600000;
 const prepareAt = 0.9 * hour;
@@ -28,7 +29,7 @@ async function largeSession(idle?: unknown, warm = false, payload?: unknown) {
   }
   await host.emit("context_with_system", { messages: [] });
   if (payload) await host.emit("before_provider_request", { payload });
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   await host.emit("agent_settled");
   return host;
 }
@@ -81,13 +82,13 @@ it("an explicit-only cache request does not arm an idle timer", async () => {
 
 it("only boolean true enables idle compaction", async () => {
   const on = await largeSession(true);
-  await on.status();
+  await on.command.run();
   expect(on.notices[0] ?? "").toMatch(/idle compaction on/);
   const disabled = [await largeSession(), await largeSession(false), await largeSession("true")];
   vi.advanceTimersByTime(prepareAt);
   expect(on.requests).toHaveLength(1);
   for (const host of disabled) {
-    await host.status();
+    await host.command.run();
     expect(host.notices[0] ?? "").toMatch(/idle compaction off/);
     expect(host.requests).toHaveLength(0);
   }
@@ -141,9 +142,7 @@ it("idle resume rechecks background work before applying a ready summary", async
   await host.reply("## Goal\nDo not apply");
   host.branch.push({
     type: "custom",
-    id: "active",
-    parentId: "anchor",
-    timestamp,
+    ...sessionEntry("active", "anchor"),
     customType: "subagents-record",
     data: { id: "sub", sessionId: "test", status: "running" },
   });
