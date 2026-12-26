@@ -16,47 +16,13 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import customHeader, { HEADER_COMMANDS, renderHeader } from "../src/custom-header.ts";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 type HeaderFactory = Parameters<ExtensionContext["ui"]["setHeader"]>[0];
 type Model = NonNullable<ExtensionContext["model"]>;
 type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
-
-/** Distinct SGR codes per color, so styling shows in output and widths stay correct. */
-function sgr(open: string, close: string, text: string): string {
-  return `\u001b[${open}m${text}\u001b[${close}m`;
-}
-
-/** A 256-color code derived from the color's name, so it does not depend on the order of calls. */
-function colorCode(color: string): number {
-  let hash = 7;
-  for (let index = 0; index < color.length; index += 1) {
-    hash = (hash * 31 + color.charCodeAt(index)) % 216;
-  }
-  return 16 + hash;
-}
-
-/** A theme that styles text with real escape codes and counts every styling call. */
-function countingTheme(): { theme: Theme; calls: () => number } {
-  let calls = 0;
-  const theme = {
-    fg: (color: string, text: string) => {
-      calls += 1;
-      return sgr(`38;5;${colorCode(color)}`, "39", text);
-    },
-    bold: (text: string) => {
-      calls += 1;
-      return sgr("1", "22", text);
-    },
-    getColorMode: () => "truecolor",
-    getThinkingBorderColor: (level: string) => (text: string) => {
-      calls += 1;
-      return sgr(`38;5;${colorCode(`thinking-${level}`)}`, "39", text);
-    },
-  };
-  return { theme: theme as unknown as Theme, calls: () => calls };
-}
 
 /** Pi's key bindings, reduced to the ones the header shows. */
 function keybindings(thinkingKey: KeyId): KeybindingsManager {
