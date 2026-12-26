@@ -518,7 +518,7 @@ function overviewScreen({ analysis, theme, width, onlyCurrentBranch }: ScreenCon
   const agents = analysis.bySource.get("agent");
   const notes = [
     agents !== undefined &&
-      `${theme.fg("muted", "·")} ${money(agents.cost.total)} went to ${plural(agents.count, "agent run")}. The cost in Pi's footer does not include agents.`,
+      `${theme.fg("muted", "·")} Agents: ${money(agents.cost.total)} (${plural(agents.count, "record")}). Pi's footer includes native usage but not older custom entries.`,
     analysis.unpriced > 0 &&
       `${warning} ${plural(analysis.unpriced, "usage record")} with tokens but no cost. Pi has no price for that model, so totals are too low.`,
     analysis.failedCount > 0 &&

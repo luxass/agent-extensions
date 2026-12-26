@@ -8,8 +8,8 @@ type UserMessage = Extract<AgentMessage, { role: "user" }>;
 export type Usage = UsageEntry["usage"];
 
 /**
- * Where a usage record came from. All but `agent` are the sources Pi adds to its own session
- * totals. `agent` is an agent run saved by @luxass/pi-subagents, which Pi's totals leave out.
+ * Where a usage record came from. `agent` groups native usage records and older custom
+ * entries from @luxass/pi-subagents. Pi counts only the native records in its own totals.
  */
 export type UsageSource =
   | "assistant"
@@ -187,7 +187,7 @@ interface SubagentUsageEntryData {
  *
  * Accounting follows Pi's `/session` totals: assistant messages, tool results with
  * nested usage, usage entries, and compaction or branch summaries that report usage.
- * Agent runs from both native usage and legacy custom entries appear under Agents.
+ * The Agents row also includes older custom entries that Pi omits from its totals.
  */
 export function analyze(
   entries: readonly SessionEntry[],
