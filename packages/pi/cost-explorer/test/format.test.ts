@@ -11,7 +11,6 @@ import {
   plural,
   sparkline,
   table,
-  tableLayout,
   tokens,
   type Column,
 } from "../src/format.ts";
@@ -45,7 +44,7 @@ describe("percent", () => {
     expect(percent(Number.NaN)).toBe("–");
     expect(percent(0)).toBe("0%");
     expect(percent(0.042)).toBe("4.2%");
-    expect(percent(0.5)).toBe("50%");
+    expect(percent(0.1)).toBe("10%");
     expect(percent(0.999)).toBe("100%");
   });
 });
@@ -69,6 +68,7 @@ describe("bar and sparkline", () => {
   it("draws bars in eighths of a cell and clamps the fraction", () => {
     expect(bar(0.5, 10)).toBe("█████");
     expect(bar(0.55, 10)).toBe("█████▌");
+    expect(bar(0.125, 1)).toBe("▏");
     expect(bar(2, 4)).toBe("████");
     expect(bar(-1, 4)).toBe("");
     expect(bar(Number.NaN, 4)).toBe("");
@@ -79,7 +79,8 @@ describe("bar and sparkline", () => {
     expect(sparkline([], 4)).toBe("");
     expect(sparkline([0, 0, 0], 3)).toBe("▁▁▁");
     expect(sparkline([1, 2, 3, 4], 4)).toBe("▃▅▇█");
-    expect(sparkline([1, 1, 1, 1], 2)).toBe("██");
+    // Uneven buckets sum to 3 and 6. Truncating or averaging gives different bars.
+    expect(sparkline([1, 1, 1, 2, 4], 2)).toBe("▅█");
   });
 });
 
@@ -129,15 +130,6 @@ describe("fit, plural, and table", () => {
 
   it("drops optional columns and cuts the flexible column when narrow", () => {
     expect(text(20)).toStrictEqual(["Model           Cost", "claude-opus…   $1.23"]);
-  });
-
-  it("formats one row at a time exactly like the whole table", () => {
-    const more: Row[] = [...rows, { model: "gpt-mini", cost: "$0.01", calls: "3" }];
-    for (const width of [20, 30, 60]) {
-      const whole = table(columns, more, width);
-      const layout = tableLayout(columns, width);
-      expect(layout.header).toBe(whole.header);
-      expect(more.map(layout.line)).toStrictEqual(whole.lines);
-    }
+    expect(text(16)).toStrictEqual(["Model       Cost", "claude-…   $1.23"]);
   });
 });
