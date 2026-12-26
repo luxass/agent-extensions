@@ -33,20 +33,14 @@ function branchedSession(): CurrentSessionSearcher {
 }
 
 describe("CurrentSessionSearcher", () => {
-  it("searches every branch and marks hits off the active branch", () => {
+  it("returns hits from all branches newest first and marks the active branch", () => {
     const outcome = branchedSession().search("deploy", "all");
     const byId = new Map(outcome.hits.map((hit) => [`${hit.entryId}:${hit.part}`, hit]));
     expect(outcome.fuzzy).toBe(false);
-    expect(byId.has("u2:0")).toBeTruthy();
-    expect(byId.has("u3:0")).toBeTruthy();
     expect(byId.get("u2:0")?.onActiveBranch).toBe(false);
     expect(byId.get("u3:0")?.onActiveBranch).toBe(true);
     expect(byId.get("a2:1")?.kind).toBe("toolCall");
     expect(byId.get("r2:0")?.toolName).toBe("write");
-  });
-
-  it("returns the newest hits first", () => {
-    const outcome = branchedSession().search("deploy", "all");
     const timestamps = outcome.hits.map((hit) => hit.timestamp);
     expect(timestamps).toStrictEqual(timestamps.toSorted((left, right) => right - left));
     expect(outcome.hits[0]?.entryId).toBe("s1");
@@ -54,31 +48,20 @@ describe("CurrentSessionSearcher", () => {
 
   it("applies the role filter and role prefixes", () => {
     const searcher = branchedSession();
-    expect(searcher.search("deploy", "user").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "s1",
-      "u3",
-      "u2",
-      "u1",
-    ]);
+    expect(entryIds(searcher.search("deploy", "user"))).toStrictEqual(["s1", "u3", "u2", "u1"]);
     expect(
       searcher
         .search("deploy", "tools")
         .hits.map((hit) => hit.kind)
         .toSorted(),
     ).toStrictEqual(["toolCall", "toolResult"]);
-    expect(searcher.search("tr:write deploy", "all").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "r2",
-    ]);
-    expect(searcher.search("a: makefile", "all").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "a3",
-    ]);
+    expect(entryIds(searcher.search("tr:write deploy", "all"))).toStrictEqual(["r2"]);
+    expect(entryIds(searcher.search("a: makefile", "all"))).toStrictEqual(["a3"]);
   });
 
   it("requires all terms and honors smart case", () => {
     const searcher = branchedSession();
-    expect(searcher.search("makefile deploy", "all").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "u3",
-    ]);
+    expect(entryIds(searcher.search("makefile deploy", "all"))).toStrictEqual(["u3"]);
     expect(searcher.search("Makefile", "all").total).toBe(2);
     expect(searcher.search("MAKEFILE", "all").fuzzy).toBe(true);
   });

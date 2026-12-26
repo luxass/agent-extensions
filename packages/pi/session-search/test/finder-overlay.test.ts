@@ -73,13 +73,7 @@ function makeOverlayWith(setup: {
   /** The open session's file; pass `null` for a session without a file. Default /tmp/s.jsonl. */
   sessionFile?: string | null;
   cwd?: string;
-}): {
-  overlay: FinderOverlay;
-  /** The hit the picker closed on, undefined when cancelled, or "open" while it is open. */
-  result: () => SearchHit | undefined | "open";
-  /** What the picker closed with, or "open" while it is open. */
-  closedWith: () => FinderResult | undefined | "open";
-} {
+}) {
   let outcome: FinderResult | undefined | "open" = "open";
   const entries = setup.entries ?? [
     userEntry("u1", null, "Explain the index worker"),
@@ -113,7 +107,6 @@ function makeOverlayWith(setup: {
   });
   return {
     overlay,
-    result: () => (outcome === "open" || outcome === undefined ? outcome : outcome.hit),
     closedWith: () => outcome,
   };
 }
@@ -121,7 +114,7 @@ function makeOverlayWith(setup: {
 describe("FinderOverlay", () => {
   it("pins a whole entry, not its individual text and tool matches, without closing", () => {
     const ids = new Set<string>();
-    const { overlay, result } = makeOverlayWith({
+    const { overlay, closedWith } = makeOverlayWith({
       initialQuery: "worker",
       scope: "current",
       index: undefined,
@@ -136,7 +129,7 @@ describe("FinderOverlay", () => {
     overlay.handleInput("\x10");
     overlay.handleInput("\x1bp");
     expect([...ids]).toStrictEqual(["a1"]);
-    expect(result()).toBe("open");
+    expect(closedWith()).toBe("open");
     expect(overlay.render(120).filter((line) => line.includes("★"))).toHaveLength(2);
     overlay.dispose();
   });
@@ -198,13 +191,11 @@ describe("FinderOverlay", () => {
   });
 
   it("shows the match count and opens the selected hit with Enter", () => {
-    const { overlay, result } = makeOverlay("worker");
+    const { overlay, closedWith } = makeOverlay("worker");
     expect(overlay.render(100).join("\n")).toMatch(/3 matches/u);
     overlay.handleInput(KEYS.down);
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("a1");
+    expect(closedWith()).toMatchObject({ action: "open", hit: { entryId: "a1" } });
     expect(overlay.queryText).toBe("worker");
   });
 
@@ -250,9 +241,9 @@ describe("FinderOverlay", () => {
   });
 
   it("closes with Escape and returns nothing", () => {
-    const { overlay, result } = makeOverlay("");
+    const { overlay, closedWith } = makeOverlay("");
     overlay.handleInput(KEYS.escape);
-    expect(result()).toBeUndefined();
+    expect(closedWith()).toBeUndefined();
   });
 });
 
@@ -364,21 +355,19 @@ const EMPTY_SUMMARY: SyncSummary = {
 
 describe("FinderOverlay never opens outdated results", () => {
   it("runs the pending current-session search before Enter opens a row", () => {
-    const { overlay, result } = makeOverlay("worker");
+    const { overlay, closedWith } = makeOverlay("worker");
     overlay.handleInput(KEYS.down);
     // Typing schedules a debounced search; Enter comes before it runs.
     clearInput(overlay, "worker".length);
     typeText(overlay, "picker");
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("u2");
+    expect(closedWith()).toMatchObject({ action: "open", hit: { entryId: "u2" } });
     expect(overlay.queryText).toBe("picker");
   });
 
   it("waits for the all-sessions search of the new input before Enter opens a row", async () => {
     const control = controlledIndex();
-    const { overlay, result } = makeOverlayWith({
+    const { overlay, closedWith } = makeOverlayWith({
       initialQuery: "old",
       scope: "all",
       index: control.index,
@@ -392,7 +381,7 @@ describe("FinderOverlay never opens outdated results", () => {
 
     typeText(overlay, "er");
     overlay.handleInput(KEYS.enter);
-    expect(result(), 'Enter must not open a row of the results for "old"').toBe("open");
+    expect(closedWith(), 'Enter must not open a row of the results for "old"').toBe("open");
     expect(control.searches.at(-1)?.queryText, "Enter runs the pending search at once").toBe(
       "older",
     );
@@ -405,15 +394,13 @@ describe("FinderOverlay never opens outdated results", () => {
     });
     await settle();
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("e-older");
+    expect(closedWith()).toMatchObject({ action: "open", hit: { entryId: "e-older" } });
     expect(overlay.queryText).toBe("older");
   });
 
   it("ignores Enter after a role filter change until its results arrive", async () => {
     const control = controlledIndex();
-    const { overlay, result } = makeOverlayWith({
+    const { overlay, closedWith } = makeOverlayWith({
       initialQuery: "x",
       scope: "all",
       index: control.index,
@@ -426,14 +413,14 @@ describe("FinderOverlay never opens outdated results", () => {
     await settle();
     overlay.handleInput(KEYS.tab);
     overlay.handleInput(KEYS.enter);
-    expect(result()).toBe("open");
+    expect(closedWith()).toBe("open");
     expect(control.searches, "Enter does not start a duplicate search").toHaveLength(2);
     overlay.dispose();
   });
 
   it("drops replies and errors of superseded index searches", async () => {
     const control = controlledIndex();
-    const { overlay, result } = makeOverlayWith({
+    const { overlay, closedWith } = makeOverlayWith({
       initialQuery: "first",
       scope: "all",
       index: control.index,
@@ -471,9 +458,7 @@ describe("FinderOverlay never opens outdated results", () => {
     expect(text).toMatch(/first newest/u);
 
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("e-newest");
+    expect(closedWith()).toMatchObject({ action: "open", hit: { entryId: "e-newest" } });
   });
 
   it("shows the error of the newest index search", async () => {
@@ -621,11 +606,7 @@ async function groupedOverlay(
   hits: SearchHit[],
   sessionsWithMore: string[] = [],
   entries?: unknown[],
-): Promise<{
-  overlay: FinderOverlay;
-  result: () => SearchHit | undefined | "open";
-  control: ReturnType<typeof controlledIndex>;
-}> {
+) {
   const control = controlledIndex();
   const opened = makeOverlayWith({
     initialQuery: "text",
@@ -698,7 +679,7 @@ describe("FinderOverlay groups all-sessions results by session", () => {
   });
 
   it("never selects a header with Up and Down", async () => {
-    const { overlay, result } = await groupedOverlay([
+    const { overlay, closedWith } = await groupedOverlay([
       sessionHit("a", "a0", 1),
       sessionHit("b", "b0", 2),
       sessionHit("b", "b1", 3),
@@ -720,9 +701,7 @@ describe("FinderOverlay groups all-sessions results by session", () => {
       /text of a0/u,
     );
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("a0");
+    expect(closedWith()).toMatchObject({ action: "open", hit: { entryId: "a0" } });
   });
 
   it("pages by rows across groups, skipping headers and keeping the header in view", async () => {
@@ -767,7 +746,7 @@ describe("FinderOverlay groups all-sessions results by session", () => {
   });
 
   it("keeps the selected hit when a refresh reorders the groups", async () => {
-    const { overlay, result, control } = await groupedOverlay([
+    const { overlay, closedWith, control } = await groupedOverlay([
       sessionHit("a", "a0", 1),
       sessionHit("b", "b0", 2),
       sessionHit("b", "b1", 3),
@@ -794,9 +773,7 @@ describe("FinderOverlay groups all-sessions results by session", () => {
     await settle();
     expect(selectedLine(overlay)).toMatch(/text of b1/u);
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("b1");
+    expect(closedWith()).toMatchObject({ action: "open", hit: { entryId: "b1" } });
   });
 
   it("keeps /find a flat list without session headers", () => {
@@ -884,18 +861,7 @@ describe("FinderOverlay copies and inserts matches", () => {
     const { overlay, closedWith } = makeOverlay("worker");
     overlay.handleInput(KEYS.down);
     overlay.handleInput(ALT_ENTER);
-    const closed = closedWith();
-    if (closed === "open" || closed === undefined) expect.fail("Expected a search result");
-    expect(closed.action).toBe("insert");
-    expect(closed.hit.entryId).toBe("a1");
-  });
-
-  it("closes with the open action on Enter", () => {
-    const { overlay, closedWith } = makeOverlay("worker");
-    overlay.handleInput(KEYS.enter);
-    const closed = closedWith();
-    if (closed === "open" || closed === undefined) expect.fail("Expected a search result");
-    expect(closed.action).toBe("open");
+    expect(closedWith()).toMatchObject({ action: "insert", hit: { entryId: "a1" } });
   });
 });
 
@@ -929,7 +895,7 @@ async function mergedOverlay(setup: {
 
 describe("FinderOverlay lists the open session from memory in all sessions", () => {
   it("shows a current-session message that the index does not have yet", async () => {
-    const { overlay, text, result } = await mergedOverlay({
+    const { overlay, text, closedWith } = await mergedOverlay({
       query: "deploy",
       entries: [entryAt(userEntry("fresh", null, "deploy the fresh build"), 0)],
       indexHits: [{ ...sessionHit("a", "a0", 5), text: "deploy old" }],
@@ -939,9 +905,10 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
     expect(shown).toMatch(/\/work · this session · 1 match/u);
     expect(shown).toMatch(/deploy the fresh build/u);
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId, "the newest hit, from the open session, comes first").toBe("fresh");
+    expect(closedWith(), "the newest hit, from the open session, comes first").toMatchObject({
+      action: "open",
+      hit: { entryId: "fresh" },
+    });
   });
 
   it("replaces the index's hits of the open session instead of listing them twice", async () => {
@@ -1023,7 +990,7 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
   });
 
   it("lists an open session that has no file yet", async () => {
-    const { overlay, text, result } = await mergedOverlay({
+    const { overlay, text, closedWith } = await mergedOverlay({
       query: "deploy",
       sessionFile: null,
       entries: [entryAt(userEntry("u1", null, "deploy unsaved"), 0)],
@@ -1038,10 +1005,10 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
     expect(shown).toMatch(/\/work · this session · 1 match/u);
     expect(shown).not.toMatch(/same id elsewhere/u);
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("u1");
-    expect(hit.sessionFile).toBeUndefined();
+    expect(closedWith()).toMatchObject({
+      action: "open",
+      hit: { entryId: "u1", sessionFile: undefined },
+    });
   });
 
   it("asks the index to leave out the open session's file", async () => {
@@ -1062,7 +1029,7 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
 
   it("drops a late index reply even though the open session could answer it", async () => {
     const control = controlledIndex();
-    const { overlay, result } = makeOverlayWith({
+    const { overlay, closedWith } = makeOverlayWith({
       initialQuery: "deploy",
       scope: "all",
       index: control.index,
@@ -1073,18 +1040,16 @@ describe("FinderOverlay lists the open session from memory in all sessions", () 
     });
     typeText(overlay, " first");
     overlay.handleInput(KEYS.enter);
-    expect(result(), "Enter waits for the search of the new input").toBe("open");
+    expect(closedWith(), "Enter waits for the search of the new input").toBe("open");
     control.searches[0]?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
     await settle();
     expect(overlay.render(120).join("\n")).not.toMatch(/deploy second/u);
     overlay.handleInput(KEYS.enter);
-    expect(result(), "the stale reply did not make the results current").toBe("open");
+    expect(closedWith(), "the stale reply did not make the results current").toBe("open");
 
     control.searches.at(-1)?.resolve({ hits: [], truncated: false, sessionsWithMore: [] });
     await settle();
     overlay.handleInput(KEYS.enter);
-    const hit = result();
-    if (hit === "open" || hit === undefined) expect.fail("Expected a search result");
-    expect(hit.entryId).toBe("u1");
+    expect(closedWith()).toMatchObject({ action: "open", hit: { entryId: "u1" } });
   });
 });

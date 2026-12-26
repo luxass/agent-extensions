@@ -2,19 +2,12 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import { CurrentSessionSearcher } from "../src/current-session-search.ts";
 import { FinderOverlay, type FinderScope } from "../src/finder-overlay.ts";
 import type { SearchHit } from "../src/hits.ts";
 import type { SyncProgress } from "../src/session-index.ts";
-import {
-  assistantEntry,
-  atTime,
-  countingTheme,
-  fakeTui,
-  shellEntry,
-  toolResultEntry,
-  userEntry,
-} from "./fixtures.ts";
+import { assistantEntry, atTime, shellEntry, toolResultEntry, userEntry } from "./fixtures.ts";
 
 // The preview title shows a local time. Pin the zone so snapshots match on every machine.
 vi.stubEnv("TZ", "UTC");
@@ -133,7 +126,7 @@ function openFinder(setup: OpenFinderSetup) {
       entries.map((entry) => entry.id as string).filter((id) => !offBranch.has(id)),
     ),
   });
-  const fake = fakeTui(setup.rows ?? 30);
+  const requestRender = vi.fn();
   const indexHits = setup.indexHits ?? otherSessionHits();
   const progressListeners = new Set<(progress: SyncProgress) => void>();
   const index = {
@@ -151,7 +144,7 @@ function openFinder(setup: OpenFinderSetup) {
     },
   };
   const overlay = new FinderOverlay({
-    tui: fake.tui,
+    tui: { terminal: { rows: setup.rows ?? 30 }, requestRender } as never,
     theme: setup.theme ?? countingTheme().theme,
     keybindings: { matches: () => false } as never,
     done: () => {},
@@ -166,7 +159,7 @@ function openFinder(setup: OpenFinderSetup) {
   overlay.focused = true;
   return {
     overlay,
-    renderRequests: fake.renderRequests,
+    requestRender,
     /** Sends an index update's progress to the picker. */
     progress: (progress: SyncProgress) => {
       for (const listener of progressListeners) {
@@ -249,13 +242,6 @@ describe("finder output", () => {
   }
 });
 
-/** Styling calls made while running `step`. The counting theme counts them. */
-function countCalls(counter: ReturnType<typeof countingTheme>, step: () => void): number {
-  counter.reset();
-  step();
-  return counter.calls();
-}
-
 /** Styling calls for pressing Down and rendering, in a picker on a terminal of `rows` rows. */
 function callsToMoveDown(rows: number): number {
   const counter = countingTheme();
@@ -263,7 +249,7 @@ function callsToMoveDown(rows: number): number {
   overlay.render(100);
   overlay.handleInput(KEYS.down);
   overlay.render(100);
-  const calls = countCalls(counter, () => {
+  const calls = counter.measure(() => {
     overlay.handleInput(KEYS.down);
     overlay.render(100);
   });
@@ -283,7 +269,7 @@ describe("finder rendering work", () => {
     const counter = countingTheme();
     const { overlay } = openFinder({ query: "index", theme: counter.theme });
     const first = overlay.render(100);
-    expect(countCalls(counter, () => expect(overlay.render(100)).toBe(first))).toBe(0);
+    expect(counter.measure(() => expect(overlay.render(100)).toBe(first))).toBe(0);
     overlay.dispose();
   });
 
@@ -297,13 +283,13 @@ describe("finder rendering work", () => {
     const counter = countingTheme();
     const tall = openFinder({ query: "index", theme: counter.theme, rows: 50 });
     tall.overlay.render(100);
-    const typingTall = countCalls(counter, () => {
+    const typingTall = counter.measure(() => {
       tall.overlay.handleInput(" ");
       tall.overlay.render(100);
     });
     const short = openFinder({ query: "index", theme: counter.theme, rows: 30 });
     short.overlay.render(100);
-    const typingShort = countCalls(counter, () => {
+    const typingShort = counter.measure(() => {
       short.overlay.handleInput(" ");
       short.overlay.render(100);
     });
@@ -315,14 +301,14 @@ describe("finder rendering work", () => {
   it("redraws everything after a width or theme change", () => {
     const counter = countingTheme();
     const { overlay } = openFinder({ query: "index", theme: counter.theme });
-    const first = countCalls(counter, () => overlay.render(100));
+    const first = counter.measure(() => overlay.render(100));
     const narrow = overlay.render(80);
     for (const line of narrow) {
       expect(visibleWidth(line)).toBe(80);
     }
     overlay.render(100);
     overlay.invalidate();
-    expect(countCalls(counter, () => overlay.render(100))).toBe(first);
+    expect(counter.measure(() => overlay.render(100))).toBe(first);
     overlay.dispose();
   });
 
@@ -348,22 +334,22 @@ describe("finder rendering work", () => {
   });
 
   it("asks for a render on index progress only when the status line changes", async () => {
-    const { overlay, renderRequests, progress } = openFinder({ query: "index", scope: "all" });
+    const { overlay, requestRender, progress } = openFinder({ query: "index", scope: "all" });
     await settle();
     overlay.render(100);
-    const before = renderRequests();
+    requestRender.mockClear();
     progress({ done: 1, total: 10, changed: false });
-    expect(renderRequests()).toBe(before + 1);
+    expect(requestRender).toHaveBeenCalledOnce();
     expect(overlay.render(100).join("\n")).toMatch(/indexing 1\/10/u);
 
     progress({ done: 1, total: 10, changed: false });
-    expect(renderRequests(), "the same text needs no render").toBe(before + 1);
+    expect(requestRender, "the same text needs no render").toHaveBeenCalledOnce();
 
     // /find does not show index progress.
     overlay.handleInput(KEYS.ctrlS);
-    const inCurrent = renderRequests();
+    requestRender.mockClear();
     progress({ done: 2, total: 10, changed: false });
-    expect(renderRequests()).toBe(inCurrent);
+    expect(requestRender).not.toHaveBeenCalled();
     overlay.dispose();
   });
 });
