@@ -14,12 +14,12 @@ Use JavaScript to prepare arrays. For expensive queries store the data in a sepa
 A chart accepts title, subtitle, x, marks, xAxis, yAxis, barMode, horizontal and legend. Only marks is required.
 - line, area, point, bar: {type, y:number[], x?, label?, color?, opacity?}. x is a shared or per-mark array of numbers or labels; default 0,1,... . Use equal lengths. null is a gap except in bars. Use the same categories for all marks. Label creates a legend entry.
 - barMode: "group" (default) or "stack". horizontal:true for bars: keep categories in x and values in y, including axis options.
-- legend: right (default), left, top or bottom puts the legend outside the plot. best, center, or upper/center/lower with left/center/right, such as "upper left", puts it inside, where it can cover marks. none hides it.
+- legend: outside the plot: "right" (default), "left", "top", "bottom". Inside, where it can cover marks: "best", "upper left", "upper center", "upper right", "center left", "center", "center right", "lower left", "lower center", "lower right". "none" hides it.
 - rule: {type:"rule",y:200,label:"SLA",style:"dashed"}. Give exactly one scalar x or y. style: solid, dashed, dotted. Optional color, opacity.
 - text: {type:"text",x:3,y:7,text:"Release",color?:string}.
 - histogram: {type:"histogram",x:samples,bins:20}. No shared x. Optional label, color, opacity.
 - pie: {type:"pie",values:[3,2],labels:["A","B"],innerRadius:0.5,format:"percent"}. innerRadius and format optional.
-- heatmap: {type:"heatmap",values:[[1,2],[3,4]],x:["A","B"],y:["C","D"]}. x/y labels optional. Use pie or heatmap alone without panel axes.
+- heatmap: {type:"heatmap",values:[[1,2],[3,4]],x:["A","B"],y:["C","D"]}. x/y labels optional. Use pie or heatmap alone without panel axes or legend.
 - Colors: blue, purple, green, orange, red, teal, yellow, pink or #RRGGBB. Omit for theme defaults. opacity: 0–1.
 - xAxis and yAxis: {label?,format?,currency?}. Formats: number, integer, compact, percent (fraction), currency (default USD), bytes, milliseconds, duration (seconds). xAxis also takes date or time for ISO strings in UTC.
 

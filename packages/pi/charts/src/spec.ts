@@ -197,7 +197,6 @@ export function parseChart(input: unknown): Panel | Dashboard {
     ]);
     checkText(obj, path, ["title", "subtitle"]);
     choice(obj.barMode, `${path}.barMode`, ["stack", "group"]);
-    choice(obj.legend, `${path}.legend`, legendPositions);
     if (obj.horizontal !== undefined && typeof obj.horizontal !== "boolean")
       problem(`${path}.horizontal`, "expected true or false.");
     for (const key of ["xAxis", "yAxis"]) {
@@ -218,6 +217,11 @@ export function parseChart(input: unknown): Panel | Dashboard {
     const histograms = marks.some((m) => isRecord(m) && m.type === "histogram");
     if (!bars && (obj.horizontal !== undefined || obj.barMode !== undefined))
       problem(path, "horizontal and barMode require bars.");
+    // A pie and a heatmap label themselves. Do not also ask for one of the positions.
+    const unlabeled = marks.find((m) => isRecord(m) && (m.type === "pie" || m.type === "heatmap"));
+    if (obj.legend !== undefined && isRecord(unlabeled))
+      problem(`${path}.legend`, `a ${String(unlabeled.type)} has no legend. Omit legend.`);
+    else choice(obj.legend, `${path}.legend`, legendPositions);
     let domain: unknown[] | undefined;
     const references: { path: string; value: unknown }[] = [];
     function coords(value: unknown, location: string) {
@@ -261,7 +265,6 @@ export function parseChart(input: unknown): Panel | Dashboard {
       if (type === "pie" || type === "heatmap") {
         if (marks.length !== 1 || shared || obj.xAxis || obj.yAxis)
           problem(at, `use ${type} alone with labels on the mark, not panel axes.`);
-        if (obj.legend !== undefined) problem(`${path}.legend`, `a ${type} has no legend.`);
       }
       switch (type) {
         case "line":

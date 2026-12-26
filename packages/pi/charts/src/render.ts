@@ -14,31 +14,52 @@ const dpi = 100;
 const legendFontSize = 9;
 // mpl sizes the padding of a legend in multiples of its font size.
 const legendEm = (legendFontSize * dpi) / 72;
+const imagePixelLimit = 10_000_000;
 
 type Palette = ReturnType<typeof themeSettings>;
 type PreparedPanel = ReturnType<typeof prepareChartPanel>;
 
 type Annotation = { x: number; y: number; text: string; color: string };
 type LegendLabel = { width: number; height: number };
+type AxesMeasurement = Figure["meta"][number];
+/** A legend that layoutChart places beside its plot after mpl has laid out the plot. */
+type MeasuredLegend = {
+  ax: Axes;
+  panel: PreparedPanel;
+  labels: LegendLabel[];
+  /** The distance to the plot in multiples of legendEm, or -1 before the first placement. */
+  pad: number;
+  columns: number;
+};
+/** Pixels that a layout lacks: for the whole image, and for the plots of one column or row. */
+type MissingRoom = { width: number; height: number; columns: number[]; rows: number[] };
 
 const legendPosition = (panel: PreparedPanel) => panel.legend ?? "right";
 // These sides hold ticks, axis labels and the title. mpl reports their sizes only after a
 // layout, so layoutChart places these legends in a second step.
 const measuredLegendSides = new Set(["left", "top", "bottom"]);
 
-/** Sizes of the entries mpl will list. It skips marks without a label and hidden "_" labels. */
+/**
+ * Sizes of the legend entries in the order that mpl lists them: bars come after all other marks.
+ * mpl skips marks without a label and hidden "_" labels.
+ */
 function legendLabels(panel: PreparedPanel, face: ReturnType<typeof resolveFace>) {
-  return panel.marks.flatMap((mark): LegendLabel[] => {
-    if (!("label" in mark) || !mark.label || mark.label.startsWith("_")) return [];
-    const label = measure(mark.label, legendFontSize, dpi, face);
-    // The 7 px cover the space between two entries.
-    return [{ width: Math.ceil(label.width), height: Math.ceil(label.height) + 7 }];
-  });
+  const sizes = (bars: boolean) =>
+    panel.marks.flatMap((mark): LegendLabel[] => {
+      if ((mark.type === "bar") !== bars) return [];
+      if (!("label" in mark) || !mark.label || mark.label.startsWith("_")) return [];
+      const label = measure(mark.label, legendFontSize, dpi, face);
+      return [{ width: Math.ceil(label.width), height: label.height }];
+    });
+  return [...sizes(false), ...sizes(true)];
 }
 
-/** Use the most columns that fit the plot's width. */
-function legendGrid(labels: LegendLabel[], available: number) {
-  for (let columns = labels.length; columns > 1; columns--) {
+/** The height of one legend entry with about 7 px to the next one. */
+const legendRow = (label: LegendLabel) => Math.ceil(label.height) + 7;
+
+/** Use the most columns that fit the plot's width, but never more than `most`. */
+function legendGrid(labels: LegendLabel[], available: number, most = labels.length) {
+  for (let columns = Math.min(most, labels.length); columns > 1; columns--) {
     // mpl fills a legend column by column. The first columns take the entries left over.
     const rows = Math.floor(labels.length / columns);
     const longer = labels.length % columns;
@@ -61,40 +82,82 @@ function drawTitle(ax: Axes, panel: PreparedPanel, pad?: number) {
     ax.set_title([panel.title, panel.subtitle].filter(Boolean).join("\n"), { loc: "left", pad });
 }
 
-/** Put a legend to the left, above or below a plot that mpl has laid out. Lay out again afterwards. */
+/**
+ * Put a legend to the left, above or below its plot, clear of what `bare` measured there
+ * without the legend. A legend only moves away from the plot and only loses columns, so that
+ * repeated placement settles. Returns false when the legend already has its place.
+ */
 function placeLegendOutside(
-  ax: Axes,
-  panel: PreparedPanel,
-  labels: LegendLabel[],
-  { frame, tight }: Figure["meta"][number],
+  legend: MeasuredLegend,
+  bare: AxesMeasurement,
+  offsetHeight: (text: string) => number,
   titlePad: number,
 ) {
+  const { ax, panel, labels } = legend;
   const position = legendPosition(panel);
-  const fontsize = legendFontSize;
-  const { box } = frame;
-  // borderaxespad moves the legend away from its anchor on the plot's edge, past the ticks.
-  if (position === "left") {
-    const borderaxespad = (box.x0 - tight.x0) / legendEm + 1;
-    ax.legend({ loc: "center right", bbox_to_anchor: [0, 0.5], borderaxespad, fontsize });
-    return;
+  const { box } = bare.frame;
+  let pad: number;
+  let grid = { columns: 1, rows: labels.length };
+  if (position === "left") pad = (box.x0 - bare.tight.x0) / legendEm + 1;
+  else {
+    grid = legendGrid(labels, box.x1 - box.x0, legend.columns);
+    if (position === "bottom") pad = (bare.tight.y1 - box.yBot) / legendEm + 0.3;
+    // mpl writes an offset such as "1e9" above the top left corner of the plot.
+    else pad = bare.y.offset ? offsetHeight(bare.y.offset) / legendEm : 0;
   }
-  const { columns, rows } = legendGrid(labels, box.x1 - box.x0);
-  if (position === "bottom") {
-    const borderaxespad = (tight.y1 - box.yBot) / legendEm + 0.3;
-    const anchor = { loc: "upper center", bbox_to_anchor: [0.5, 0], borderaxespad };
-    ax.legend({ ...anchor, ncols: columns, fontsize });
-    return;
+  pad = Math.max(pad, legend.pad);
+  // Ignore changes below half a pixel.
+  if (pad - legend.pad < 0.04 && grid.columns === legend.columns) return false;
+  legend.pad = pad;
+  legend.columns = grid.columns;
+
+  // borderaxespad moves the legend away from its anchor on the plot's edge.
+  const options = { borderaxespad: pad, ncols: grid.columns, fontsize: legendFontSize };
+  if (position === "left") ax.legend({ ...options, loc: "center right", bbox_to_anchor: [0, 0.5] });
+  else if (position === "bottom")
+    ax.legend({ ...options, loc: "upper center", bbox_to_anchor: [0.5, 0] });
+  else {
+    ax.legend({ ...options, loc: "lower center", bbox_to_anchor: [0.5, 1] });
+    // Borders take 0.8 em. mpl leaves 0.5 em between two rows.
+    const text = Math.max(...labels.map((label) => label.height));
+    const height = (pad + 0.3 + 0.5 * grid.rows) * legendEm + grid.rows * text;
+    // The title pad is in points. Keep the title above the legend.
+    drawTitle(ax, panel, titlePad + (height * 72) / dpi);
   }
-  const height = 0.8 * legendEm + rows * Math.max(...labels.map((label) => label.height));
-  ax.legend({
-    loc: "lower center",
-    bbox_to_anchor: [0.5, 1],
-    borderaxespad: 0,
-    ncols: columns,
-    fontsize,
-  });
-  // The title pad is in points. Keep the title above the legend.
-  drawTitle(ax, panel, titlePad + (height * 72) / dpi);
+  return true;
+}
+
+/** tight_layout warns and changes nothing when the plots would have no room left. */
+function tightLayout(figure: Figure, layout: Record<string, unknown>) {
+  const before = figure.subplotpars;
+  figure.tight_layout(layout);
+  return figure.subplotpars !== before;
+}
+
+/** Place the legends that depend on the layout until the layout stops moving them. */
+function placeMeasuredLegends(
+  figure: Figure,
+  legends: MeasuredLegend[],
+  layout: Record<string, unknown>,
+  offsetHeight: (text: string) => number,
+  titlePad: number,
+) {
+  // A placed legend resizes its plot, which can change the ticks that the legend must clear.
+  for (let round = 0; round < 4; round++) {
+    const shown = legends.map(({ ax }) => ax.legendSpec);
+    for (const { ax } of legends) ax.legendSpec = { kind: "off" };
+    figure.toScene();
+    const bare = figure.meta;
+    for (const [index, { ax }] of legends.entries()) ax.legendSpec = shown[index]!;
+    let moved = false;
+    for (const legend of legends) {
+      // A heatmap adds its colorbar to figure.axes, so a panel's index can differ from its Axes'.
+      const measured = bare[figure.axes.indexOf(legend.ax)]!;
+      if (placeLegendOutside(legend, measured, offsetHeight, titlePad)) moved = true;
+    }
+    if (!moved) return;
+    figure.tight_layout(layout);
+  }
 }
 
 // tight_layout gives every gap between two columns or rows the size of the largest one.
@@ -103,6 +166,65 @@ function legendSpace(before: number[], after: number[]) {
   let gap = 0;
   for (let i = 1; i < before.length; i++) gap = Math.max(gap, after[i - 1]! + before[i]!);
   return before[0]! + gap * (before.length - 1) + after.at(-1)!;
+}
+
+// Allow 2 px, less than the margin that tight_layout keeps around the plots.
+const enough = (px: number) => px <= 2;
+// New room around the plots also changes the ticks, so ask for a little more of it.
+const more = (px: number) => (px > 0 ? px * 1.2 + 2 : 0);
+
+/**
+ * Measure the room that a layout still lacks. tight_layout gives up when the ticks, labels
+ * and legends need more than the image has. It also cannot keep a plot as large as the legend
+ * that lies along it. Returns undefined when everything fits.
+ */
+function missingRoom(
+  figure: Figure,
+  axes: Axes[],
+  panels: PreparedPanel[],
+  cols: number,
+  header: number,
+): MissingRoom | undefined {
+  const { width, height } = figure.toScene();
+  const rows = Math.ceil(panels.length / cols);
+  const columns = Array<number>(cols).fill(0);
+  const plotRows = Array<number>(rows).fill(0);
+  // How far the content reaches over each edge of the image, and into the next panel.
+  let [left, right, top, bottom, beside, below] = [0, 0, 0, 0, 0, 0];
+  for (const { tight } of figure.meta) {
+    left = Math.max(left, -tight.x0);
+    right = Math.max(right, tight.x1 - width);
+    top = Math.max(top, header - tight.y0);
+    bottom = Math.max(bottom, tight.y1 - height);
+  }
+  const measured = panels.map((_, index) => figure.meta[figure.axes.indexOf(axes[index]!)]!);
+  for (const [index, { frame, legend, tight }] of measured.entries()) {
+    const col = index % cols;
+    const row = Math.floor(index / cols);
+    const next = col < cols - 1 ? measured[index + 1] : undefined;
+    if (next) beside = Math.max(beside, tight.x1 - next.tight.x0);
+    const under = measured[index + cols];
+    if (under) below = Math.max(below, tight.y1 - under.tight.y0);
+    if (legend.kind !== "some") continue;
+    const { box } = frame;
+    const side = legendPosition(panels[index]!);
+    const wider = legend.value.x1 - legend.value.x0 - (box.x1 - box.x0);
+    const taller = legend.value.bottom - legend.value.top - (box.yBot - box.yTop);
+    // A legend above or below a plot is as wide as the plot at most. One beside it is as tall
+    // at most. One inside it is neither wider nor taller.
+    if (side !== "left" && side !== "right") columns[col] = Math.max(columns[col]!, wider);
+    if (side !== "top" && side !== "bottom") plotRows[row] = Math.max(plotRows[row]!, taller);
+  }
+  // A legend that is larger than its plot also reaches into the next panel or over the edge.
+  // Enlarge the plot first, and count the rest once that is done.
+  const room = {
+    width: columns.every(enough) ? left + right + beside * (cols - 1) : 0,
+    height: plotRows.every(enough) ? top + bottom + below * (rows - 1) : 0,
+    columns,
+    rows: plotRows,
+  };
+  const lacking = ![room.width, room.height, ...columns, ...plotRows].every(enough);
+  return lacking ? room : undefined;
 }
 
 // mpl does not include text in autoscaling. Reserve space after plotting all data,
@@ -243,152 +365,194 @@ export function layoutChart(
   const metrics = dashboard ? (chart.metrics ?? []) : [];
   const cols = dashboard ? Math.min(chart.columns ?? 2, panels.length) : 1;
   const rows = Math.ceil(panels.length / cols);
-  const widths = Array<number>(cols).fill(
-    embedded ? Math.max(300, Math.floor(embedded.width / cols)) : cols === 1 ? 820 : 540,
-  );
   const rowPadding = 160;
   const minHeight = embedded
     ? Math.max(180, Math.floor(embedded.height / rows))
     : dashboard
       ? 355
       : 410;
-  const heights = Array<number>(rows).fill(minHeight);
   const families = palette["font.family"].map((name) => [name]);
   const legendFace = resolveFace(families, 400);
   const legends = panels.map((panel) => legendLabels(panel, legendFace));
-  // The space that legends outside the plots need on each side of a column or row.
-  const space = {
-    left: Array<number>(cols).fill(0),
-    right: Array<number>(cols).fill(0),
-    top: Array<number>(rows).fill(0),
-    bottom: Array<number>(rows).fill(0),
-  };
-  let tallestLegend = 0;
-  for (const [i, panel] of panels.entries()) {
-    const heatmap = panel.marks.find((mark) => mark.type === "heatmap");
-    const names = panel.named ? panel.labels : undefined;
-    const x = heatmap?.x ?? (panel.horizontal ? undefined : names);
-    const y = heatmap?.y ?? (panel.horizontal ? names : undefined);
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    const side = legendPosition(panel);
-    // A legend beside or inside the plot must not be taller than the plot.
-    let legendHeight = 0;
-    if (side !== "top" && side !== "bottom" && side !== "none") {
-      for (const label of legends[i]!) {
-        // At 100 DPI the 9 pt legend needs about 52 px for its handle and padding.
-        if (side === "left" || side === "right")
-          space[side][col] = Math.max(space[side][col]!, 52 + label.width);
-        legendHeight += label.height;
-      }
-    }
-    tallestLegend = Math.max(tallestLegend, legendHeight);
-    // Allow one line of text per named row or rotated column, plus room for axes.
-    widths[col] = Math.max(widths[col]!, 150 + (x?.length ?? 0) * 21);
-    const plotHeight = Math.max((y?.length ?? 0) * 22, legendHeight);
-    heights[row] = Math.max(heights[row]!, rowPadding + plotHeight);
-  }
   if (embedded?.focused !== undefined) {
     const panel = panels[embedded.focused];
     if (panel) panel.title = "› " + (panel.title ?? "Chart");
   }
-  for (const [i, panel] of panels.entries()) {
-    const side = legendPosition(panel);
-    const labels = legends[i]!;
-    if ((side !== "top" && side !== "bottom") || !labels.length) continue;
-    const row = Math.floor(i / cols);
-    // The plot is about 90 px narrower than its column. placeLegendOutside uses its real width.
-    const lines = legendGrid(labels, widths[i % cols]! - 90).rows;
-    const lineHeight = Math.max(...labels.map((label) => label.height));
-    space[side][row] = Math.max(space[side][row]!, 2 * legendEm + lines * lineHeight);
-  }
-  // Grow the canvas, not the subplot ratios, to preserve the space for ticks.
-  const width = widths.reduce((a, b) => a + b, 0) + legendSpace(space.left, space.right);
   const heading = (chart.title ? 36 : 0) + (chart.subtitle ? 26 : 0);
   const header = heading + (metrics.length ? 76 : 0);
-  const height =
-    header + heights.reduce((a, b) => a + b, 0) + legendSpace(space.top, space.bottom) + 22;
-  if (width > 12_000 || height > 12_000 || width * height > 10_000_000) {
-    throw new Error(
-      "chart_render: too many named categories or legend entries for one image. Split the chart into smaller panels or separate images.",
+
+  /** Draw the chart on an image that has `room` more than the sizes estimated from the spec. */
+  function draw(room: MissingRoom) {
+    const widths = Array<number>(cols).fill(
+      embedded ? Math.max(300, Math.floor(embedded.width / cols)) : cols === 1 ? 820 : 540,
     );
+    const heights = Array<number>(rows).fill(minHeight);
+    // The space that legends outside the plots need on each side of a column or row.
+    const space = {
+      left: Array<number>(cols).fill(0),
+      right: Array<number>(cols).fill(0),
+      top: Array<number>(rows).fill(0),
+      bottom: Array<number>(rows).fill(0),
+    };
+    let tallestLegend = 0;
+    for (const [i, panel] of panels.entries()) {
+      const heatmap = panel.marks.find((mark) => mark.type === "heatmap");
+      const names = panel.named ? panel.labels : undefined;
+      const x = heatmap?.x ?? (panel.horizontal ? undefined : names);
+      const y = heatmap?.y ?? (panel.horizontal ? names : undefined);
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const side = legendPosition(panel);
+      // A legend beside or inside the plot must not be taller than the plot.
+      let legendHeight = 0;
+      if (side !== "top" && side !== "bottom" && side !== "none") {
+        for (const label of legends[i]!) {
+          // At 100 DPI the 9 pt legend needs about 52 px for its handle and padding.
+          if (side === "left" || side === "right")
+            space[side][col] = Math.max(space[side][col]!, 52 + label.width);
+          legendHeight += legendRow(label);
+        }
+      }
+      tallestLegend = Math.max(tallestLegend, legendHeight);
+      // Allow one line of text per named row or rotated column, plus room for axes.
+      widths[col] = Math.max(widths[col]!, 150 + (x?.length ?? 0) * 21);
+      const plotHeight = Math.max((y?.length ?? 0) * 22, legendHeight);
+      heights[row] = Math.max(heights[row]!, rowPadding + plotHeight);
+    }
+    for (const [col, px] of room.columns.entries()) widths[col]! += Math.ceil(px);
+    for (const [row, px] of room.rows.entries()) heights[row]! += Math.ceil(px);
+    for (const [i, panel] of panels.entries()) {
+      const side = legendPosition(panel);
+      const labels = legends[i]!;
+      if ((side !== "top" && side !== "bottom") || !labels.length) continue;
+      const row = Math.floor(i / cols);
+      // The plot is about 90 px narrower than its column. placeLegendOutside uses its real width.
+      const lines = legendGrid(labels, widths[i % cols]! - 90).rows;
+      const lineHeight = Math.max(...labels.map(legendRow));
+      space[side][row] = Math.max(space[side][row]!, 2 * legendEm + lines * lineHeight);
+    }
+    const height =
+      header +
+      heights.reduce((a, b) => a + b, 0) +
+      legendSpace(space.top, space.bottom) +
+      Math.ceil(room.height) +
+      22;
+    // Grow the canvas, not the subplot ratios, to preserve the space for ticks.
+    const beside = legendSpace(space.left, space.right) + Math.ceil(room.width);
+    const plots = widths.reduce((a, b) => a + b, 0);
+    // A legend must not make a chart too large that fits without one. Narrow the plots instead.
+    const fitting = Math.floor(imagePixelLimit / height) - beside;
+    if (beside > 0 && plots > fitting && fitting >= 300 * cols)
+      for (const col of widths.keys()) widths[col] = Math.floor((widths[col]! * fitting) / plots);
+    const width = widths.reduce((a, b) => a + b, 0) + beside;
+    if (width > 12_000 || height > 12_000 || width * height > imagePixelLimit) return undefined;
+    const figure = new Figure({ rc: palette, figsize: [width / dpi, height / dpi], dpi });
+    if (chart.title)
+      figure.text(0.035, 1 - 20 / height, chart.title, {
+        fontsize: 17,
+        fontweight: "bold",
+        va: "top",
+      });
+    if (chart.subtitle)
+      figure.text(0.035, 1 - (chart.title ? 53 : 16) / height, chart.subtitle, {
+        fontsize: 11,
+        color: palette["axes.labelcolor"],
+        va: "top",
+      });
+    for (const [i, metric] of metrics.entries()) {
+      const x = 0.035 + (i * 0.94) / metrics.length;
+      const color = metric.color
+        ? markColor(metric.color, palette["axes.prop_cycle"], i)
+        : palette["text.color"];
+      figure.text(x, 1 - (heading + 24) / height, metric.label, {
+        fontsize: 10,
+        color: palette["axes.labelcolor"],
+        va: "top",
+      });
+      figure.text(x, 1 - (heading + 46) / height, formatter(metric)(metric.value), {
+        fontsize: 16,
+        color,
+        fontweight: "bold",
+        va: "top",
+      });
+    }
+    // A tall legend needs its full height after tight_layout subtracts titles and ticks.
+    // In that case divide the remaining space in proportion to plot heights alone.
+    // A short embedded row has less than rowPadding to give, so never take more than half of it.
+    const decorations = Math.min(rowPadding, minHeight / 2);
+    const tall = tallestLegend + decorations > minHeight || room.rows.some((px) => px > 0);
+    const heightRatios = tall ? heights.map((h) => h - decorations) : heights;
+    const axes = figure
+      .subplots(rows, cols, {
+        gridspec_kw: { width_ratios: widths, height_ratios: heightRatios },
+      })
+      .flat();
+    for (const [index, ax] of axes.entries()) {
+      const panel = panels[index];
+      if (!panel) ax.set_axis_off();
+      else drawPanel(ax, panel, palette, widths[index % cols]! - 90);
+    }
+    const layout = {
+      rect: [0.01, 0, 0.99, 1 - header / height],
+      pad: embedded ? 0.6 : 1.5,
+      w_pad: embedded?.gap ?? 2.4,
+      h_pad: embedded?.gap ?? 2.4,
+    };
+    return { figure, axes, layout, fitted: tightLayout(figure, layout) };
   }
-  const figure = new Figure({ rc: palette, figsize: [width / dpi, height / dpi], dpi });
-  if (chart.title)
-    figure.text(0.035, 1 - 20 / height, chart.title, {
-      fontsize: 17,
-      fontweight: "bold",
-      va: "top",
-    });
-  if (chart.subtitle)
-    figure.text(0.035, 1 - (chart.title ? 53 : 16) / height, chart.subtitle, {
-      fontsize: 11,
-      color: palette["axes.labelcolor"],
-      va: "top",
-    });
-  for (const [i, metric] of metrics.entries()) {
-    const x = 0.035 + (i * 0.94) / metrics.length;
-    const color = metric.color
-      ? markColor(metric.color, palette["axes.prop_cycle"], i)
-      : palette["text.color"];
-    figure.text(x, 1 - (heading + 24) / height, metric.label, {
-      fontsize: 10,
-      color: palette["axes.labelcolor"],
-      va: "top",
-    });
-    figure.text(x, 1 - (heading + 46) / height, formatter(metric)(metric.value), {
-      fontsize: 16,
-      color,
-      fontweight: "bold",
-      va: "top",
-    });
-  }
-  // A tall legend needs its full height after tight_layout subtracts titles and ticks.
-  // In that case divide the remaining space in proportion to plot heights alone.
-  // A short embedded row has less than rowPadding to give, so never take more than half of it.
-  const decorations = Math.min(rowPadding, minHeight / 2);
-  const heightRatios =
-    tallestLegend + decorations > minHeight ? heights.map((h) => h - decorations) : heights;
-  const axes = figure
-    .subplots(rows, cols, {
-      gridspec_kw: { width_ratios: widths, height_ratios: heightRatios },
-    })
-    .flat();
-  for (const [index, ax] of axes.entries()) {
-    const panel = panels[index];
-    if (!panel) ax.set_axis_off();
-    else drawPanel(ax, panel, palette, widths[index % cols]! - 90);
-  }
-  const layout = {
-    rect: [0.01, 0, 0.99, 1 - header / height],
-    pad: embedded ? 0.6 : 1.5,
-    w_pad: embedded?.gap ?? 2.4,
-    h_pad: embedded?.gap ?? 2.4,
+
+  let room: MissingRoom = {
+    width: 0,
+    height: 0,
+    columns: Array<number>(cols).fill(0),
+    rows: Array<number>(rows).fill(0),
   };
-  figure.tight_layout(layout);
-  // A legend on the left narrows the plots. Place those first, because the rows of a legend
-  // above or below a plot depend on the plot's final width.
-  for (const sides of [["left"], ["top", "bottom"]]) {
-    const pending = panels.flatMap((panel, index) => {
-      const labels = legends[index]!;
-      if (!labels.length || !sides.includes(legendPosition(panel))) return [];
-      return [{ ax: axes[index]!, panel, labels }];
-    });
-    if (!pending.length) continue;
-    figure.toScene();
-    // A heatmap adds its colorbar to figure.axes, so a panel's index can differ from its Axes'.
-    const measured = figure.meta;
-    for (const { ax, panel, labels } of pending)
-      placeLegendOutside(
-        ax,
-        panel,
-        labels,
-        measured[figure.axes.indexOf(ax)]!,
-        palette["axes.titlepad"],
+  let allowed = room;
+  // The sizes above are estimates. Measure the result and give it the room that it lacks.
+  for (let attempt = 0; ; attempt++) {
+    const grown = draw(room);
+    if (grown) allowed = room;
+    else if (attempt === 0) {
+      throw new Error(
+        "chart_render: too many named categories or legend entries for one image. Split the chart into smaller panels or separate images.",
       );
-    figure.tight_layout(layout);
+    }
+    // When the image cannot grow further, finish with the largest size within the limit.
+    const last = !grown || attempt === 5;
+    const { figure, axes, layout, fitted } = grown ?? draw(allowed)!;
+    const lacking = () => {
+      const missing = missingRoom(figure, axes, panels, cols, header);
+      if (!missing) return undefined;
+      // tight_layout measures the ticks before it resizes the plots. A second pass corrects
+      // the result when the new size changed the ticks.
+      figure.tight_layout(layout);
+      return missingRoom(figure, axes, panels, cols, header);
+    };
+    const pending = panels.flatMap((panel, index): MeasuredLegend[] => {
+      const labels = legends[index]!;
+      if (!labels.length || !measuredLegendSides.has(legendPosition(panel))) return [];
+      return [{ ax: axes[index]!, panel, labels, pad: -1, columns: labels.length }];
+    });
+    let missing = lacking();
+    // A legend placed on a layout that failed lands far outside the image. Wait for a layout
+    // that fits, unless this is the last one.
+    if (pending.length && (fitted || last)) {
+      const { ytick, offsetTextPadPt } = figure.theme;
+      const offsetHeight = (text: string) =>
+        measure(text, ytick.labelSizePt, dpi, legendFace).height + (offsetTextPadPt * dpi) / 72;
+      placeMeasuredLegends(figure, pending, layout, offsetHeight, palette["axes.titlepad"]);
+      missing = lacking();
+    }
+    if (!missing || last) return figure;
+    // A plot that is smaller than its legend already shrank to make room for that legend,
+    // so its share is not enlarged like the room around the plots.
+    room = {
+      width: room.width + more(missing.width),
+      height: room.height + more(missing.height),
+      columns: room.columns.map((px, col) => px + Math.max(0, missing.columns[col]!)),
+      rows: room.rows.map((px, row) => px + Math.max(0, missing.rows[row]!)),
+    };
   }
-  return figure;
 }
 
 /** Rasterize the chart in memory at 150 DPI for Pi's image helper. */

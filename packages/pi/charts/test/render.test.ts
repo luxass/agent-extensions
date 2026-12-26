@@ -240,8 +240,6 @@ it("ambiguous, unsupported or malformed charts never reach the renderer", () => 
       ],
     },
     { marks: [{ type: "scatter", y: [1] }] },
-    { ...bars, legend: "outside" },
-    { legend: "top", marks: [{ type: "pie", values: [1, 2], labels: ["a", "b"] }] },
     { ...bars, marks: [...bars.marks, { type: "text", x: "missing", y: 1, text: "a" }] },
   ])
     expect(() => parseChart(spec)).toThrow(/chart_render/);

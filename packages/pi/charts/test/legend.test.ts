@@ -65,15 +65,16 @@ it("an embedded row without a legend keeps its share of the height", () => {
   const chart = parseChart({ columns: 1, panels: [trend, costs] });
   const figure = layoutChart(chart, undefined, { width: 760, height: 360 });
   figure.toScene();
+  expect(figure.meta.map(({ legend }) => legend.kind)).toStrictEqual(["none", "some"]);
   const [plain, labeled] = figure.meta.map(({ frame }) => frame.box.yBot - frame.box.yTop);
   expect(plain).toBeGreaterThan(labeled! * 0.6);
 });
 
-function labeledBars(count: number, name: string) {
+function labeledBars(count: number, name: string, categories = 4) {
   return Array.from({ length: count }, (_, i) => ({
     type: "bar" as const,
     label: `${name} ${i + 1}`,
-    y: [1, 2, 3, 4],
+    y: Array.from({ length: categories }, (_, category) => category + 1),
   }));
 }
 
@@ -139,7 +140,7 @@ it("a long legend above or below the plot wraps into rows as wide as the plot", 
   }
 });
 
-it("a legend inside the plot takes no room of its own", () => {
+it("a short legend inside the plot fits the image of a chart without one", () => {
   const bare = layoutLegend(costs, "none");
   for (const position of ["best", "upper left", "center", "lower right"] as const) {
     const { box, legend, width, height } = layoutVisibleLegend(costs, position);
@@ -149,6 +150,17 @@ it("a legend inside the plot takes no room of its own", () => {
     expect(legend.bottom).toBeLessThanOrEqual(box.yBot);
     expect([width, height]).toStrictEqual([bare.width, bare.height]);
   }
+});
+
+it.each([
+  { position: "upper left", right: false, low: false },
+  { position: "upper right", right: true, low: false },
+  { position: "lower left", right: false, low: true },
+  { position: "lower right", right: true, low: true },
+] as const)("a legend at $position sits in that corner of the plot", ({ position, right, low }) => {
+  const { box, legend } = layoutVisibleLegend(costs, position);
+  expect(legend.x0 - box.x0 > box.x1 - legend.x1).toBe(right);
+  expect(legend.top - box.yTop > box.yBot - legend.bottom).toBe(low);
 });
 
 it("legends on different sides share a dashboard without touching another plot", () => {
@@ -163,6 +175,9 @@ it("legends on different sides share a dashboard without touching another plot",
   for (const [index, { legend }] of figure.meta.entries()) {
     if (legend.kind !== "some") expect.fail("Expected a legend in every panel");
     const { x0, x1, top, bottom } = legend.value;
+    const own = figure.meta[index]!.frame.box;
+    const onItsSide = [bottom <= own.yTop, x1 <= own.x0, top >= own.yBot, x0 >= own.x1][index];
+    expect(onItsSide, `the legend of panel ${index} is on another side`).toBe(true);
     expect(Math.min(x0, top)).toBeGreaterThanOrEqual(0);
     expect(x1).toBeLessThanOrEqual(width);
     expect(bottom).toBeLessThanOrEqual(height);
@@ -193,4 +208,181 @@ it("a legend above a plot fits the width that a legend on the left leaves", () =
   if (legend.kind !== "some") expect.fail("Expected a legend above the second plot");
   expect(legend.value.x1 - legend.value.x0).toBeLessThanOrEqual(frame.box.x1 - frame.box.x0);
   expect(legend.value.bottom - legend.value.top).toBeLessThan(60);
+});
+
+/** Lay out a chart as the terminal component does and return what each panel draws. */
+function layoutEmbedded(spec: unknown, width: number, height: number) {
+  const figure = layoutChart(parseChart(spec), undefined, { width, height });
+  const image = figure.toScene();
+  const panels = figure.meta.map(({ frame, legend, tight, y }) => ({
+    box: frame.box,
+    legend: legend.kind === "some" ? legend.value : undefined,
+    tight,
+    offset: y.offset,
+  }));
+  return { figure, image, panels };
+}
+
+/** The extent of a panel's ticks, axis labels and title, measured with its legend hidden. */
+function withoutLegend(figure: ReturnType<typeof layoutChart>, index: number) {
+  const ax = figure.axes[index]!;
+  const shown = ax.legendSpec;
+  ax.legendSpec = { kind: "off" };
+  figure.toScene();
+  const { tight } = figure.meta[index]!;
+  ax.legendSpec = shown;
+  figure.toScene();
+  return tight;
+}
+
+it.each(["top", "bottom"] as const)(
+  "a legend at the %s stays in the image when it needs more rows than estimated",
+  (legend) => {
+    const axes = { xAxis: { label: "Month" }, yAxis: { label: "Cost", format: "currency" } };
+    const panel = { title: "Revenue", legend, ...axes, marks: labeledBars(14, "Monthly cost") };
+    const { image, panels } = layoutEmbedded({ panels: [panel] }, 380, 180);
+    const [{ box, legend: placed }] = panels as [(typeof panels)[number]];
+    if (!placed) expect.fail("Expected a legend");
+    expect(placed.top).toBeGreaterThanOrEqual(0);
+    expect(placed.bottom).toBeLessThanOrEqual(image.height);
+    expect(placed.x1 - placed.x0).toBeLessThanOrEqual(box.x1 - box.x0);
+    expect(box.yBot - box.yTop).toBeGreaterThan(100);
+  },
+);
+
+it("a legend above the plot counts bars last, as mpl lists them", () => {
+  const marks = (["bar", "line", "bar", "line"] as const).map((type, i) => ({
+    type,
+    y: [3, 2, 3],
+    label: i < 2 ? `Estimated monthly cost per request ${i}` : `C${i}`,
+  }));
+  const { image, panels } = layoutEmbedded({ panels: [{ legend: "top", marks }] }, 400, 220);
+  const [{ box, legend }] = panels as [(typeof panels)[number]];
+  if (!legend) expect.fail("Expected a legend");
+  expect(legend.x0).toBeGreaterThanOrEqual(0);
+  expect(legend.x1).toBeLessThanOrEqual(image.width);
+  expect(legend.x1 - legend.x0).toBeLessThanOrEqual(box.x1 - box.x0);
+});
+
+it.each(["top", "bottom", "center"] as const)(
+  "the plot grows to hold one long entry of a legend at %s",
+  (legend) => {
+    const label = "Total revenue from new customers, excluding refunds (USD)";
+    const panel = { legend, marks: [{ type: "line", y: [1, 2], label }] };
+    const { image, panels } = layoutEmbedded({ panels: [panel] }, 360, 200);
+    const [{ box, legend: placed }] = panels as [(typeof panels)[number]];
+    if (!placed) expect.fail("Expected a legend");
+    expect(placed.x0).toBeGreaterThanOrEqual(box.x0);
+    expect(placed.x1).toBeLessThanOrEqual(box.x1);
+    expect(placed.x1).toBeLessThanOrEqual(image.width);
+  },
+);
+
+it("two wide legends above neighboring plots do not meet", () => {
+  const labels = [
+    "Total revenue for the North American region",
+    "Monthly revenue by geographical area in USD",
+  ];
+  const [first, second] = labels.map((label) => [{ type: "line", y: [1, 2], label }]);
+  const spec = { panels: [first, second].map((marks) => ({ legend: "top", marks })) };
+  const { panels } = layoutEmbedded(spec, 600, 360);
+  const [left, right] = panels.map(({ legend }) => legend);
+  if (!left || !right) expect.fail("Expected two legends");
+  expect(left.x1).toBeLessThan(right.x0);
+});
+
+it("a legend above the plot leaves the axis offset readable", () => {
+  const marks = [{ type: "line", label: "Total monthly revenue by region", y: [0, 1_000_000_000] }];
+  const { panels } = layoutEmbedded({ legend: "top", marks }, 300, 180);
+  const [{ box, legend, offset }] = panels as [(typeof panels)[number]];
+  if (!legend) expect.fail("Expected a legend");
+  expect(offset).toBe("1e9");
+  // mpl writes the offset in 10 pt text above the top left corner of the plot.
+  expect(box.yTop - legend.bottom).toBeGreaterThan(17);
+});
+
+it("legends clear ticks that change when another legend resizes the plots", () => {
+  const beside = {
+    legend: "left",
+    marks: [
+      { type: "line", label: "A", y: [100093, 100105] },
+      { type: "line", label: "B", y: [100105, 100093] },
+    ],
+  };
+  const under = { legend: "bottom", marks: [{ type: "line", label: "C", y: [1, 2] }] };
+  const { figure, panels } = layoutEmbedded({ panels: [beside, under] }, 600, 180);
+  const [left, bottom] = panels.map(({ legend }) => legend);
+  if (!left || !bottom) expect.fail("Expected two legends");
+  expect(left.x1).toBeLessThan(withoutLegend(figure, 0).x0);
+  expect(bottom.top).toBeGreaterThan(withoutLegend(figure, 1).y1);
+});
+
+it("a legend beside a plot with long category names stays in the image", () => {
+  const x = ["International enterprise subscriptions and professional services (worldwide)"];
+  const panel = {
+    horizontal: true,
+    x,
+    legend: "left",
+    marks: [{ type: "bar", label: "Income", y: [1] }],
+  };
+  const { figure, panels } = layoutEmbedded({ panels: [panel] }, 300, 180);
+  const [{ legend }] = panels as [(typeof panels)[number]];
+  if (!legend) expect.fail("Expected a legend");
+  expect(legend.x0).toBeGreaterThanOrEqual(0);
+  expect(legend.x1).toBeLessThan(withoutLegend(figure, 0).x0);
+});
+
+it("a tall legend in a short embedded row ends above the next row", () => {
+  const x = Array.from({ length: 8 }, (_, i) => `Customer segment ${i + 1}`);
+  const stacked = (count: number): Panel => ({
+    title: "Spending",
+    x,
+    barMode: "stack",
+    xAxis: { label: "Customer" },
+    marks: labeledBars(count, "Series", x.length),
+  });
+  const spec = { columns: 1, panels: [stacked(24), stacked(1), stacked(1)] };
+  const { panels } = layoutEmbedded(spec, 380, 360);
+  const [tall, next] = panels;
+  if (!tall?.legend || !next?.legend) expect.fail("Expected a legend in every panel");
+  expect(tall.legend.bottom).toBeLessThanOrEqual(tall.box.yBot + 2);
+  expect(tall.legend.bottom).toBeLessThan(next.legend.top);
+});
+
+it("a legend does not push a long chart over the image size limit", () => {
+  const x = Array.from({ length: 500 }, (_, i) => `Group ${i + 1}`);
+  const marks = [{ type: "bar", label: "Requests", y: x.map(() => 1) }];
+  const figure = layoutChart(parseChart({ horizontal: true, x, marks }));
+  const { width, height } = figure.toScene();
+  expect(width * height).toBeLessThanOrEqual(10_000_000);
+  const { frame, legend } = figure.meta[0]!;
+  if (legend.kind !== "some") expect.fail("Expected a legend");
+  expect(legend.value.x0).toBeGreaterThan(frame.box.x1);
+  expect(legend.value.x1).toBeLessThanOrEqual(width);
+});
+
+it.each(["Right", "center center", "", null, true, 0, "outside"])(
+  "rejects %j as a legend position and lists the valid ones",
+  (legend) => {
+    expect(() => parseChart({ panels: [costs, { ...costs, legend }] })).toThrow(
+      /panels\[1\]\.legend: use right, left, .*center right.*none\./,
+    );
+  },
+);
+
+it.each([
+  { type: "pie", values: [1], labels: ["A"] },
+  { type: "heatmap", values: [[1]] },
+])("tells a $type panel to omit the legend, whatever its value", (mark) => {
+  for (const legend of ["none", "outside"]) {
+    const parse = () => parseChart({ panels: [costs, { marks: [mark], legend }] });
+    expect(parse).toThrow(`panels[1].legend: a ${mark.type} has no legend. Omit legend.`);
+    expect(parse).not.toThrow(/legend: use/);
+  }
+});
+
+it("rejects a legend for a whole dashboard", () => {
+  expect(() => parseChart({ panels: [costs], legend: "top" })).toThrow(
+    "chart.legend: unknown option",
+  );
 });
