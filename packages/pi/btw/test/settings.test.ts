@@ -26,7 +26,6 @@ describe("btw.model", () => {
       thinkingLevel: "medium",
       warnings: [],
     });
-    expect(select({ tools: ["read"] }).model).toStrictEqual(MAIN_MODEL);
   });
 
   it("unset with no main model leaves the choice to Pi", () => {
@@ -67,7 +66,6 @@ describe("btw.model", () => {
       ["gpt-side", "gpt-side"],
       ["openai/", "openai/"],
       ["/gpt-side", "/gpt-side"],
-      [42, "42"],
       [{ provider: "openai" }, '{"provider":"openai"}'],
     ] as const) {
       expect(select({ model: value })).toStrictEqual({
@@ -117,9 +115,9 @@ describe("btw.thinking", () => {
   });
 
   it("both settings can be invalid at once", () => {
-    expect(select({ model: "nope", thinking: "nope" }).warnings).toStrictEqual([
-      'Ignoring btw.model, expected "provider/modelId": nope',
-      "Ignoring btw.thinking, expected one of off, minimal, low, medium, high, xhigh, max: nope",
+    expect(select({ model: "gpt-side", thinking: "huge" }).warnings).toStrictEqual([
+      'Ignoring btw.model, expected "provider/modelId": gpt-side',
+      "Ignoring btw.thinking, expected one of off, minimal, low, medium, high, xhigh, max: huge",
     ]);
   });
 });

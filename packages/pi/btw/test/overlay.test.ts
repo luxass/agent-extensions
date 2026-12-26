@@ -94,11 +94,12 @@ it("a streaming popover renders the same as a freshly opened one", () => {
   state.busy = false;
   expect(overlay.render(WIDTH)).toStrictEqual(openOverlay(state).render(WIDTH));
 
-  expect(overlay.render(WIDTH - 20)).toStrictEqual(openOverlay(state).render(WIDTH - 20));
-
-  // Restoring another branch replaces the thread with one of the same length.
+  // Replace only the thread. A resize would already invalidate the cache.
   state.thread = state.thread.map((_, index) => exchange(index + 10, paragraphs(2, "Restored")));
-  expect(overlay.render(WIDTH)).toStrictEqual(openOverlay(state).render(WIDTH));
+  const restored = overlay.render(WIDTH);
+  expect(restored.join("\n")).toContain("Restored");
+  expect(restored).toStrictEqual(openOverlay(state).render(WIDTH));
+  expect(overlay.render(WIDTH - 20)).toStrictEqual(openOverlay(state).render(WIDTH - 20));
 
   // A comment alone shows nothing, which Markdown's render cache reports differently.
   state.pending = { question: "And now?", text: "<!-- hidden -->", tools: [] };
@@ -128,6 +129,7 @@ it("streaming more text restyles only the end of the answer", () => {
   longState.pending!.text += " More **streamed** words.";
 
   expect(stylingForRender(long)).toBe(stylingForRender(short));
+  expect(long.render(WIDTH).join("\n")).toContain("streamed");
 });
 
 it("invalidate restyles the thread and the answer", () => {

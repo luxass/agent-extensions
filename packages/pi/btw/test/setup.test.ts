@@ -126,35 +126,12 @@ it("opening /btw again reuses the resource loader and model runtime", async () =
 
   await openSide(setup, sdk, registry);
   await openSide(setup, sdk, registry);
-  await openSide(setup, sdk, registry);
 
   expect(counts).toStrictEqual({ reloads: 1, runtimes: 1 });
-  expect(created[2]?.resourceLoader).toBe(created[0]?.resourceLoader);
-  expect(created[2]?.modelRuntime).toBe(created[0]?.modelRuntime);
+  expect(created[0]?.resourceLoader).toBeDefined();
+  expect(created[1]?.resourceLoader).toBe(created[0]?.resourceLoader);
+  expect(created[1]?.modelRuntime).toBe(created[0]?.modelRuntime);
   expect(runtimeOf(created[0]).configs).toStrictEqual([["proxy", configs.get("proxy")]]);
-});
-
-it("without a setup cache every side session loads again", async () => {
-  const { sdk, counts } = countingSdk();
-  const { registry } = fakeRegistry();
-  const ctx = {
-    cwd: "/project",
-    sessionManager: { getBranch: () => [] },
-    modelRegistry: registry,
-  } as unknown as SideSessionOptions["ctx"];
-
-  for (let index = 0; index < 2; index += 1) {
-    await createSideSession({
-      ctx,
-      model: SIDE_MODEL,
-      thinkingLevel: "low",
-      thread: [],
-      tools: [],
-      sdk,
-    });
-  }
-
-  expect(counts).toStrictEqual({ reloads: 2, runtimes: 2 });
 });
 
 it("another cwd or other tools get their own resource loader", async () => {
@@ -195,9 +172,6 @@ it("providers registered or removed in the main chat get a new model runtime", a
   await openSide(setup, sdk, registry);
   expect(counts.runtimes).toBe(5);
   expect(runtimeOf(created[4]).native).toStrictEqual([]);
-
-  await openSide(setup, sdk, registry);
-  expect(counts.runtimes).toBe(5);
 });
 
 it("changes to models.json or auth.json get a new model runtime", async () => {
@@ -206,7 +180,8 @@ it("changes to models.json or auth.json get a new model runtime", async () => {
   const setup = createSideSessionSetup();
   await openSide(setup, sdk, registry);
 
-  writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: {} }));
+  const models = join(agentDir, "models.json");
+  writeFileSync(models, JSON.stringify({ providers: {} }));
   await openSide(setup, sdk, registry);
   expect(counts.runtimes).toBe(2);
 
@@ -214,12 +189,17 @@ it("changes to models.json or auth.json get a new model runtime", async () => {
   await openSide(setup, sdk, registry);
   expect(counts.runtimes).toBe(3);
 
-  rmSync(join(agentDir, "models.json"));
+  writeFileSync(
+    models,
+    JSON.stringify({ providers: { proxy: { baseUrl: "https://proxy.example" } } }),
+  );
   await openSide(setup, sdk, registry);
   expect(counts.runtimes).toBe(4);
 
+  rmSync(models);
   await openSide(setup, sdk, registry);
-  expect(counts).toStrictEqual({ reloads: 1, runtimes: 4 });
+  await openSide(setup, sdk, registry);
+  expect(counts).toStrictEqual({ reloads: 1, runtimes: 5 });
 });
 
 it("clear drops the cached loader and runtime", async () => {

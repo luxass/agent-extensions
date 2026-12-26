@@ -18,6 +18,17 @@ const ANSWER: AssistantMessage = {
   timestamp: 0,
 };
 
+const thread = [
+  {
+    question: "Why?",
+    answer: {
+      ...ANSWER,
+      content: [{ type: "text" as const, text: "The file is missing." }],
+      usage: { ...ANSWER.usage, input: 50, totalTokens: 75 },
+    },
+  },
+];
+
 function fakeUsageHost() {
   const records: unknown[] = [];
   const host = {
@@ -85,11 +96,8 @@ it("empty failures produce no usage entry and older Pi versions still work", () 
 
 it("summary requests report their usage but do not report the old thread again", async () => {
   const { host, records } = fakeUsageHost();
-  const summary = await summarize(
-    fakeSummaryContext(ANSWER),
-    SIDE_MODEL,
-    [{ question: "Why?", answer: ANSWER }],
-    (response) => recordBtwUsage(host, response, "Summary"),
+  const summary = await summarize(fakeSummaryContext(ANSWER), SIDE_MODEL, thread, (response) =>
+    recordBtwUsage(host, response, "Summary"),
   );
 
   expect(summary).toBe("A short summary.");
@@ -109,9 +117,9 @@ it("a failed summary reports usage before returning the error", async () => {
   const response: AssistantMessage = { ...ANSWER, stopReason: "error", errorMessage: "Stopped" };
 
   await expect(
-    summarize(fakeSummaryContext(response), SIDE_MODEL, [], (message) => {
+    summarize(fakeSummaryContext(response), SIDE_MODEL, thread, (message) => {
       recordBtwUsage(host, message, "Summary");
     }),
   ).rejects.toThrow(/Stopped/);
-  expect(records).toHaveLength(1);
+  expect(records).toMatchObject([{ note: "Summary", usage: response.usage }]);
 });

@@ -82,6 +82,7 @@ it("without a model the side session leaves the choice to Pi", async () => {
 
   expect(created[0]?.model).toBeUndefined();
   expect(created[0]?.thinkingLevel).toBe("off");
+  expect(created[0]?.tools).toStrictEqual([]);
 });
 
 it("only events that change the popover ask for a render", () => {
