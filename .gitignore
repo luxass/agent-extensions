@@ -1,4 +1,5 @@
 node_modules/
+/.pi-live/
 .pnpm-store/
 scripts/covers/.generated/
 packages/pi/charts/src/vendor/mpl/
