@@ -1,13 +1,11 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
-import { expect, it, type TestContext } from "vitest";
+import { expect, it } from "vitest";
 
 import type { PiExec } from "../src/git-worktrees.ts";
 import { GitHubWorktreeSources } from "../src/github-worktrees.ts";
+import { execResult, worktreeGitFixture } from "./worktree-fixture.ts";
 
 const HEAD_OID = "a".repeat(40);
 const ISSUE = {
@@ -21,11 +19,6 @@ const PR = {
   url: "https://github.com/Owner/Repo/pull/17",
   headRefOid: HEAD_OID,
 };
-const execFileAsync = promisify(execFile);
-
-function execResult(stdout: string, code = 0, stderr = "") {
-  return { stdout, code, stderr, killed: false, truncated: false };
-}
 
 function githubSourceFixture(metadata: unknown, origin = "git@github.com:Owner/Repo.git") {
   const cwd = "/repo with spaces";
@@ -135,34 +128,8 @@ it("rejects a GitHub origin repository changed after confirmation metadata was r
   );
 });
 
-async function githubPullRefFixture(t: TestContext) {
-  const temp = await mkdtemp(join(tmpdir(), "pi-github-worktrees-"));
-  t.onTestFinished(() => rm(temp, { recursive: true, force: true }));
-  const env = {
-    PATH: process.env.PATH,
-    HOME: temp,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_AUTHOR_NAME: "Worktree Test",
-    GIT_COMMITTER_NAME: "Worktree Test",
-    GIT_AUTHOR_EMAIL: "worktrees@example.invalid",
-    GIT_COMMITTER_EMAIL: "worktrees@example.invalid",
-  };
-  const runGit = async (cwd: string, args: string[], timeout?: number) => {
-    try {
-      const { stdout, stderr } = await execFileAsync("git", args, { cwd, env, timeout });
-      return execResult(stdout, 0, stderr);
-    } catch (error) {
-      const failure = error as { code?: number; stdout: string; stderr: string };
-      if (typeof failure.code !== "number") throw error;
-      return execResult(failure.stdout, failure.code, failure.stderr);
-    }
-  };
-  const git = async (cwd: string, ...args: string[]) => {
-    const result = await runGit(cwd, args);
-    expect(result.code, result.stderr).toBe(0);
-    return result.stdout.trim();
-  };
+async function githubPullRefFixture() {
+  const { temp, run: git, exec } = await worktreeGitFixture();
   const remote = join(temp, "base");
   const repo = join(temp, "local");
   await git(temp, "init", "-b", "main", remote);
@@ -179,7 +146,7 @@ async function githubPullRefFixture(t: TestContext) {
   const fetchHead = join(repo, ".git", "FETCH_HEAD");
   await writeFile(fetchHead, `${base}\t\tprevious fetch\n`);
 
-  const exec: PiExec = async (command, args, options) => {
+  const githubExec: PiExec = async (command, args, options) => {
     expect(options?.cwd).toBe(repo);
     if (command === "gh") return execResult(JSON.stringify({ ...PR, headRefOid: head }));
     expect(command).toBe("git");
@@ -187,27 +154,26 @@ async function githubPullRefFixture(t: TestContext) {
       // Simulate only the GitHub identity; Git actually fetches from the local base repository.
       return execResult("https://github.com/Owner/Repo.git\n");
     }
-    return runGit(repo, args, options?.timeout);
+    return exec(command, args, options);
   };
-  const sources = new GitHubWorktreeSources(exec, repo);
+  const sources = new GitHubWorktreeSources(githubExec, repo);
   const source = await sources.viewGitHubWorktreeSource("pr", "17");
   if (source.kind !== "pr") expect.fail("Expected a pull request source");
-  return { base, head, fetchHead, git, remote, repo, runGit, source, sources };
+  return { base, head, fetchHead, git, remote, repo, exec, source, sources };
 }
 
-it("fetches the base repository's fork PR ref without touching branches, tags, or FETCH_HEAD", async (t) => {
-  const { base, head, fetchHead, git, repo, runGit, source, sources } =
-    await githubPullRefFixture(t);
+it("fetches the base repository's fork PR ref without touching branches, tags, or FETCH_HEAD", async () => {
+  const { base, head, fetchHead, git, repo, exec, source, sources } = await githubPullRefFixture();
   const refs = await git(repo, "show-ref");
-  expect((await runGit(repo, ["cat-file", "-t", head])).code).not.toBe(0);
+  expect((await exec("git", ["cat-file", "-t", head], { cwd: repo })).code).not.toBe(0);
   expect(await sources.fetchGitHubPullRequestHead(source)).toBe(head);
   expect(await git(repo, "cat-file", "-t", head)).toBe("commit");
   expect(await git(repo, "show-ref")).toBe(refs);
   expect(await readFile(fetchHead, "utf8")).toBe(`${base}\t\tprevious fetch\n`);
 });
 
-it("rejects a head that moved since lookup and removes its temporary ref", async (t) => {
-  const { base, git, remote, repo, source, sources } = await githubPullRefFixture(t);
+it("rejects a head that moved since lookup and removes its temporary ref", async () => {
+  const { base, git, remote, repo, source, sources } = await githubPullRefFixture();
   const refs = await git(repo, "show-ref");
   await git(remote, "update-ref", "refs/pull/17/head", base);
   await expect(sources.fetchGitHubPullRequestHead(source)).rejects.toThrow(
