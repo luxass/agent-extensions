@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it } from "vitest";
 
 import { countingTheme, KEYS, openDialog, sampleResources } from "./fixtures.ts";
 
@@ -39,28 +37,28 @@ describe("resources dialog rendering work", () => {
   const SMALL = 30;
   const LARGE = 150;
 
-  test("scrolling restyles only the frame, however many tools there are", () => {
+  it("scrolling restyles only the frame, however many tools there are", () => {
     for (const setup of [[], ["e"], ["e", KEYS.pageDown]]) {
       for (const keys of [[KEYS.down], [KEYS.pageDown, KEYS.up], [KEYS.end, KEYS.home]]) {
         const label = `setup ${setup.join(" ")}, keys ${keys.join(" ")}`;
         const large = callsFor(LARGE, setup, keys);
-        assert.equal(large, callsFor(SMALL, setup, keys), label);
-        assert.ok(large < 150 * keys.length, `${label}: ${large} calls`);
+        expect(large, label).toBe(callsFor(SMALL, setup, keys));
+        expect(large, `${label}: ${large} calls`).toBeLessThan(150 * keys.length);
       }
     }
   });
 
-  test("returning to a tab or expansion state reuses its lines", () => {
+  it("returning to a tab or expansion state reuses its lines", () => {
     // Every state was shown once during setup, so going back styles only the frame.
     const setup = ["e", "e", "3"];
     for (const keys of [["1"], ["1", "e", "e"]]) {
       const large = callsFor(LARGE, setup, keys);
-      assert.equal(large, callsFor(SMALL, setup, keys), `keys ${keys.join(" ")}`);
-      assert.ok(large < 150 * keys.length, `keys ${keys.join(" ")}: ${large} calls`);
+      expect(large, `keys ${keys.join(" ")}`).toBe(callsFor(SMALL, setup, keys));
+      expect(large, `keys ${keys.join(" ")}: ${large} calls`).toBeLessThan(150 * keys.length);
     }
   });
 
-  test("rebuilds lines when the tab, expansion, or width changes", () => {
+  it("rebuilds lines when the tab, expansion, or width changes", () => {
     const resources = sampleResources(40);
     const { dialog } = openDialog({ resources });
     const fresh = (keys: readonly string[], width: number): string[] => {
@@ -71,19 +69,19 @@ describe("resources dialog rendering work", () => {
 
     dialog.render(WIDTH);
     dialog.handleInput("e");
-    assert.deepEqual(dialog.render(WIDTH), fresh(["e"], WIDTH));
-    assert.deepEqual(dialog.render(70), fresh(["e"], 70));
+    expect(dialog.render(WIDTH)).toStrictEqual(fresh(["e"], WIDTH));
+    expect(dialog.render(70)).toStrictEqual(fresh(["e"], 70));
     dialog.handleInput("4");
-    assert.deepEqual(dialog.render(70), fresh(["e", "4"], 70));
+    expect(dialog.render(70)).toStrictEqual(fresh(["e", "4"], 70));
     dialog.handleInput("e");
-    assert.deepEqual(dialog.render(70), fresh(["e", "4", "e"], 70));
+    expect(dialog.render(70)).toStrictEqual(fresh(["e", "4", "e"], 70));
     dialog.handleInput("1");
-    assert.deepEqual(dialog.render(WIDTH), fresh(["e", "4", "e", "1"], WIDTH));
+    expect(dialog.render(WIDTH)).toStrictEqual(fresh(["e", "4", "e", "1"], WIDTH));
     dialog.handleInput("e");
-    assert.deepEqual(dialog.render(WIDTH), fresh(["e", "4", "e", "1", "e"], WIDTH));
+    expect(dialog.render(WIDTH)).toStrictEqual(fresh(["e", "4", "e", "1", "e"], WIDTH));
   });
 
-  test("invalidate() restyles the lines with the current theme", () => {
+  it("invalidate() restyles the lines with the current theme", () => {
     // Pi calls invalidate() after a theme change. This theme reads its colors at call time.
     let palette = "dark";
     const theme = {
@@ -95,7 +93,7 @@ describe("resources dialog rendering work", () => {
     palette = "light";
     dialog.invalidate();
     const lines = dialog.render(WIDTH).join("\n");
-    assert.ok(lines.includes("tool_1"));
-    assert.ok(!lines.includes("<dark:"), "a line kept the old theme");
+    expect(lines).toContain("tool_1");
+    expect(lines.includes("<dark:"), "a line kept the old theme").toBeFalsy();
   });
 });
