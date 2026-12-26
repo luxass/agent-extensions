@@ -2,7 +2,7 @@ import { setImmediate } from "node:timers/promises";
 
 import { describe, expect, it } from "vitest";
 
-import { fileNameProblem, GistConflictError, GistExplorer, gistMatches } from "../src/explorer.ts";
+import { fileNameProblem, GistConflictError, GistExplorer } from "../src/explorer.ts";
 import { GistClient, parseGistSummary } from "../src/gists.ts";
 import { apiGist, fakeGh, type GhCall } from "./fixtures.ts";
 
@@ -50,8 +50,13 @@ describe("adding a gist file", () => {
       /already has todo.md/,
     );
     expect(calls.filter((call) => call.method !== "GET")).toStrictEqual([]);
-    expect(explorer.detail("new").state).toBe("loaded");
-    expect(explorer.selected()?.files.length).toBe(2);
+    expect(
+      explorer.loadedDetail("new")?.files.find((file) => file.filename === "todo.md")?.content,
+    ).toBe("remote");
+    expect(explorer.selected()?.files.map((file) => file.filename)).toStrictEqual([
+      "notes.md",
+      "todo.md",
+    ]);
   });
 
   it("an incomplete list cannot establish that the name is free", async () => {
@@ -62,14 +67,6 @@ describe("adding a gist file", () => {
       /incomplete file list/,
     );
     expect(calls.filter((call) => call.method !== "GET")).toStrictEqual([]);
-  });
-
-  it("checks the name immediately before adding a new file", async () => {
-    const { explorer, calls } = await loadedExplorer();
-    await explorer.addFile("new", "todo.md", "local");
-    const requests = calls.filter((call) => call.path === "/gists/new");
-    expect(requests.map((call) => call.method)).toStrictEqual(["GET", "PATCH"]);
-    expect(calls.at(-1)?.body).toStrictEqual({ files: { "todo.md": { content: "local" } } });
   });
 });
 
@@ -114,8 +111,8 @@ describe("GistExplorer lists", () => {
   });
 
   it("a stale reload keeps renames, deletions and star changes in both lists", async () => {
-    const { explorer, resume } = pausedExplorer();
-    const gist = parseGistSummary(apiGist("new"));
+    const { explorer, calls, resume } = pausedExplorer();
+    const gist = parseGistSummary(apiGist("new", { files: { "plan.md": "x" } }));
     const other = parseGistSummary(apiGist("other", { owner: "you" }));
     explorer.owned = [gist, parseGistSummary(apiGist("old"))];
     explorer.starred = [other];
@@ -126,6 +123,9 @@ describe("GistExplorer lists", () => {
     await explorer.deleteGist("old");
     resume();
     await reload;
+    const rename = calls.find((call) => call.method === "PATCH");
+    expect(rename?.path).toBe("/gists/new");
+    expect(rename?.body).toStrictEqual({ files: { "plan.md": { filename: "renamed.md" } } });
     expect(explorer.owned?.map((item) => item.id)).toStrictEqual(["new"]);
     expect(explorer.starred).toStrictEqual(explorer.owned);
     expect(explorer.owned?.[0]?.files[0]?.filename).toBe("renamed.md");
@@ -150,10 +150,12 @@ describe("GistExplorer lists", () => {
     explorer.setFilter("public");
     expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["old"]);
     explorer.setFilter("all");
-    explorer.setQuery("plan");
+    explorer.setQuery("SECRET plan");
     expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["new"]);
+    explorer.setQuery("secret budget");
+    expect(explorer.rows()).toStrictEqual([]);
     explorer.setFilter("starred");
-    explorer.setQuery("");
+    explorer.setQuery("  ");
     expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["other"]);
   });
 
@@ -182,22 +184,11 @@ describe("GistExplorer lists", () => {
   });
 });
 
-describe("gistMatches", () => {
-  const gist = parseGistSummary(
-    apiGist("a", { description: "Wrenlo roadmap", files: { "plan.md": "" } }),
-  );
-
-  it("needs every word in the description or a file name", () => {
-    expect(gistMatches(gist, "wrenlo plan")).toBe(true);
-    expect(gistMatches(gist, "wrenlo budget")).toBe(false);
-    expect(gistMatches(gist, "  ")).toBe(true);
-  });
-});
-
 describe("GistExplorer details and changes", () => {
   it("loads a gist once and keeps it", async () => {
     const { explorer, calls } = await loadedExplorer();
     expect(explorer.detail("new").state).toBe("loading");
+    explorer.detail("new");
     await setImmediate();
     expect(explorer.detail("new").state).toBe("loaded");
     expect(calls.filter((call) => call.path === "/gists/new")).toHaveLength(1);
@@ -225,18 +216,25 @@ describe("GistExplorer details and changes", () => {
   ])("patches the file when GitHub returns %s", async (_version, baseUpdatedAt) => {
     const { explorer, calls } = await loadedExplorer((call) =>
       call.path === "/gists/new"
-        ? apiGist("new", { updatedAt: "2026-02-01T00:00:00Z" })
+        ? apiGist("new", { updatedAt: "2026-02-01T00:00:00Z", files: { "plan.md": "before" } })
         : standardResponses(call),
     );
     await explorer.saveFile("new", "plan.md", "mine", baseUpdatedAt);
-    const patch = calls.find((call) => call.method === "PATCH");
-    expect(patch?.body).toStrictEqual({ files: { "plan.md": { content: "mine" } } });
+    const requests = calls.filter((call) => call.path === "/gists/new");
+    expect(requests.map((call) => call.method)).toStrictEqual(["GET", "PATCH"]);
+    expect(requests[1]?.body).toStrictEqual({ files: { "plan.md": { content: "mine" } } });
   });
 
   it("deleting removes the gist from the lists", async () => {
-    const { explorer } = await loadedExplorer();
+    const { explorer, calls } = await loadedExplorer();
+    const gist = explorer.selected();
+    if (!gist) expect.fail("Missing gist");
+    await explorer.toggleStar(gist);
     await explorer.deleteGist("new");
+    expect(calls.at(-1)).toMatchObject({ method: "DELETE", path: "/gists/new" });
     expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["old"]);
+    explorer.setFilter("starred");
+    expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["other"]);
   });
 
   it("starring adds the gist to the starred list, and again removes it", async () => {
@@ -258,6 +256,7 @@ describe("GistExplorer details and changes", () => {
         : standardResponses(call),
     );
     explorer.setFilter("starred");
+    explorer.setQuery("other");
     await explorer.create({ description: "", public: false, files: { "a.md": "x" } });
     expect(explorer.filter).toBe("all");
     expect(explorer.selected()?.id).toBe("created");

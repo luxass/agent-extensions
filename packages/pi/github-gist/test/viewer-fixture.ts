@@ -47,7 +47,10 @@ export async function mountGistViewer(gh: ReturnType<typeof fakeGh>) {
     dispose: () => component.dispose(),
     closed: () => closed,
     press: (data: string) => component.handleInput(data),
-    writes: () => gh.calls.map((call) => call.method).filter((method) => method !== "GET"),
+    writes: () =>
+      gh.calls
+        .filter((call) => call.method !== "GET")
+        .map(({ method, path, body }) => ({ method, path, body })),
   };
 }
 
@@ -71,7 +74,7 @@ export async function reviewView() {
   viewer.view.review = {
     gistId: "open",
     filename: "a.txt",
-    before: "a",
+    before: "original",
     after: "edited",
     baseUpdatedAt: "2025-01-01T00:00:00Z",
     conflict: false,

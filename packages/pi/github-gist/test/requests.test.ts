@@ -16,7 +16,7 @@ async function explorerWithGist(content = "line\n") {
   const explorer = new GistExplorer(new GistClient(gh.run));
   explorer.detail(file.gistId);
   await setImmediate();
-  return explorer;
+  return { explorer, calls: gh.calls };
 }
 
 function fakeDialogs(answers: { input?: string; editor?: string }) {
@@ -28,7 +28,7 @@ function fakeDialogs(answers: { input?: string; editor?: string }) {
 }
 
 async function editFile(original: string, edited: string, review?: PendingEdit) {
-  const explorer = await explorerWithGist(original);
+  const { explorer } = await explorerWithGist(original);
   const view = createViewState();
   view.review = review;
   await runViewerRequest(fakeDialogs({ editor: edited }), explorer, view, {
@@ -99,37 +99,49 @@ describe("editing a file", () => {
   it("an empty file is refused", async () => {
     const view = await editFile("line\n", "  ");
     expect(view.notice?.kind).toBe("error");
+    expect(view.notice?.text).toMatch(/empty file/);
     expect(view.review).toBeUndefined();
   });
 });
 
 describe("other requests", () => {
   it("adding a file with an existing name stops before the editor", async () => {
-    const explorer = await explorerWithGist();
+    const { explorer, calls } = await explorerWithGist();
     const view = createViewState();
     const dialogs = fakeDialogs({ input: "notes.md" });
     await runViewerRequest(dialogs, explorer, view, { kind: "add-file", gistId: "g" });
     expect(view.notice?.text).toMatch(/already has/);
     expect(dialogs.input).toHaveBeenCalledOnce();
     expect(dialogs.editor).not.toHaveBeenCalled();
-    expect(dialogs.select).not.toHaveBeenCalled();
+    expect(calls.filter((call) => call.method !== "GET")).toStrictEqual([]);
     expect(view.task).toBeUndefined();
   });
 
   it("adding a file leaves a task that saves it", async () => {
-    const explorer = await explorerWithGist();
+    const { explorer, calls } = await explorerWithGist();
     const view = createViewState();
     const dialogs = fakeDialogs({ input: "todo.md", editor: "- [ ] ship" });
     await runViewerRequest(dialogs, explorer, view, { kind: "add-file", gistId: "g" });
     expect(view.task?.label).toBe("Adding todo.md…");
+    expect(calls.map((call) => call.method)).toStrictEqual(["GET"]);
+    await view.task?.run();
+    expect(calls.slice(1)).toMatchObject([
+      { method: "GET", path: "/gists/g" },
+      { method: "PATCH", path: "/gists/g" },
+    ]);
+    expect(calls[2]?.body).toStrictEqual({ files: { "todo.md": { content: "- [ ] ship" } } });
   });
 
   it("cancelling the new gist dialogs changes nothing", async () => {
-    const explorer = await explorerWithGist();
+    const gh = fakeGh(() => undefined);
+    const explorer = new GistExplorer(new GistClient(gh.run));
     const view = createViewState();
     const dialogs = fakeDialogs({ input: "About" });
     await runViewerRequest(dialogs, explorer, view, { kind: "new-gist" });
     expect(dialogs.select).toHaveBeenCalledOnce();
+    expect(dialogs.input).toHaveBeenCalledOnce();
+    expect(dialogs.editor).not.toHaveBeenCalled();
+    expect(gh.calls).toStrictEqual([]);
     expect(view.task).toBeUndefined();
     expect(view.notice).toBeUndefined();
   });
