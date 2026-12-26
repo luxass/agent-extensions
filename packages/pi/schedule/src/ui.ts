@@ -6,8 +6,9 @@ import type {
 import { Box, Spacer, Text } from "@earendil-works/pi-tui";
 
 import { isLateJob, type JobScheduler, type ScheduleDueDetails } from "./jobs.ts";
+import { pickScheduledJob } from "./schedule-picker.ts";
 import { formatScheduleDuration } from "./time.ts";
-import { scheduledJobLine, type JobSchedulerSource } from "./tools.ts";
+import type { JobSchedulerSource } from "./tools.ts";
 
 /** Key of the next-job countdown in the footer's status line. */
 export const SCHEDULE_STATUS = "schedule";
@@ -95,13 +96,16 @@ export function registerScheduleCommand(pi: ExtensionAPI, getScheduler: JobSched
         ctx.ui.notify("No jobs are scheduled.", "info");
         return;
       }
-      const now = Date.now();
-      const lines = jobs.map((job) => scheduledJobLine(job, now));
-      const choice = await ctx.ui.select("Scheduled jobs · choose one to cancel", lines);
-      const job = choice === undefined ? undefined : jobs[lines.indexOf(choice)];
-      if (!job) return;
-      const confirmed = await ctx.ui.confirm(`Cancel ${job.name}?`, job.prompt);
-      // The job can run or be cancelled while the dialog is open.
+      const job = await pickScheduledJob(ctx, jobs);
+      // A job can finish or be replaced while either dialog is open.
+      if (!job || scheduler.find(job.name)?.id !== job.id) return;
+      let message = job.prompt;
+      if (ctx.mode === "tui") {
+        if ("command" in job) message = "This stops the command and discards pending output.";
+        else if (job.every) message = "This cancels all future runs of this job.";
+        else message = "This prompt will not run.";
+      }
+      const confirmed = await ctx.ui.confirm(`Cancel ${job.name}?`, message);
       if (!confirmed || scheduler.find(job.name)?.id !== job.id) return;
       scheduler.cancel(job.name);
       ctx.ui.notify(`Cancelled ${job.name}.`, "info");

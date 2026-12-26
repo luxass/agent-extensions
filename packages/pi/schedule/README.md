@@ -49,7 +49,9 @@ To run an agent at a set time, put the agent in the prompt. With [`@luxass/pi-su
 | `/schedule` | List pending jobs and watches, then choose one to cancel.                            |
 | Footer      | Shows the next timer and the first watch, such as `⏰ standup in 12m · 👀 check-ci`. |
 
-You can also ask the model to list or cancel jobs.
+In the terminal, open `/schedule` and use ↑ and ↓ to preview a job. Press Space to read the full prompt and, for a watch, the full command. Use ↑ and ↓ or Page Up and Page Down to scroll. Press Esc to return to the list.
+
+To cancel a job, press Enter in the list and confirm. To close the list without cancelling a job, press Esc. You can also ask the model to list or cancel jobs.
 
 Timed jobs belong to the session. `/reload` and `/resume` keep them, and `/new` and `/fork` start without them. A job that came due while Pi was closed runs once when you open the session again, and its message says how late it is. If the job has `skip_if_late` and is later than that, it is skipped instead. Jobs run only in the interactive terminal and RPC mode. In print and JSON mode, a scheduled job waits for the next interactive run of the session.
 
