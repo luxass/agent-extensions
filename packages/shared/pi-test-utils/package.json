@@ -1,0 +1,23 @@
+{
+  "name": "@luxass/pi-test-utils",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Run Pi extension tests with isolated sessions and scripted model replies.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "catalog:pi",
+    "@earendil-works/pi-coding-agent": "catalog:pi",
+    "vitest": "catalog:testing"
+  }
+}
