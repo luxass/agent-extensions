@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import {
   formatScheduleDue,
@@ -22,92 +21,92 @@ function localTime(day: number, hours: number, minutes: number): number {
 }
 
 describe("parseScheduleDuration", () => {
-  test("reads one unit", () => {
-    assert.equal(parseScheduleDuration("90s"), 90 * SECOND);
-    assert.equal(parseScheduleDuration("20m"), 20 * MINUTE);
-    assert.equal(parseScheduleDuration("2h"), 2 * HOUR);
-    assert.equal(parseScheduleDuration("2d"), 2 * DAY);
+  it("reads one unit", () => {
+    expect(parseScheduleDuration("90s")).toBe(90 * SECOND);
+    expect(parseScheduleDuration("20m")).toBe(20 * MINUTE);
+    expect(parseScheduleDuration("2h")).toBe(2 * HOUR);
+    expect(parseScheduleDuration("2d")).toBe(2 * DAY);
   });
 
-  test("reads combined durations, with or without spaces", () => {
-    assert.equal(parseScheduleDuration("1h30m"), 90 * MINUTE);
-    assert.equal(parseScheduleDuration("1h 30m"), 90 * MINUTE);
-    assert.equal(parseScheduleDuration("1d2h3m4s"), DAY + 2 * HOUR + 3 * MINUTE + 4 * SECOND);
+  it("reads combined durations, with or without spaces", () => {
+    expect(parseScheduleDuration("1h30m")).toBe(90 * MINUTE);
+    expect(parseScheduleDuration("1h 30m")).toBe(90 * MINUTE);
+    expect(parseScheduleDuration("1d2h3m4s")).toBe(DAY + 2 * HOUR + 3 * MINUTE + 4 * SECOND);
   });
 
-  test("reads unit words and ignores case and outer spaces", () => {
-    assert.equal(parseScheduleDuration("30 minutes"), 30 * MINUTE);
-    assert.equal(parseScheduleDuration("2 days"), 2 * DAY);
-    assert.equal(parseScheduleDuration("2 hrs"), 2 * HOUR);
-    assert.equal(parseScheduleDuration(" 10M "), 10 * MINUTE);
+  it("reads unit words and ignores case and outer spaces", () => {
+    expect(parseScheduleDuration("30 minutes")).toBe(30 * MINUTE);
+    expect(parseScheduleDuration("2 days")).toBe(2 * DAY);
+    expect(parseScheduleDuration("2 hrs")).toBe(2 * HOUR);
+    expect(parseScheduleDuration(" 10M ")).toBe(10 * MINUTE);
   });
 
-  test("rejects anything that is not a positive whole duration", () => {
+  it("rejects anything that is not a positive whole duration", () => {
     for (const input of ["", "   ", "5", "m", "0m", "-5m", "1.5h", "1x", "1w", "in 5m", "5m!"]) {
-      assert.equal(parseScheduleDuration(input), undefined, JSON.stringify(input));
+      expect(parseScheduleDuration(input), JSON.stringify(input)).toBeUndefined();
     }
   });
 });
 
 describe("parseScheduleTime", () => {
-  test("reads a clock time later today", () => {
-    assert.equal(parseScheduleTime("18:00", NOW), localTime(3, 18, 0));
-    assert.equal(parseScheduleTime("23:59", NOW), localTime(3, 23, 59));
+  it("reads a clock time later today", () => {
+    expect(parseScheduleTime("18:00", NOW)).toBe(localTime(3, 18, 0));
+    expect(parseScheduleTime("23:59", NOW)).toBe(localTime(3, 23, 59));
   });
 
-  test("moves a clock time that has passed, or is now, to tomorrow", () => {
-    assert.equal(parseScheduleTime("09:00", NOW), localTime(4, 9, 0));
-    assert.equal(parseScheduleTime("9:05", NOW), localTime(4, 9, 5));
-    assert.equal(parseScheduleTime("16:40", NOW), localTime(4, 16, 40));
+  it("moves a clock time that has passed, or is now, to tomorrow", () => {
+    expect(parseScheduleTime("09:00", NOW)).toBe(localTime(4, 9, 0));
+    expect(parseScheduleTime("9:05", NOW)).toBe(localTime(4, 9, 5));
+    expect(parseScheduleTime("16:40", NOW)).toBe(localTime(4, 16, 40));
   });
 
-  test("reads ISO dates and times as local time unless they name a zone", () => {
-    assert.equal(parseScheduleTime("2026-12-24T09:00", NOW), localTime(24, 9, 0));
-    assert.equal(parseScheduleTime("2026-12-24 09:00", NOW), localTime(24, 9, 0));
-    assert.equal(parseScheduleTime("2026-12-24T09:00Z", NOW), Date.UTC(2026, 11, 24, 9, 0));
-    assert.equal(parseScheduleTime("2026-12-24T09:00+01:00", NOW), Date.UTC(2026, 11, 24, 8, 0));
+  it("reads ISO dates and times as local time unless they name a zone", () => {
+    expect(parseScheduleTime("2026-12-24T09:00", NOW)).toBe(localTime(24, 9, 0));
+    expect(parseScheduleTime("2026-12-24 09:00", NOW)).toBe(localTime(24, 9, 0));
+    expect(parseScheduleTime("2026-12-24T09:00Z", NOW)).toBe(Date.UTC(2026, 11, 24, 9, 0));
+    expect(parseScheduleTime("2026-12-24T09:00+01:00", NOW)).toBe(Date.UTC(2026, 11, 24, 8, 0));
   });
 
-  test("rejects other text", () => {
+  it("rejects other text", () => {
     for (const input of ["24:00", "12:60", "tomorrow", "2026-12-24", "18", "6pm", ""]) {
-      assert.equal(parseScheduleTime(input, NOW), undefined, JSON.stringify(input));
+      expect(parseScheduleTime(input, NOW), JSON.stringify(input)).toBeUndefined();
     }
   });
 });
 
 describe("formatScheduleDuration", () => {
-  test("rounds up by default, so a countdown never shows less than is left", () => {
-    assert.equal(formatScheduleDuration(0), "0s");
-    assert.equal(formatScheduleDuration(999), "1s");
-    assert.equal(formatScheduleDuration(45 * SECOND), "45s");
-    assert.equal(formatScheduleDuration(59 * SECOND + 1), "1m");
-    assert.equal(formatScheduleDuration(61 * SECOND), "2m");
-    assert.equal(formatScheduleDuration(HOUR), "1h");
-    assert.equal(formatScheduleDuration(HOUR + MINUTE), "1h 1m");
-    assert.equal(formatScheduleDuration(DAY), "1d");
-    assert.equal(formatScheduleDuration(2 * DAY + 3 * HOUR), "2d 3h");
+  it("rounds up by default, so a countdown never shows less than is left", () => {
+    expect(formatScheduleDuration(0)).toBe("0s");
+    expect(formatScheduleDuration(999)).toBe("1s");
+    expect(formatScheduleDuration(45 * SECOND)).toBe("45s");
+    expect(formatScheduleDuration(59 * SECOND + 1)).toBe("1m");
+    expect(formatScheduleDuration(61 * SECOND)).toBe("2m");
+    expect(formatScheduleDuration(HOUR)).toBe("1h");
+    expect(formatScheduleDuration(HOUR + MINUTE)).toBe("1h 1m");
+    expect(formatScheduleDuration(DAY)).toBe("1d");
+    expect(formatScheduleDuration(2 * DAY + 3 * HOUR)).toBe("2d 3h");
   });
 
-  test("rounds down for time that has passed", () => {
-    assert.equal(formatScheduleDuration(75 * SECOND, "down"), "1m");
-    assert.equal(formatScheduleDuration(59 * SECOND + 999, "down"), "59s");
-    assert.equal(formatScheduleDuration(HOUR + 90 * SECOND, "down"), "1h 1m");
+  it("rounds down for time that has passed", () => {
+    expect(formatScheduleDuration(75 * SECOND, "down")).toBe("1m");
+    expect(formatScheduleDuration(59 * SECOND + 999, "down")).toBe("59s");
+    expect(formatScheduleDuration(HOUR + 90 * SECOND, "down")).toBe("1h 1m");
   });
 
-  test("shows no negative time", () => {
-    assert.equal(formatScheduleDuration(-5 * SECOND), "0s");
+  it("shows no negative time", () => {
+    expect(formatScheduleDuration(-5 * SECOND)).toBe("0s");
   });
 });
 
 describe("formatScheduleTime and formatScheduleDue", () => {
-  test("shows only the clock for today, and the date for other days", () => {
-    assert.equal(formatScheduleTime(localTime(3, 18, 5), NOW), "18:05");
-    assert.equal(formatScheduleTime(localTime(24, 9, 0), NOW), "2026-12-24 09:00");
+  it("shows only the clock for today, and the date for other days", () => {
+    expect(formatScheduleTime(localTime(3, 18, 5), NOW)).toBe("18:05");
+    expect(formatScheduleTime(localTime(24, 9, 0), NOW)).toBe("2026-12-24 09:00");
   });
 
-  test("adds the time left, or says due once the time has passed", () => {
-    assert.equal(formatScheduleDue(localTime(3, 17, 0), NOW), "17:00 (in 20m)");
-    assert.equal(formatScheduleDue(NOW, NOW), "due");
-    assert.equal(formatScheduleDue(NOW - MINUTE, NOW), "due");
+  it("adds the time left, or says due once the time has passed", () => {
+    expect(formatScheduleDue(localTime(3, 17, 0), NOW)).toBe("17:00 (in 20m)");
+    expect(formatScheduleDue(NOW, NOW)).toBe("due");
+    expect(formatScheduleDue(NOW - MINUTE, NOW)).toBe("due");
   });
 });

@@ -29,11 +29,12 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test test/watches.test.ts && vitest run test/jobs.test.ts test/time.test.ts test/tools.test.ts test/ui.test.ts"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "catalog:pi",
-    "@earendil-works/pi-tui": "catalog:pi"
+    "@earendil-works/pi-tui": "catalog:pi",
+    "vitest": "catalog:testing"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
