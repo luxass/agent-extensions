@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildSkillBlock,
@@ -17,78 +17,57 @@ const commit = skill("commit");
 const ghStack = skill("gh-stack");
 const knownSkills = [github, commit, ghStack];
 
-function mentionedNames(text: string): string[] {
-  return findMentionedSkills(text, knownSkills).map((found) => found.name);
-}
-
 describe("findMentionedSkills", () => {
-  it("finds a mention at the start, in the middle, and at the end", () => {
-    expect(mentionedNames("/skill:github open a PR")).toStrictEqual(["skill:github"]);
-    expect(mentionedNames("Open a PR with /skill:github and keep it short")).toStrictEqual([
-      "skill:github",
-    ]);
-    expect(mentionedNames("Open a PR with /skill:github")).toStrictEqual(["skill:github"]);
-  });
-
-  it("finds mentions on later lines", () => {
-    expect(mentionedNames("First line\n/skill:commit please")).toStrictEqual(["skill:commit"]);
+  it("finds known mentions at word boundaries outside code", () => {
+    for (const [text, expected] of [
+      ["/skill:github open a PR", github],
+      ["Open a PR with /skill:github and keep it short", github],
+      ["Open a PR with /skill:github", github],
+      ["First line\n/skill:commit please", commit],
+      ["Use /skill:unknown and /skill:github", github],
+      ["Run `/skill:github` and /skill:commit", commit],
+      ["Before /skill:commit\n```\n/skill:github\n```\nAfter", commit],
+      ["(see /skill:gh-stack)", ghStack],
+    ] as const) {
+      expect(findMentionedSkills(text, knownSkills), text).toStrictEqual([expected]);
+    }
   });
 
   it("returns several skills once each, in order of first mention", () => {
-    expect(
-      mentionedNames(
-        "Use /skill:commit, then /skill:github. Again /skill:commit and /skill:github",
-      ),
-    ).toStrictEqual(["skill:commit", "skill:github"]);
-  });
-
-  it("ignores unknown skill names", () => {
-    expect(mentionedNames("Use /skill:unknown and /skill:github")).toStrictEqual(["skill:github"]);
-    expect(mentionedNames("Use /skill:unknown")).toStrictEqual([]);
-  });
-
-  it("ignores mentions inside inline code", () => {
-    expect(mentionedNames("Run `/skill:github` and /skill:commit")).toStrictEqual(["skill:commit"]);
-    expect(mentionedNames("Run ``x /skill:github y`` now")).toStrictEqual([]);
-  });
-
-  it("ignores mentions inside fenced code blocks", () => {
-    const text = ["Before /skill:commit", "```", "/skill:github", "```", "After"].join("\n");
-    expect(mentionedNames(text)).toStrictEqual(["skill:commit"]);
+    const text = "Use /skill:commit, then /skill:github. Again /skill:commit and /skill:github";
+    expect(findMentionedSkills(text, knownSkills)).toStrictEqual([commit, github]);
   });
 
   it("ends a name at punctuation", () => {
     for (const punctuation of [",", ".", "!", "?", ";", ":", ")", "]", "}"]) {
-      expect(
-        mentionedNames(`Use /skill:github${punctuation} then stop`),
-        `punctuation ${punctuation}`,
-      ).toStrictEqual(["skill:github"]);
+      const text = `Use /skill:github${punctuation} then stop`;
+      expect(findMentionedSkills(text, knownSkills), text).toStrictEqual([github]);
     }
-    expect(mentionedNames("(see /skill:gh-stack)")).toStrictEqual(["skill:gh-stack"]);
   });
 
-  it("does not match a longer or different name that starts with a known one", () => {
-    expect(mentionedNames("Use /skill:github-extra")).toStrictEqual([]);
-    expect(mentionedNames("Use /skill:github/path")).toStrictEqual([]);
-    expect(mentionedNames("Use /skill:GitHub")).toStrictEqual([]);
-  });
-
-  it("needs whitespace or the start of the text before the slash", () => {
-    expect(mentionedNames("https://x.dev/skill:github")).toStrictEqual([]);
-    expect(mentionedNames("use(/skill:github)")).toStrictEqual([]);
-  });
-
-  it("returns nothing for prompts without mentions", () => {
-    expect(mentionedNames("Just a normal prompt about skills.")).toStrictEqual([]);
-    expect(mentionedNames("")).toStrictEqual([]);
+  it("ignores unknown names, code, paths and prompts without mentions", () => {
+    for (const text of [
+      "Use /skill:unknown",
+      "Run ``x /skill:github y`` now",
+      "Use /skill:github-extra",
+      "Use /skill:github/path",
+      "Use /skill:GitHub",
+      "https://x.dev/skill:github",
+      "use(/skill:github)",
+      "Just a normal prompt about skills.",
+      "",
+    ]) {
+      expect(findMentionedSkills(text, knownSkills), JSON.stringify(text)).toStrictEqual([]);
+    }
   });
 });
 
 describe("findPartialMention", () => {
-  it("finds a partial mention after a mid-prompt slash", () => {
-    expect(findPartialMention(["use /"], 0, 5)).toBe("/");
-    expect(findPartialMention(["use /sk"], 0, 7)).toBe("/sk");
-    expect(findPartialMention(["use /skill:gi"], 0, 13)).toBe("/skill:gi");
+  it("finds partial mentions after a mid-prompt slash", () => {
+    for (const mention of ["/", "/sk", "/skill:gi"]) {
+      const text = `use ${mention}`;
+      expect(findPartialMention([text], 0, text.length), text).toBe(mention);
+    }
   });
 
   it("uses only the text before the cursor", () => {
@@ -100,17 +79,10 @@ describe("findPartialMention", () => {
     expect(findPartialMention(["first", "/sk"], 1, 3)).toBe("/sk");
   });
 
-  it("leaves a slash at the start of the message to Pi", () => {
-    expect(findPartialMention(["/skill:gi"], 0, 9)).toBeUndefined();
-    expect(findPartialMention(["/"], 0, 1)).toBeUndefined();
-  });
-
-  it("ignores slash commands that are not skills", () => {
-    expect(findPartialMention(["use /model"], 0, 10)).toBeUndefined();
-  });
-
-  it("ignores a slash that does not follow whitespace", () => {
-    expect(findPartialMention(["path/to/"], 0, 8)).toBeUndefined();
+  it("leaves leading slashes, other commands and paths to Pi", () => {
+    for (const text of ["/skill:gi", "/", "use /model", "path/to/"]) {
+      expect(findPartialMention([text], 0, text.length), text).toBeUndefined();
+    }
   });
 
   it("ignores mentions inside code", () => {
@@ -122,26 +94,19 @@ describe("findPartialMention", () => {
   });
 });
 
-describe("hideCode", () => {
-  it("replaces code with spaces and keeps offsets and newlines", () => {
-    expect(hideCode("run `/skill:a` now")).toBe("run            now");
-    expect(hideCode("run `/skill:a")).toBe("run          ");
-    expect(hideCode("a\n```\nx\n```\nb")).toBe("a\n   \n \n   \nb");
-  });
-
-  it("leaves text without code unchanged", () => {
-    expect(hideCode("plain /skill:a")).toBe("plain /skill:a");
-  });
+it("hideCode replaces code with spaces and preserves offsets and newlines", () => {
+  expect(hideCode("run `/skill:a` now")).toBe("run            now");
+  expect(hideCode("run `/skill:a")).toBe("run          ");
+  expect(hideCode("a\n```\nx\n```\nb")).toBe("a\n   \n \n   \nb");
+  expect(hideCode("plain /skill:a")).toBe("plain /skill:a");
 });
-
-async function readInstructions(path: string): Promise<string> {
-  expect(path).toBe(github.sourceInfo.path);
-  return "\nGitHub instructions.\n";
-}
 
 describe("buildSkillBlock", () => {
   it("formats one skill", async () => {
-    expect(await buildSkillBlock([github], readInstructions)).toBe(
+    const readInstructions = vi.fn(async () => "\nGitHub instructions.\n");
+    const block = await buildSkillBlock([github], readInstructions);
+    expect(readInstructions).toHaveBeenCalledExactlyOnceWith(github.sourceInfo.path);
+    expect(block).toBe(
       [
         '<skill name="github" location="/skills/github/SKILL.md">',
         "# Skill: github",
@@ -155,6 +120,6 @@ describe("buildSkillBlock", () => {
   });
 
   it("rejects without skills", async () => {
-    await expect(buildSkillBlock([], readInstructions)).rejects.toThrow(/at least one skill/);
+    await expect(buildSkillBlock([], async () => "")).rejects.toThrow(/at least one skill/);
   });
 });
