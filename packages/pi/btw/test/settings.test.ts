@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import { getBtwModel, type BtwModelDefaults } from "../src/settings.ts";
 import {
@@ -22,53 +21,53 @@ function select(btw: Record<string, unknown> | undefined, defaults = DEFAULTS) {
 }
 
 describe("btw.model", () => {
-  test("unset uses the main chat's model and thinking level", () => {
-    assert.deepEqual(select(undefined), {
+  it("unset uses the main chat's model and thinking level", () => {
+    expect(select(undefined)).toStrictEqual({
       model: MAIN_MODEL,
       thinkingLevel: "medium",
       warnings: [],
     });
-    assert.deepEqual(select({ tools: ["read"] }).model, MAIN_MODEL);
+    expect(select({ tools: ["read"] }).model).toStrictEqual(MAIN_MODEL);
   });
 
-  test("unset with no main model leaves the choice to Pi", () => {
-    assert.deepEqual(select(undefined, { ...DEFAULTS, mainModel: undefined }), {
+  it("unset with no main model leaves the choice to Pi", () => {
+    expect(select(undefined, { ...DEFAULTS, mainModel: undefined })).toStrictEqual({
       model: undefined,
       thinkingLevel: "medium",
       warnings: [],
     });
   });
 
-  test("provider/modelId selects that model", () => {
-    assert.deepEqual(select({ model: "openai/gpt-side" }), {
+  it("provider/modelId selects that model", () => {
+    expect(select({ model: "openai/gpt-side" })).toStrictEqual({
       model: SIDE_MODEL,
       thinkingLevel: "medium",
       warnings: [],
     });
   });
 
-  test("the provider ends at the first slash, so model ids can contain slashes", () => {
-    assert.equal(select({ model: "openrouter/qwen/qwen3-coder" }).model, SLASHED_MODEL);
+  it("the provider ends at the first slash, so model ids can contain slashes", () => {
+    expect(select({ model: "openrouter/qwen/qwen3-coder" }).model).toBe(SLASHED_MODEL);
   });
 
-  test("an unknown model warns and falls back to the main chat's model", () => {
-    assert.deepEqual(select({ model: "openai/gpt-9" }), {
+  it("an unknown model warns and falls back to the main chat's model", () => {
+    expect(select({ model: "openai/gpt-9" })).toStrictEqual({
       model: MAIN_MODEL,
       thinkingLevel: "medium",
       warnings: ["Ignoring btw.model, no such model: openai/gpt-9"],
     });
   });
 
-  test("a model whose provider has no credentials warns and falls back", () => {
-    assert.equal(fakeModelRegistry.find("google", "gemini-no-auth"), NO_AUTH_MODEL);
-    assert.deepEqual(select({ model: "google/gemini-no-auth" }), {
+  it("a model whose provider has no credentials warns and falls back", () => {
+    expect(fakeModelRegistry.find("google", "gemini-no-auth")).toBe(NO_AUTH_MODEL);
+    expect(select({ model: "google/gemini-no-auth" })).toStrictEqual({
       model: MAIN_MODEL,
       thinkingLevel: "medium",
       warnings: ["Ignoring btw.model, provider has no credentials: google/gemini-no-auth"],
     });
   });
 
-  test("a value that is not provider/modelId warns and falls back", () => {
+  it("a value that is not provider/modelId warns and falls back", () => {
     for (const [value, shown] of [
       ["gpt-side", "gpt-side"],
       ["openai/", "openai/"],
@@ -76,7 +75,7 @@ describe("btw.model", () => {
       [42, "42"],
       [{ provider: "openai" }, '{"provider":"openai"}'],
     ] as const) {
-      assert.deepEqual(select({ model: value }), {
+      expect(select({ model: value })).toStrictEqual({
         model: MAIN_MODEL,
         thinkingLevel: "medium",
         warnings: [`Ignoring btw.model, expected "provider/modelId": ${shown}`],
@@ -86,44 +85,44 @@ describe("btw.model", () => {
 });
 
 describe("btw.thinking", () => {
-  test("a valid level replaces the main chat's level", () => {
-    assert.deepEqual(select({ thinking: "high" }), {
+  it("a valid level replaces the main chat's level", () => {
+    expect(select({ thinking: "high" })).toStrictEqual({
       model: MAIN_MODEL,
       thinkingLevel: "high",
       warnings: [],
     });
-    assert.equal(select({ thinking: "off" }).thinkingLevel, "off");
+    expect(select({ thinking: "off" }).thinkingLevel).toBe("off");
   });
 
-  test("an invalid level warns and keeps the main chat's level", () => {
-    assert.deepEqual(select({ thinking: "huge" }), {
+  it("an invalid level warns and keeps the main chat's level", () => {
+    expect(select({ thinking: "huge" })).toStrictEqual({
       model: MAIN_MODEL,
       thinkingLevel: "medium",
       warnings: [
         "Ignoring btw.thinking, expected one of off, minimal, low, medium, high, xhigh, max: huge",
       ],
     });
-    assert.deepEqual(select({ thinking: true }).warnings, [
+    expect(select({ thinking: true }).warnings).toStrictEqual([
       "Ignoring btw.thinking, expected one of off, minimal, low, medium, high, xhigh, max: true",
     ]);
   });
 
-  test("a model without thinking support turns thinking off, as Pi does", () => {
-    assert.deepEqual(select({ model: "openai/gpt-plain", thinking: "high" }), {
+  it("a model without thinking support turns thinking off, as Pi does", () => {
+    expect(select({ model: "openai/gpt-plain", thinking: "high" })).toStrictEqual({
       model: PLAIN_MODEL,
       thinkingLevel: "off",
       warnings: [],
     });
-    assert.equal(select({ model: "openai/gpt-plain" }).thinkingLevel, "off");
+    expect(select({ model: "openai/gpt-plain" }).thinkingLevel).toBe("off");
   });
 
-  test("a level the model lacks is clamped to one it supports", () => {
+  it("a level the model lacks is clamped to one it supports", () => {
     // Without a thinkingLevelMap entry, Pi treats xhigh as unsupported and clamps down to high.
-    assert.equal(select({ thinking: "xhigh" }).thinkingLevel, "high");
+    expect(select({ thinking: "xhigh" }).thinkingLevel).toBe("high");
   });
 
-  test("both settings can be invalid at once", () => {
-    assert.deepEqual(select({ model: "nope", thinking: "nope" }).warnings, [
+  it("both settings can be invalid at once", () => {
+    expect(select({ model: "nope", thinking: "nope" }).warnings).toStrictEqual([
       'Ignoring btw.model, expected "provider/modelId": nope',
       "Ignoring btw.thinking, expected one of off, minimal, low, medium, high, xhigh, max: nope",
     ]);

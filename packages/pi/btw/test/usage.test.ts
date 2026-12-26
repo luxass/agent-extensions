@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { summarize } from "../src/session.ts";
 import { recordBtwUsage } from "../src/usage.ts";
@@ -40,7 +38,7 @@ function fakeSummaryContext(response: AssistantMessage): Pick<ExtensionContext, 
   };
 }
 
-test("side replies report actual model usage, including tool calls and interrupted replies", () => {
+it("side replies report actual model usage, including tool calls and interrupted replies", () => {
   const { host, records } = fakeUsageHost();
   const toolRound: AssistantMessage = { ...ANSWER, stopReason: "toolUse" };
   const interrupted: AssistantMessage = {
@@ -52,8 +50,7 @@ test("side replies report actual model usage, including tool calls and interrupt
   recordBtwUsage(host, toolRound, "Side question");
   recordBtwUsage(host, interrupted, "Side question");
 
-  assert.deepEqual(
-    records,
+  expect(records).toStrictEqual(
     [toolRound, interrupted].map((message) => ({
       kind: "btw",
       provider: message.provider,
@@ -64,7 +61,7 @@ test("side replies report actual model usage, including tool calls and interrupt
   );
 });
 
-test("empty failures produce no usage entry and older Pi versions still work", () => {
+it("empty failures produce no usage entry and older Pi versions still work", () => {
   const { host, records } = fakeUsageHost();
   recordBtwUsage(
     host,
@@ -82,11 +79,11 @@ test("empty failures produce no usage entry and older Pi versions still work", (
     },
     "Side question",
   );
-  assert.deepEqual(records, []);
-  assert.doesNotThrow(() => recordBtwUsage({} as ExtensionAPI, ANSWER, "Side question"));
+  expect(records).toStrictEqual([]);
+  expect(() => recordBtwUsage({} as ExtensionAPI, ANSWER, "Side question")).not.toThrow();
 });
 
-test("summary requests report their usage but do not report the old thread again", async () => {
+it("summary requests report their usage but do not report the old thread again", async () => {
   const { host, records } = fakeUsageHost();
   const summary = await summarize(
     fakeSummaryContext(ANSWER),
@@ -95,8 +92,8 @@ test("summary requests report their usage but do not report the old thread again
     (response) => recordBtwUsage(host, response, "Summary"),
   );
 
-  assert.equal(summary, "A short summary.");
-  assert.deepEqual(records, [
+  expect(summary).toBe("A short summary.");
+  expect(records).toStrictEqual([
     {
       kind: "btw",
       provider: ANSWER.provider,
@@ -107,15 +104,14 @@ test("summary requests report their usage but do not report the old thread again
   ]);
 });
 
-test("a failed summary reports usage before returning the error", async () => {
+it("a failed summary reports usage before returning the error", async () => {
   const { host, records } = fakeUsageHost();
   const response: AssistantMessage = { ...ANSWER, stopReason: "error", errorMessage: "Stopped" };
 
-  await assert.rejects(
+  await expect(
     summarize(fakeSummaryContext(response), SIDE_MODEL, [], (message) => {
       recordBtwUsage(host, message, "Summary");
     }),
-    /Stopped/,
-  );
-  assert.equal(records.length, 1);
+  ).rejects.toThrow(/Stopped/);
+  expect(records).toHaveLength(1);
 });
