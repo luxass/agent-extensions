@@ -326,6 +326,10 @@ importers:
       typebox:
         specifier: catalog:schema
         version: 1.4.7
+    devDependencies:
+      vitest:
+        specifier: catalog:testing
+        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@26.6.6)(vite@8.4.4(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
 
   packages/pi/background-compaction:
     devDependencies:

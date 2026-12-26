@@ -35,13 +35,16 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "vitest run"
   },
   "dependencies": {
     "@luxass/agent-voice": "catalog:voice",
     "@opencode/plugin": "catalog:opencode",
     "@opentui/solid": "catalog:opencode",
     "typebox": "catalog:schema"
+  },
+  "devDependencies": {
+    "vitest": "catalog:testing"
   },
   "engines": {
     "node": ">=24"
