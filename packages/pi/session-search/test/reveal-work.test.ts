@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import type { SearchHit } from "../src/hits.ts";
 import { buildRevealTarget } from "../src/open-match.ts";
@@ -64,8 +63,8 @@ describe("finding a message in the transcript", () => {
         { text: "third needle", occurrence: 0, occurrenceInMessage: 0 },
       ],
     };
-    assert.deepEqual(locateTarget(rows, undefined, target), { row: 500 });
-    assert.equal(reads(), transcript.length);
+    expect(locateTarget(rows, undefined, target)).toStrictEqual({ row: 500 });
+    expect(reads()).toBe(transcript.length);
   });
 });
 
@@ -90,18 +89,18 @@ describe("building a reveal target", () => {
     entries.push(userEntry("last", parent, text));
 
     const target = buildRevealTarget(entries, userHit("last", text), "retry");
-    assert.ok(target !== undefined);
-    assert.equal(messageReads, 0, "earlier messages are not read before a reveal needs them");
-    assert.deepEqual(target.identity, { messageId: "last" });
+    if (target === undefined) expect.fail("Missing target");
+    expect(messageReads, "earlier messages are not read before a reveal needs them").toBe(0);
+    expect(target.identity).toStrictEqual({ messageId: "last" });
 
     // The text search behind a failed identity lookup reads them, once.
-    assert.equal(target.needles[0]?.text, "retry loop backs off");
-    assert.equal(target.needles[0]?.occurrence, 0);
-    assert.equal(target.needles[1]?.text, "Last: the retry loop backs off");
-    assert.equal(target.needles[1]?.occurrence, 0);
+    expect(target.needles[0]?.text).toBe("retry loop backs off");
+    expect(target.needles[0]?.occurrence).toBe(0);
+    expect(target.needles[1]?.text).toBe("Last: the retry loop backs off");
+    expect(target.needles[1]?.occurrence).toBe(0);
     const reads = messageReads;
-    assert.ok(reads > 0);
-    assert.equal(target.needles[0]?.occurrence, 0);
-    assert.equal(messageReads, reads, "the counts are kept");
+    expect(reads).toBeGreaterThan(0);
+    expect(target.needles[0]?.occurrence).toBe(0);
+    expect(messageReads, "the counts are kept").toBe(reads);
   });
 });
