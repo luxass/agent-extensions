@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, afterEach, before, describe, mock, test } from "node:test";
 
 import type {
   ExtensionAPI,
@@ -10,6 +8,7 @@ import type {
   ProviderConfig,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import crow from "../src/relay/crow/index.ts";
 
@@ -33,23 +32,22 @@ interface FakeCrowHost {
 }
 
 let agentDir: string;
-const savedEnv = { ...process.env };
 
-before(() => {
+beforeAll(() => {
   agentDir = mkdtempSync(join(tmpdir(), "crow-session-start-"));
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  process.env.CLIPROXYAPI_BASE_URL = "http://127.0.0.1:9";
-  process.env.CLIPROXYAPI_API_KEY = "test-key";
-  delete process.env.PI_OFFLINE;
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  vi.stubEnv("CLIPROXYAPI_BASE_URL", "http://127.0.0.1:9");
+  vi.stubEnv("CLIPROXYAPI_API_KEY", "test-key");
+  vi.stubEnv("PI_OFFLINE", undefined);
 });
 
-after(() => {
-  process.env = savedEnv;
+afterAll(() => {
+  vi.unstubAllEnvs();
   rmSync(agentDir, { recursive: true, force: true });
 });
 
 afterEach(() => {
-  mock.restoreAll();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -121,7 +119,7 @@ async function loadCrow(refresh: () => Promise<RefreshResult>): Promise<FakeCrow
 
 function captureStderr(): string[] {
   const lines: string[] = [];
-  mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
+  vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
     lines.push(String(chunk));
     return true;
   });
@@ -139,47 +137,47 @@ const neverSettles = () => new Promise<RefreshResult>(() => {});
 
 describe("crow session_start", () => {
   for (const reason of ["new", "resume", "fork", "reload"] as const) {
-    test(`does not wait for the model refresh on ${reason}`, async () => {
+    it(`does not wait for the model refresh on ${reason}`, async () => {
       const host = await loadCrow(neverSettles);
 
-      assert.equal(await host.startSession(reason, "tui"), "settled");
-      assert.deepEqual(host.refreshCalls, [{ allowNetwork: true, providers: ["crow"] }]);
+      expect(await host.startSession(reason, "tui")).toBe("settled");
+      expect(host.refreshCalls).toStrictEqual([{ allowNetwork: true, providers: ["crow"] }]);
       await host.shutdown();
     });
   }
 
-  test("refreshes in the background on startup without Pi's interactive refresh", async () => {
+  it("refreshes in the background on startup without Pi's interactive refresh", async () => {
     for (const mode of ["print", "json", "rpc"] as const) {
       const host = await loadCrow(neverSettles);
 
-      assert.equal(await host.startSession("startup", mode), "settled");
-      assert.deepEqual(host.refreshCalls, [{ allowNetwork: true, providers: ["crow"] }]);
+      expect(await host.startSession("startup", mode)).toBe("settled");
+      expect(host.refreshCalls).toStrictEqual([{ allowNetwork: true, providers: ["crow"] }]);
       await host.shutdown();
     }
   });
 
-  test("leaves the refresh to Pi after an interactive startup", async () => {
+  it("leaves the refresh to Pi after an interactive startup", async () => {
     const host = await loadCrow(neverSettles);
 
-    assert.equal(await host.startSession("startup", "tui"), "settled");
-    assert.deepEqual(host.refreshCalls, []);
+    expect(await host.startSession("startup", "tui")).toBe("settled");
+    expect(host.refreshCalls).toStrictEqual([]);
     await host.shutdown();
   });
 
-  test("refreshes on an interactive startup when Pi is offline", async () => {
+  it("refreshes on an interactive startup when Pi is offline", async () => {
     process.env.PI_OFFLINE = "1";
     try {
       const host = await loadCrow(neverSettles);
 
-      assert.equal(await host.startSession("startup", "tui"), "settled");
-      assert.equal(host.refreshCalls.length, 1);
+      expect(await host.startSession("startup", "tui")).toBe("settled");
+      expect(host.refreshCalls).toHaveLength(1);
       await host.shutdown();
     } finally {
       delete process.env.PI_OFFLINE;
     }
   });
 
-  test("still reports a failed refresh", async () => {
+  it("still reports a failed refresh", async () => {
     let resolveRefresh!: (result: RefreshResult) => void;
     const host = await loadCrow(
       () =>
@@ -189,19 +187,21 @@ describe("crow session_start", () => {
     );
     const stderr = captureStderr();
 
-    assert.equal(await host.startSession("new", "tui"), "settled");
+    expect(await host.startSession("new", "tui")).toBe("settled");
     resolveRefresh({ aborted: false, errors: new Map([["crow", new Error("proxy is down")]]) });
     await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(refreshWarnings(stderr), [
+    expect(refreshWarnings(stderr)).toStrictEqual([
       "failed to refresh models (proxy is down); keeping Pi's stored catalog.",
     ]);
     await host.shutdown();
   });
 
-  test("reports a failure of Pi's first refresh after an interactive startup", async () => {
+  it("reports a failure of Pi's first refresh after an interactive startup", async () => {
     const host = await loadCrow(neverSettles);
-    mock.method(globalThis, "fetch", () => Promise.reject(new Error("connection refused")));
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.reject(new Error("connection refused")),
+    );
 
     await host.startSession("startup", "tui");
     const stderr = captureStderr();
@@ -212,11 +212,11 @@ describe("crow session_start", () => {
       publish: async () => true,
     } as unknown as Parameters<RefreshModels>[0];
 
-    await assert.rejects(host.refreshModels(refreshContext), /connection refused/);
+    await expect(host.refreshModels(refreshContext)).rejects.toThrow(/connection refused/);
     // Later refreshes report their own failures, as the model selector does.
-    await assert.rejects(host.refreshModels(refreshContext), /connection refused/);
+    await expect(host.refreshModels(refreshContext)).rejects.toThrow(/connection refused/);
 
-    assert.deepEqual(refreshWarnings(stderr), [
+    expect(refreshWarnings(stderr)).toStrictEqual([
       "failed to refresh models (connection refused); keeping Pi's stored catalog.",
     ]);
     await host.shutdown();

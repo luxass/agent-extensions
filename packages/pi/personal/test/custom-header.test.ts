@@ -1,5 +1,3 @@
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 
 import type {
@@ -16,6 +14,7 @@ import {
   setKeybindings,
   TUI_KEYBINDINGS,
 } from "@earendil-works/pi-tui";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import customHeader, { HEADER_COMMANDS, renderHeader } from "../src/custom-header.ts";
 
@@ -162,17 +161,17 @@ afterEach(() => {
 });
 
 describe("custom header", () => {
-  test("renders what renderHeader returns", async () => {
+  it("renders what renderHeader returns", async () => {
     const host = createHost(countingTheme().theme);
     await host.startSession();
     const header = installedHeader(host);
 
     for (const width of [200, 88, 63, 43, 23, 10]) {
-      assert.deepEqual(header.render(width), expectedHeader(host, width), `width ${width}`);
+      expect(header.render(width), `width ${width}`).toStrictEqual(expectedHeader(host, width));
     }
   });
 
-  test("repeated renders style nothing and look up commands once a session", async () => {
+  it("repeated renders style nothing and look up commands once a session", async () => {
     const counter = countingTheme();
     const host = createHost(counter.theme);
     await host.startSession();
@@ -180,16 +179,18 @@ describe("custom header", () => {
 
     const first = header.render(120);
     const callsForFirstRender = counter.calls();
-    assert.ok(callsForFirstRender > 10, `first render made ${callsForFirstRender} calls`);
+    expect(callsForFirstRender, `first render made ${callsForFirstRender} calls`).toBeGreaterThan(
+      10,
+    );
     for (let frame = 0; frame < 50; frame++) {
-      assert.deepEqual(header.render(120), first);
+      expect(header.render(120)).toStrictEqual(first);
     }
 
-    assert.equal(counter.calls(), callsForFirstRender);
-    assert.equal(host.getCommandsCalls, 1);
+    expect(counter.calls()).toBe(callsForFirstRender);
+    expect(host.getCommandsCalls).toBe(1);
   });
 
-  test("rebuilds when the width, model, thinking level, or key binding changes", async () => {
+  it("rebuilds when the width, model, thinking level, or key binding changes", async () => {
     const counter = countingTheme();
     const host = createHost(counter.theme);
     await host.startSession();
@@ -210,12 +211,12 @@ describe("custom header", () => {
       if (name === "width") width = 100;
       change();
       const before = counter.calls();
-      assert.deepEqual(header.render(width), expectedHeader(host, width, thinkingKey), name);
-      assert.ok(counter.calls() > before, `${name} did not rebuild the header`);
+      expect(header.render(width), name).toStrictEqual(expectedHeader(host, width, thinkingKey));
+      expect(counter.calls(), `${name} did not rebuild the header`).toBeGreaterThan(before);
     }
   });
 
-  test("invalidate() rebuilds the header, as a theme change does", async () => {
+  it("invalidate() rebuilds the header, as a theme change does", async () => {
     const counter = countingTheme();
     const host = createHost(counter.theme);
     await host.startSession();
@@ -224,22 +225,22 @@ describe("custom header", () => {
 
     header.invalidate();
     const before = counter.calls();
-    assert.deepEqual(header.render(120), expectedHeader(host, 120));
-    assert.ok(counter.calls() > before);
+    expect(header.render(120)).toStrictEqual(expectedHeader(host, 120));
+    expect(counter.calls()).toBeGreaterThan(before);
   });
 
-  test("looks up commands again on the next session start", async () => {
+  it("looks up commands again on the next session start", async () => {
     const host = createHost(countingTheme().theme);
     await host.startSession();
-    assert.ok(installedHeader(host).render(120).join("\n").includes("/resources"));
+    expect(installedHeader(host).render(120).join("\n")).toContain("/resources");
 
     host.commands = [];
     await host.startSession();
-    assert.ok(!installedHeader(host).render(120).join("\n").includes("/resources"));
-    assert.equal(host.getCommandsCalls, 2);
+    expect(installedHeader(host).render(120).join("\n").includes("/resources")).toBeFalsy();
+    expect(host.getCommandsCalls).toBe(2);
   });
 
-  test("shows the session and the available commands beside the key hints", async () => {
+  it("shows the session and the available commands beside the key hints", async () => {
     const host = createHost(countingTheme().theme);
     host.commands = ["find", "resources", "help"].map(
       (name) => ({ name, source: "extension" }) as SlashCommandInfo,
@@ -249,22 +250,22 @@ describe("custom header", () => {
       .render(200)
       .map((line) => plain([line]));
 
-    assert.ok(lines.some((line) => line.includes("Pi v")));
-    assert.ok(lines.some((line) => line.includes("agent-extensions")));
-    assert.ok(lines.some((line) => line.includes("crow/gpt-6.2-sol  ·  thinking high")));
-    assert.ok(
+    expect(lines.some((line) => line.includes("Pi v"))).toBeTruthy();
+    expect(lines.some((line) => line.includes("agent-extensions"))).toBeTruthy();
+    expect(lines.some((line) => line.includes("crow/gpt-6.2-sol  ·  thinking high"))).toBeTruthy();
+    expect(
       lines.some((line) => /\/resources {2}loaded resources {5}escape {5}interrupt/.test(line)),
-    );
-    assert.ok(
+    ).toBeTruthy();
+    expect(
       lines.some((line) => /\/find {7}search sessions {6}shift\+tab {2}thinking/.test(line)),
-    );
-    assert.ok(!lines.some((line) => line.includes("/btw") || line.includes("/help")));
+    ).toBeTruthy();
+    expect(lines.some((line) => line.includes("/btw") || line.includes("/help"))).toBeFalsy();
     // Every row of the card has the same width.
     const cardRows = lines.filter((line) => line.length > 0);
-    assert.equal(new Set(cardRows.map((line) => line.length)).size, 1);
+    expect(new Set(cardRows.map((line) => line.length)).size).toBe(1);
   });
 
-  test("stacks the columns without a frame in a narrow pane", () => {
+  it("stacks the columns without a frame in a narrow pane", () => {
     const lines = renderHeader({
       theme: countingTheme().theme,
       width: 36,
@@ -279,19 +280,19 @@ describe("custom header", () => {
     const text = plain(lines);
 
     for (const { name } of HEADER_COMMANDS) {
-      assert.ok(text.includes(`/${name}`), `/${name} is missing`);
+      expect(text, `/${name} is missing`).toContain(`/${name}`);
     }
-    assert.match(text, /shift\+tab/);
-    assert.doesNotMatch(text, /[╭│╰]/);
+    expect(text).toMatch(/shift\+tab/);
+    expect(text).not.toMatch(/[╭│╰]/);
     for (const line of lines) {
-      assert.ok(!plain([line]).includes("…"), `truncated: ${plain([line])}`);
+      expect(plain([line]).includes("…"), `truncated: ${plain([line])}`).toBeFalsy();
     }
   });
 
-  test("sets no header outside the TUI", async () => {
+  it("sets no header outside the TUI", async () => {
     const host = createHost(countingTheme().theme);
     await host.startSession("print");
-    assert.equal(host.header, undefined);
-    assert.equal(host.getCommandsCalls, 0);
+    expect(host.header).toBeUndefined();
+    expect(host.getCommandsCalls).toBe(0);
   });
 });
