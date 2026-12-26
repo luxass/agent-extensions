@@ -18,21 +18,23 @@ describe("question dialog rendering work", () => {
     vi.restoreAllMocks();
   });
 
-  /** Button and preview renders for one frame after `keys`, rendered at `width`. */
+  /** Only the first frame after a key has to follow the selection. Measure it too. */
   function rendersPerFrame(keys: readonly string[], width: number, rows = 40) {
     const { dialog } = openDialog({ rows });
-    dialog.render(width);
     for (const key of keys) {
-      dialog.handleInput(key);
       dialog.render(width);
+      dialog.handleInput(key);
     }
-    buttonRenders.mockClear();
-    previewRenders.mockClear();
-    dialog.render(width);
-    return {
-      buttons: buttonRenders.mock.calls.length,
-      previews: previewRenders.mock.calls.length,
-    };
+    function measure() {
+      buttonRenders.mockClear();
+      previewRenders.mockClear();
+      dialog.render(width);
+      return {
+        buttons: buttonRenders.mock.calls.length,
+        previews: previewRenders.mock.calls.length,
+      };
+    }
+    return { first: measure(), redraw: measure() };
   }
 
   // The first question has three options, then `Type something.` and Next: five buttons.
@@ -46,14 +48,17 @@ describe("question dialog rendering work", () => {
   ];
   for (const [name, keys, width, rows, previews] of cases) {
     it(`renders each button and the preview once per frame with ${name}`, () => {
-      const counts = rendersPerFrame(keys, width, rows);
-      expect(counts.buttons).toBe(5);
-      expect(counts.previews).toBe(previews);
+      const expected = { buttons: 5, previews };
+      expect(rendersPerFrame(keys, width, rows)).toStrictEqual({
+        first: expected,
+        redraw: expected,
+      });
     });
   }
 
   it("renders each review button once per frame", () => {
     const counts = rendersPerFrame(["1", KEYS.tab, KEYS.down], SIDE_BY_SIDE, 16);
-    expect(counts.buttons).toBe(2);
+    const expected = { buttons: 2, previews: 0 };
+    expect(counts).toStrictEqual({ first: expected, redraw: expected });
   });
 });

@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
+import fsPromises, { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Value } from "typebox/value";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   answerText,
@@ -11,7 +12,6 @@ import {
   collectAnswers,
   findQuestionsProblem,
   loadOptionImages,
-  MAX_IMAGE_BYTES,
   QuestionsSchema,
   sanitizeQuestions,
   type AnswerDraft,
@@ -41,12 +41,20 @@ function red(text: string): string {
   return `\u001b[31m${text}\u001b[0m`;
 }
 
+function makeOptions(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    label: `Choice ${index + 1}`,
+    description: "A possible answer.",
+  }));
+}
+
 describe("QuestionsSchema", () => {
   it("accepts one to four questions with two to six options", () => {
     expect(Value.Check(QuestionsSchema, { questions: [question()] })).toBe(true);
-    expect(Value.Check(QuestionsSchema, { questions: [question({ multiSelect: true })] })).toBe(
-      true,
+    const questions = Array.from({ length: 4 }, () =>
+      question({ multiSelect: true, options: makeOptions(6) }),
     );
+    expect(Value.Check(QuestionsSchema, { questions })).toBe(true);
   });
 
   it("accepts an image with or without a preview", () => {
@@ -66,7 +74,8 @@ describe("QuestionsSchema", () => {
     const invalid: [string, unknown][] = [
       ["no questions", { questions: [] }],
       ["five questions", { questions: Array.from({ length: 5 }, () => question()) }],
-      ["one option", { questions: [question({ options: [question().options[0]!] })] }],
+      ["one option", { questions: [question({ options: makeOptions(1) })] }],
+      ["seven options", { questions: [question({ options: makeOptions(7) })] }],
       ["a header over 16 characters", { questions: [question({ header: "A very long header" })] }],
       [
         "a blank label",
@@ -151,9 +160,19 @@ describe("loadOptionImages", () => {
     await writeFile(join(directory, "broken.png"), pngBytes(4, 4).subarray(0, 12));
     // Sparse, so the test does not write 5 MB.
     await writeFile(join(directory, "huge.png"), pngBytes(40, 20));
-    await truncate(join(directory, "huge.png"), MAX_IMAGE_BYTES + 1);
+    await truncate(join(directory, "huge.png"), 5 * 1024 * 1024 + 1);
   });
   afterAll(() => rm(directory, { recursive: true, force: true }));
+
+  // A Map would hide duplicate reads. Count the real calls through the named import.
+  beforeEach(() => {
+    vi.spyOn(fsPromises, "readFile");
+    syncBuiltinESMExports();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  });
 
   function load(path: string) {
     const options = [
@@ -169,6 +188,7 @@ describe("loadOptionImages", () => {
   it("resolves a shared relative path to one entry in the image map", async () => {
     const path = "charts/bars.png";
     const images = await load(path);
+    expect(fsPromises.readFile).toHaveBeenCalledTimes(1);
     expect(images.size).toBe(1);
     expect(images.get(path)).toStrictEqual({
       path,
@@ -196,16 +216,23 @@ describe("loadOptionImages", () => {
   ])("explains why it cannot show %s", async (_name, path, problem) => {
     const images = await load(path);
     expect(images.get(path)).toStrictEqual({ path, name: path.split("/").at(-1), problem });
+    if (path === "huge.png") expect(fsPromises.readFile).not.toHaveBeenCalled();
   });
 
   it("reads nothing without images", async () => {
     expect((await loadOptionImages({ questions: [question()] }, directory)).size).toBe(0);
+    expect(fsPromises.readFile).not.toHaveBeenCalled();
   });
 });
 
 describe("collectAnswers", () => {
   const params: Questions = {
-    questions: [question(), question(), question(), question()],
+    questions: [
+      question({ multiSelect: true }),
+      question({ question: "Which files should change?" }),
+      question({ question: "When should we start?" }),
+      question(),
+    ],
   };
 
   it("keeps option order, trims text, and lists questions without an answer", () => {
@@ -230,7 +257,7 @@ describe("collectAnswers", () => {
         },
         {
           questionIndex: 1,
-          question: "How much do you want to change?",
+          question: "Which files should change?",
           selected: [],
           custom: "Only the docs",
           notes: "Ask me again later.",
@@ -238,7 +265,7 @@ describe("collectAnswers", () => {
         // Notes alone keep the answer but do not answer the question.
         {
           questionIndex: 2,
-          question: "How much do you want to change?",
+          question: "When should we start?",
           selected: [],
           notes: "Unsure",
         },
@@ -266,6 +293,11 @@ describe("answerText and cancelledResult", () => {
 
   it("adds an error and message only when given", () => {
     expect(cancelledResult()).toStrictEqual({ answers: [], cancelled: true });
+    expect(cancelledResult("aborted")).toStrictEqual({
+      answers: [],
+      cancelled: true,
+      error: "aborted",
+    });
     expect(cancelledResult("no_ui", "Questions need the terminal.")).toStrictEqual({
       answers: [],
       cancelled: true,
