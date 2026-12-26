@@ -31,8 +31,10 @@ it("restore the selected path across refreshes and clamp navigation at both ends
   const list = new WorktreeList();
   list.refresh([main, feature]);
   list.move(1);
-  list.refresh([feature, main]);
+  const refreshed = { ...feature, status: "clean" as const };
+  list.refresh([refreshed, main]);
   expect(list.index).toBe(0);
+  expect(list.selected).toBe(refreshed);
   list.refresh([main, feature]);
   expect(list.selected).toBe(feature);
   list.move(20);
@@ -62,7 +64,7 @@ it("filter by branch, path and status without selecting a hidden checkout", () =
   expect(list.selected).toBe(main);
 });
 
-it("a status filter restores the selected checkout as results arrive out of order", () => {
+it("a status filter restores the selected checkout when another checkout matches first", () => {
   const list = new WorktreeList();
   const dirty = { ...main, status: "changed" as const };
   list.refresh([dirty, feature]);

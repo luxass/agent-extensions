@@ -78,6 +78,7 @@ describe("question dialog mouse", () => {
     lines = dialog.render(SIDE_BY_SIDE);
     click(dialog, 6, rowOf(lines, "Next"), SIDE_BY_SIDE);
     lines = dialog.render(SIDE_BY_SIDE);
+    expect(result()).toBeUndefined();
     click(dialog, 6, rowOf(lines, "Submit answers"), SIDE_BY_SIDE);
     expect(result()?.cancelled).toBe(false);
     expect(result()?.answers[0]?.selected).toStrictEqual(["SQLite on disk"]);

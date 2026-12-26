@@ -1,9 +1,8 @@
-import { writeFile } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
 
-import type { Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS, type TuiMouseEvent } from "@earendil-works/pi-tui";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import { QuestionDialog } from "../src/dialog.ts";
 import type { OptionImages, QuestionResult, Questions } from "../src/questions.ts";
 
@@ -34,11 +33,6 @@ export function pngBytes(width: number, height: number): Buffer {
   ]);
 }
 
-/** Writes a small PNG to `file`. */
-export async function writePng(file: string, width = 40, height = 20): Promise<void> {
-  await writeFile(file, pngBytes(width, height));
-}
-
 /** Key sequences the dialog reads with Pi's default keybindings. */
 export const KEYS = {
   up: "\u001b[A",
@@ -66,7 +60,7 @@ const PREVIEW = [
  * Questions with every row type: options with and without previews, long descriptions that
  * wrap, a multi-select question, and a short preview that fits without `press p`.
  */
-export function sampleQuestions(): Questions {
+function sampleQuestions(): Questions {
   return {
     questions: [
       {
@@ -100,48 +94,10 @@ export function sampleQuestions(): Questions {
   };
 }
 
-/** Distinct SGR codes per color, so styling shows in output and widths stay correct. */
-function sgr(open: string, close: string, text: string): string {
-  return `\u001b[${open}m${text}\u001b[${close}m`;
-}
-
-/** A 256-color code derived from the color's name, so it does not depend on the order of calls. */
-function colorCode(color: string): number {
-  let hash = 7;
-  for (let index = 0; index < color.length; index += 1) {
-    hash = (hash * 31 + color.charCodeAt(index)) % 216;
-  }
-  return 16 + hash;
-}
-
-/** A theme that styles text with real escape codes and counts every styling call. */
-export function countingTheme(): { theme: Theme; calls: () => number; reset: () => void } {
-  let calls = 0;
-  const style = (open: string, close: string) => (text: string) => {
-    calls += 1;
-    return sgr(open, close, text);
-  };
-  const theme = {
-    fg: (color: string, text: string) => style(`38;5;${colorCode(color)}`, "39")(text),
-    bg: (color: string, text: string) => style(`48;5;${colorCode(color)}`, "49")(text),
-    bold: style("1", "22"),
-    italic: style("3", "23"),
-    underline: style("4", "24"),
-    strikethrough: style("9", "29"),
-  };
-  return {
-    theme: theme as unknown as Theme,
-    calls: () => calls,
-    reset: () => {
-      calls = 0;
-    },
-  };
-}
-
 // Previews render with Pi's global theme through getMarkdownTheme().
 const GLOBAL_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
-export interface DialogSetup {
+interface DialogSetup {
   params?: Questions;
   images?: OptionImages;
   overlay?: boolean;
@@ -151,22 +107,22 @@ export interface DialogSetup {
 
 /** Opens a dialog on a small fake of Pi's TUI, the way the ask_questions tool does. */
 export function openDialog(setup: DialogSetup = {}) {
-  const counter = countingTheme();
-  (globalThis as Record<symbol, unknown>)[GLOBAL_THEME] = counter.theme;
+  const { theme } = countingTheme();
+  (globalThis as Record<symbol, unknown>)[GLOBAL_THEME] = theme;
   let result: QuestionResult | undefined;
   const dialog = new QuestionDialog({
     params: setup.params ?? sampleQuestions(),
     images: setup.images,
     overlay: setup.overlay,
     tui: { terminal: { rows: setup.rows ?? 40 }, requestRender() {} } as never,
-    theme: counter.theme,
+    theme,
     keybindings: new KeybindingsManager(TUI_KEYBINDINGS),
     done: (value) => {
       result = value;
     },
   });
   dialog.focused = true;
-  return { dialog, counter, result: () => result };
+  return { dialog, result: () => result };
 }
 
 /** A left click at a cell of the dialog rendered at `width`. */

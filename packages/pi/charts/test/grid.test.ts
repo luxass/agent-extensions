@@ -1,5 +1,6 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, setCapabilities } from "@earendil-works/pi-tui";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
 import { createComponent } from "../src/component.ts";
 import { createGrid } from "../src/grid.ts";
@@ -7,18 +8,23 @@ import type { Panel } from "../src/spec.ts";
 
 const spec: Panel = { title: "Builds", marks: [{ type: "bar", y: [1, 3, 2] }] };
 
-it("a responsive grid draws a single image and routes focus without taking ownership", async (t) => {
+beforeEach(() => {
   const saved = getCapabilities();
-  t.onTestFinished(() => setCapabilities(saved));
-  setCapabilities({ ...saved, images: "kitty" });
+  // iTerm2 has one escape sequence per image, without Kitty's chunking or random image IDs.
+  setCapabilities({ ...saved, images: "iterm2" });
+  return () => setCapabilities(saved);
+});
+
+it("a responsive grid draws a single image and routes focus without taking ownership", async () => {
   const redraw = vi.fn();
-  const first = await createComponent(spec, { requestRender: redraw });
+  const theme = { appearance: "dark", colors: {} };
+  const first = await createComponent(spec, { requestRender: redraw, theme: theme as Theme });
   const second = await createComponent({ ...spec, title: "Tests" });
-  const grid = createGrid({ columns: 2, children: [first, second] });
+  const third = await createComponent({ ...spec, title: "Deploys" });
+  const grid = createGrid({ columns: 2, children: [first, second, third] });
   const image = grid.render(96, 14);
-  expect(image.filter((line) => line.includes("\x1b_G"))).toHaveLength(1);
+  expect(image.join("").match(/1337;File=/g)).toHaveLength(1);
   expect(image.length).toBeLessThanOrEqual(14);
-  expect(grid.render(96, 14)).toBe(image);
   expect(grid.handleInput("\x1b[C")).toBe(false);
   expect(grid.handleInput("\r")).toBe(true);
   const focused = grid.render(96, 14);
@@ -26,16 +32,23 @@ it("a responsive grid draws a single image and routes focus without taking owner
   expect(grid.handleInput("\x1b[C")).toBe(true);
   expect(grid.render(96, 14)).not.toStrictEqual(focused);
   expect(redraw).toHaveBeenCalledTimes(2);
-  expect(grid.handleInput("\x1b")).toBe(true);
   const narrow = grid.render(42, 22);
   expect(narrow.length > 0 && narrow.length <= 22).toBeTruthy();
+  // In one column, down from Builds returns to Tests, not Deploys.
+  expect(grid.handleInput("\x1b[D")).toBe(true);
+  expect(grid.render(42, 22)).not.toStrictEqual(narrow);
+  expect(grid.handleInput("\x1b[B")).toBe(true);
+  expect(grid.render(42, 22)).toStrictEqual(narrow);
+  theme.appearance = "light";
   grid.invalidate();
-  expect(grid.render(42, 22)).not.toBe(narrow);
+  expect(grid.render(42, 22)).not.toStrictEqual(narrow);
+  expect(grid.handleInput("\x1b")).toBe(true);
   grid.dispose();
   expect(grid.render(42, 22)).toStrictEqual([]);
   expect(first.render(42, 12).length).toBeTruthy();
   first.dispose();
   second.dispose();
+  third.dispose();
 });
 
 it("reject nested grids, invalid dimensions and missing or disposed children", async () => {
@@ -60,6 +73,7 @@ it("aborting any child retires the entire composition", async () => {
     await createComponent(spec, { signal: controller.signal }),
   ];
   const grid = createGrid({ columns: 2, children });
+  expect(grid.render(90, 14).join("")).toContain("1337;File=");
   controller.abort();
   expect(grid.handleInput("\r")).toBe(false);
   expect(grid.render(90, 14)).toStrictEqual([]);

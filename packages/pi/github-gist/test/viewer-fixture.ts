@@ -1,21 +1,18 @@
+import { setImmediate } from "node:timers/promises";
+
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { GistExplorer } from "../src/explorer.ts";
 import { GistClient, parseGistSummary } from "../src/gists.ts";
 import { createViewState } from "../src/ui/view-state.ts";
 import { showGistViewer } from "../src/ui/viewer.ts";
-import { apiGist, fakeGh, methodOf } from "./fixtures.ts";
+import { apiGist, fakeGh, gistTheme } from "./fixtures.ts";
 
 /** Drive the real viewer with a fake terminal and capture what Pi would paste. */
 export async function mountGistViewer(gh: ReturnType<typeof fakeGh>) {
   const client = new GistClient(gh.run);
   const explorer = new GistExplorer(client);
   const view = createViewState();
-  const theme = {
-    fg: (_color: string, text: string) => text,
-    bg: (_color: string, text: string) => text,
-    bold: (text: string) => text,
-  };
   const editor = { text: "", pastes: [] as string[] };
   const tui = { terminal: { rows: 35 }, requestRender() {} };
   const keys = {
@@ -36,7 +33,7 @@ export async function mountGistViewer(gh: ReturnType<typeof fakeGh>) {
     getEditorText: () => editor.text,
     pasteToEditor: (text: string) => editor.pastes.push(text),
     custom(factory: Factory) {
-      component = factory(tui, theme, keys, () => {
+      component = factory(tui, gistTheme, keys, () => {
         closed = true;
       });
     },
@@ -50,34 +47,36 @@ export async function mountGistViewer(gh: ReturnType<typeof fakeGh>) {
     dispose: () => component.dispose(),
     closed: () => closed,
     press: (data: string) => component.handleInput(data),
-    writes: () => gh.calls.filter((call) => methodOf(call) !== "GET"),
+    writes: () =>
+      gh.calls
+        .filter((call) => call.method !== "GET")
+        .map(({ method, path, body }) => ({ method, path, body })),
   };
 }
 
 export async function readingView(
   gist = apiGist("open", { files: { "a.txt": "a", "b.txt": "b" } }),
 ) {
-  const gh = fakeGh(() => gist);
-  const viewer = await mountGistViewer(gh);
+  const viewer = await mountGistViewer(fakeGh(() => gist));
   const { explorer, view } = viewer;
   explorer.login = "me";
   explorer.owned = [parseGistSummary(gist), parseGistSummary(apiGist("other"))];
   view.reader.show("open");
   view.mode = "reading";
   explorer.detail("open");
-  await new Promise((resolve) => setImmediate(resolve));
+  await setImmediate();
   return viewer;
 }
 
-export async function reviewView(baseUpdatedAt: string) {
+export async function reviewView() {
   const viewer = await readingView();
   viewer.view.mode = "review";
   viewer.view.review = {
     gistId: "open",
     filename: "a.txt",
-    before: "a",
+    before: "original",
     after: "edited",
-    baseUpdatedAt,
+    baseUpdatedAt: "2025-01-01T00:00:00Z",
     conflict: false,
   };
   return viewer;

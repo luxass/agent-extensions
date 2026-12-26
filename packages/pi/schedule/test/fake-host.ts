@@ -1,79 +1,56 @@
 import type {
   ExtensionAPI,
-  ExtensionContext,
   ExtensionToolContext,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { vi } from "vitest";
 
-import type { ScheduleDueDetails, ScheduledJob } from "../src/jobs.ts";
+import { JobScheduler, type ScheduleDueDetails } from "../src/jobs.ts";
+import { registerScheduleTools } from "../src/tools.ts";
 
-/** The session id that fake sessions use. */
+export const SECOND = 1000;
+export const MINUTE = 60 * SECOND;
+export const HOUR = 60 * MINUTE;
+export const START = new Date(2026, 11, 3, 16, 0).getTime();
 export const FAKE_SESSION_ID = "session-1";
 
-/** A custom entry as `pi.appendEntry` saves it. */
-export interface FakeEntry {
+export function useScheduleClock() {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    now: START,
+  });
+  return () => {
+    vi.useRealTimers();
+  };
+}
+
+interface FakeEntry {
   type: "custom";
   customType: string;
   data: unknown;
 }
 
-/** Options of a command registered with `pi.registerCommand`. */
-export type FakeCommand = Parameters<ExtensionAPI["registerCommand"]>[1];
+type FakeCommand = Parameters<ExtensionAPI["registerCommand"]>[1];
 
-/** A message sent with `pi.sendMessage`, with the options it was sent with. */
-export interface SentMessage {
+interface SentMessage {
   customType: string;
   content: string;
   details: ScheduleDueDetails;
   triggerTurn: boolean | undefined;
 }
 
-/**
- * The parts of Pi's extension API and context that the scheduler, tools, and status line use.
- * Everything they send or save is recorded for the test to read.
- */
-export interface FakeHost {
-  pi: ExtensionAPI;
-  ctx: ExtensionContext;
-  toolContext: ExtensionToolContext;
-  entries: FakeEntry[];
-  sent: SentMessage[];
-  tools: Map<string, ToolDefinition>;
-  commands: Map<string, FakeCommand>;
-  /** Footer status texts by key. A cleared status is `undefined`. */
-  statuses: Map<string, string | undefined>;
-  /** What `ctx.isIdle()` returns. Tests set it to false to act as compaction. */
-  idle: boolean;
+interface SchedulerOptions {
+  entries?: FakeEntry[];
+  runsJobs?: boolean;
 }
 
-/** A fake host. `entries` act as the session file that `restore()` reads. */
-export function createFakeHost(entries: FakeEntry[] = []): FakeHost {
-  const host: FakeHost = {
-    pi: undefined as unknown as ExtensionAPI,
-    ctx: undefined as unknown as ExtensionContext,
-    toolContext: undefined as unknown as ExtensionToolContext,
-    entries,
-    sent: [],
-    tools: new Map(),
-    commands: new Map(),
-    statuses: new Map(),
-    idle: true,
-  };
-
+function createScheduler({ entries = [], runsJobs = true }: SchedulerOptions) {
   const pi = {
     appendEntry(customType: string, data: unknown) {
-      host.entries.push({ type: "custom", customType, data });
+      entries.push({ type: "custom", customType, data });
     },
-    sendMessage(
-      message: { customType: string; content: string; details: ScheduleDueDetails },
-      options?: { triggerTurn?: boolean },
-    ) {
-      host.sent.push({
-        customType: message.customType,
-        content: message.content,
-        details: message.details,
-        triggerTurn: options?.triggerTurn,
-      });
+    sendMessage(message: Omit<SentMessage, "triggerTurn">, options?: { triggerTurn?: boolean }) {
+      host.sent.push({ ...message, triggerTurn: options?.triggerTurn });
     },
     registerTool(tool: ToolDefinition) {
       host.tools.set(tool.name, tool);
@@ -86,9 +63,9 @@ export function createFakeHost(entries: FakeEntry[] = []): FakeHost {
   const ctx = {
     hasUI: true,
     mode: "tui",
-    isIdle: () => host.idle,
+    isIdle: (): boolean => host.idle,
     sessionManager: {
-      getEntries: () => host.entries,
+      getEntries: () => entries,
       getSessionId: () => FAKE_SESSION_ID,
     },
     ui: {
@@ -101,13 +78,49 @@ export function createFakeHost(entries: FakeEntry[] = []): FakeHost {
     },
   };
 
-  host.pi = pi as unknown as ExtensionAPI;
-  host.ctx = ctx as unknown as ExtensionContext;
-  host.toolContext = ctx as unknown as ExtensionToolContext;
-  return host;
+  const host = {
+    pi: pi as unknown as ExtensionAPI,
+    ctx: ctx as unknown as ExtensionToolContext,
+    entries,
+    sent: [] as SentMessage[],
+    tools: new Map<string, ToolDefinition>(),
+    commands: new Map<string, FakeCommand>(),
+    statuses: new Map<string, string | undefined>(),
+    idle: true,
+  };
+  const scheduler = new JobScheduler(host.pi, host.ctx, FAKE_SESSION_ID, runsJobs);
+  return { host, scheduler };
 }
 
-export interface FakeBashCall {
+export type FakeHost = ReturnType<typeof createScheduler>["host"];
+
+export function startScheduler(options: SchedulerOptions = {}) {
+  const { host, scheduler } = createScheduler(options);
+  scheduler.restore();
+  scheduler.start();
+  vi.advanceTimersByTime(0);
+  return { host, scheduler };
+}
+
+export function registerTools(options: { runsJobs?: boolean } = {}) {
+  const { host, scheduler } = createScheduler(options);
+  registerScheduleTools(host.pi, () => scheduler);
+
+  function execute(name: string, params: Record<string, unknown>, signal?: AbortSignal) {
+    const tool = host.tools.get(name);
+    if (!tool) throw new Error(`No tool named ${name}`);
+    return tool.execute("call-1", params, signal, undefined, host.ctx);
+  }
+
+  async function run(name: string, params: Record<string, unknown>) {
+    const result = await execute(name, params);
+    return result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+  }
+
+  return { host, scheduler, execute, run };
+}
+
+interface FakeBashCall {
   name: string;
   args: unknown;
   signal?: AbortSignal;
@@ -167,28 +180,6 @@ export function installFakeBash(host: FakeHost, waitForApproval = false): FakeBa
       if (!waitForApproval) options?.onUpdate?.({ content: [], details: undefined });
     });
   };
-  Object.assign(host.toolContext, { tools: [{ name: "bash" }], executeTool });
+  Object.assign(host.ctx, { tools: [{ name: "bash" }], executeTool });
   return calls;
-}
-
-/** The snapshots of scheduled jobs that the host saved, oldest first. */
-export function savedJobs(host: FakeHost): ScheduledJob[] {
-  return host.entries.flatMap((entry) =>
-    entry.customType === "schedule-job" ? [entry.data as ScheduledJob] : [],
-  );
-}
-
-/** A saved job snapshot, for restoring a session that already has jobs. */
-export function jobEntry(job: Partial<ScheduledJob> & Pick<ScheduledJob, "id">): FakeEntry {
-  const data: ScheduledJob = {
-    sessionId: FAKE_SESSION_ID,
-    name: job.id,
-    prompt: `Prompt of ${job.id}`,
-    createdAt: 0,
-    dueAt: 0,
-    status: "pending",
-    runs: 0,
-    ...job,
-  };
-  return { type: "custom", customType: "schedule-job", data };
 }

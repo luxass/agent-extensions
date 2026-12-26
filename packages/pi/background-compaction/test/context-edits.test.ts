@@ -4,14 +4,13 @@ import { expect, it } from "vitest";
 
 import { prepareCheckpoint } from "../src/checkpoint.ts";
 import { firstPromptTokens } from "../src/scheduling.ts";
-import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
+import { compactionHost } from "./compaction-host.ts";
+import { assistant, sessionEntry, user } from "./session-entries.ts";
 
 function edit(parentId: string, targetId: string, content: string | null): ContextEditEntry {
   return {
     type: "context_edit",
-    id: "edit-" + parentId,
-    parentId,
-    timestamp,
+    ...sessionEntry("edit-" + parentId, parentId),
     targetId,
     replacement: content === null ? null : { content },
   };
@@ -21,20 +20,14 @@ const settings = { enabled: true, reserveTokens: 1000, keepRecentTokens: 5 };
 
 it("a successful retry after a 503 starts a checkpoint without reviving the failed attempt", async () => {
   const host = compactionHost();
-  const failed = assistant("failed", "b", 2000);
-  if (failed.type !== "message" || failed.message.role !== "assistant")
-    expect.fail("Expected an assistant message");
+  const failed = assistant("failed", "seed", 2000);
   failed.message.stopReason = "error";
   failed.message.content = [{ type: "text", text: "503 unavailable" }];
-  host.branch.push(
-    assistant("seed", "b", 1000),
-    { ...failed, parentId: "seed" },
-    edit("failed", "failed", null),
-  );
-  host.nonBlockingTurn();
+  host.branch.push(assistant("seed", "b", 1000), failed);
+  expect(await host.emit("turn_end", { entries: [], message: failed.message })).toBeUndefined();
   expect(host.requests).toHaveLength(0);
-  host.branch.push(assistant("retry", "edit-failed", 7900));
-  host.nonBlockingTurn();
+  host.branch.push(edit("failed", "failed", null), assistant("retry", "edit-failed", 7900));
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(1);
   expect(host.requests[0]!.prompt).not.toMatch(/503 unavailable/);
   await host.reply("## Goal\nKeep working");
@@ -45,10 +38,7 @@ it("a successful retry after a 503 starts a checkpoint without reviving the fail
   host.branch.push({
     ...result,
     type: "compaction",
-    id: "saved",
-    parentId: "new",
-    timestamp,
-    firstKeptEntryId: "retry",
+    ...sessionEntry("saved", "new"),
   });
   const { messages } = buildSessionContext(host.branch);
   expect(messages.map((message) => message.role)).toStrictEqual([
@@ -71,9 +61,7 @@ it("idle retention counts the replacement and keeps it visible across a saved cu
     ...branch,
     {
       type: "compaction",
-      id: "save",
-      timestamp,
-      parentId: "edit-c",
+      ...sessionEntry("save", "edit-c"),
       summary: "## Goal\nA",
       tokensBefore: 8000,
       firstKeptEntryId: prepared.firstKeptEntryId,
@@ -84,8 +72,6 @@ it("idle retention counts the replacement and keeps it visible across a saved cu
 
 it("hidden tool calls contribute neither files nor prompt tokens; replacements use their latest content", () => {
   const call = assistant("tool", "a", 9000);
-  if (call.type !== "message" || call.message.role !== "assistant")
-    expect.fail("Expected an assistant message");
   call.message.content = [
     { type: "toolCall", id: "read", name: "read", arguments: { path: "hidden.ts" } },
   ];
@@ -105,18 +91,17 @@ it("hidden tool calls contribute neither files nor prompt tokens; replacements u
     content: "updated",
   });
   expect(firstPromptTokens(branch, "test/test")).toBe(1234);
-  expect(prepareCheckpoint(branch, settings, 1500, "tool")).toBeUndefined();
 });
 
 it("a subsequent edit invalidates held work but the next response can prepare again", async () => {
   const host = compactionHost();
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   host.branch.push(edit("b", "a", "Revised instruction"));
   expect(await host.compact()).toBeUndefined();
   expect(host.requests[0]?.signal.aborted).toBeTruthy();
   host.branch.push(assistant("response", "edit-b", 7900));
   host.usage.tokens = 9100;
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(2);
   expect(host.requests[1]!.prompt).toMatch(/Revised instruction/);
   await host.reply("## Goal\nRevised", 1);

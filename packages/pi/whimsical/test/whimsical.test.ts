@@ -21,41 +21,41 @@ function startSession(options = {}) {
     handlers.get(name)!({ type: name, ...data }, context);
     return messages.at(-1);
   }
-  function reportUsage() {
-    emit("message_end", { message: { role: "assistant", usage: { totalTokens: 500_000 } } });
-  }
   emit("session_start", { reason: "startup" });
-  return { emit, reportUsage };
+  return emit;
 }
 
-it("reported usage triggers a milestone without reading the session history", () => {
-  const { emit, reportUsage } = startSession();
-  reportUsage();
-
-  expect(emit("turn_start")!).toMatch(/Half a million/);
-});
+const reply = { message: { role: "assistant", usage: { totalTokens: 500_000 } } };
 
 it("compaction clears the old token count before the next greeting", () => {
-  const { emit, reportUsage } = startSession();
-  reportUsage();
+  const emit = startSession();
+  emit("message_end", reply);
   emit("session_compact");
 
-  expect(emit("turn_start")!).toMatch(/bookmark/);
+  expect(emit("turn_start")).toBe("Where did we leave that bookmark?");
   expect(emit("turn_start")!).not.toMatch(/Half a million/);
 });
 
 it("switching sessions resets milestones", () => {
-  const { emit, reportUsage } = startSession();
-  reportUsage();
-  emit("turn_start");
+  const emit = startSession();
+  emit("message_end", reply);
+  expect(emit("turn_start")!).toMatch(/Half a million/);
+
   emit("session_start", { reason: "new" });
-  reportUsage();
+  emit("message_end", reply);
 
   expect(emit("turn_start")!).toMatch(/Half a million/);
 });
 
+it("turn milestones count across agent runs in the same session", () => {
+  const emit = startSession({ timeOfDay: false });
+  for (let turn = 1; turn < 42; turn++) emit("turn_start");
+  emit("agent_end");
+  expect(emit("turn_start")).toMatch(/answer to life/);
+});
+
 it("a model change gets one message", () => {
-  const { emit } = startSession();
+  const emit = startSession();
   emit("model_select", { source: "cycle" });
 
   expect(emit("turn_start")!).toMatch(/thinking cap/);
@@ -63,24 +63,23 @@ it("a model change gets one message", () => {
 });
 
 it("event reactions can be turned off", () => {
-  const { emit } = startSession({ events: false });
+  const emit = startSession({ events: false });
   emit("session_compact");
 
   expect(emit("turn_start")).not.toBe("Where did we leave that bookmark?");
 });
 
-it("tool reactions use metadata alone", () => {
-  const { emit } = startSession();
-  for (let i = 0; i < 10; i++) emit("tool_execution_end", { toolName: "read", isError: false });
-
-  expect(emit("turn_start")!).toMatch(/neighborhood/);
+it("reacts to the tenth read, not the ninth", () => {
+  const emit = startSession();
+  const read = { toolName: "read", isError: false };
+  for (let i = 0; i < 9; i++) emit("tool_execution_end", read);
+  expect(emit("turn_start")).not.toMatch(/neighborhood/);
+  emit("tool_execution_end", read);
+  expect(emit("turn_start")).toMatch(/neighborhood/);
 });
 
-for (const end of ["agent_end", "session_shutdown"]) {
-  it(`${end} clears the working message`, () => {
-    const { emit } = startSession();
-    expect(emit("turn_start")).toBeTruthy();
-
-    expect(emit(end)).toBeUndefined();
-  });
-}
+it.each(["agent_end", "session_shutdown"])("%s clears the working message", (end) => {
+  const emit = startSession();
+  expect(emit("turn_start")).toBeTruthy();
+  expect(emit(end)).toBeUndefined();
+});

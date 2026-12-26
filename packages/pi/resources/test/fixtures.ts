@@ -1,6 +1,7 @@
 import type { SourceInfo, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import { ResourcesDialog } from "../src/dialog.ts";
 import type { LoaderDiagnostic, ResourceSnapshot, ResourceTool } from "../src/resources.ts";
 
@@ -28,7 +29,7 @@ const DESCRIPTIONS = [
 ];
 
 /** `count` tools with a mix of exposures, active states, and long and short descriptions. */
-export function sampleTools(count: number): ResourceTool[] {
+function sampleTools(count: number): ResourceTool[] {
   return Array.from({ length: count }, (_, index) => ({
     name:
       index % 9 === 4 ? `a_rather_long_tool_name_number_${index}_for_wrapping` : `tool_${index}`,
@@ -101,47 +102,7 @@ export function sampleResources(toolCount = 24): ResourceSnapshot {
   };
 }
 
-/** Distinct SGR codes per color, so styling shows in output and widths stay correct. */
-function sgr(open: string, close: string, text: string): string {
-  return `\u001b[${open}m${text}\u001b[${close}m`;
-}
-
-/** A 256-color code derived from the color's name, so it does not depend on the order of calls. */
-function colorCode(color: string): number {
-  let hash = 7;
-  for (let index = 0; index < color.length; index += 1) {
-    hash = (hash * 31 + color.charCodeAt(index)) % 216;
-  }
-  return 16 + hash;
-}
-
-/** A theme that styles text with real escape codes and counts every styling call. */
-export function countingTheme(): { theme: Theme; calls: () => number; reset: () => void } {
-  let calls = 0;
-  const theme = {
-    fg: (color: string, text: string) => {
-      calls += 1;
-      return sgr(`38;5;${colorCode(color)}`, "39", text);
-    },
-    bg: (color: string, text: string) => {
-      calls += 1;
-      return sgr(`48;5;${colorCode(color)}`, "49", text);
-    },
-    bold: (text: string) => {
-      calls += 1;
-      return sgr("1", "22", text);
-    },
-  };
-  return {
-    theme: theme as unknown as Theme,
-    calls: () => calls,
-    reset: () => {
-      calls = 0;
-    },
-  };
-}
-
-export interface DialogSetup {
+interface DialogSetup {
   resources?: ResourceSnapshot;
   theme?: Theme;
   /** Terminal rows. */

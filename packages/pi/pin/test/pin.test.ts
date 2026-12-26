@@ -1,7 +1,9 @@
 import {
+  createEventBus,
   initTheme,
   type ExtensionAPI,
   type ExtensionCommandContext,
+  type RegisteredCommand,
   type SessionEntry,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
@@ -11,7 +13,7 @@ import {
   visibleWidth,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import registerPins from "../src/index.ts";
 import { PinList } from "../src/pin-list.ts";
@@ -55,7 +57,7 @@ it("restore old pins across branches in append order and ignore malformed metada
   expect(resolvePinMessage(messages, "aa").text).toBe("first");
 });
 
-it("the query survives tab switching and removing the last match does not close the list", () => {
+it("keeps a failed pin unsaved and the query active after unpinning the last match", () => {
   const list = new PinList(pinMessages([user("aa", "deploy"), user("ab", "other")]), false);
   list.filter("DEPLOY");
   expect(list.selected?.id).toBe("aa");
@@ -65,6 +67,7 @@ it("the query survives tab switching and removing the last match does not close 
     }),
   ).toThrow(/write failed/);
   expect(list.pinCount).toBe(0);
+  expect(list.selected?.pinned).toBe(false);
   list.toggle(() => {});
   list.switchTab();
   expect(list.selected?.id).toBe("aa");
@@ -85,15 +88,19 @@ it("retain the selected result when clearing search and visiting the empty Pins 
   expect(list.selected?.id).toBe("aaa");
 });
 
+const previewMarkdown = "**Preview** 👋\n\n" + "Long line\n\n".repeat(30) + "End of message";
+
 function picker(initialId?: string) {
   initTheme("dark", false);
   const messages = pinMessages([
-    user("abc123", "\x1b[2J**Preview** 👋\n\n" + "Long line\n\n".repeat(30) + "End of message"),
+    user("abc123", "\x1b[2J" + previewMarkdown),
     user("xyz987", "Second message"),
     change({ targetId: "abc123", pinned: true, label: "\x1b[31mRelease" }),
+    // Direct previews must select the requested pin, not just the first one.
+    ...(initialId ? [change({ targetId: "xyz987", pinned: true })] : []),
   ]);
   let closed = false;
-  const changes: string[] = [];
+  const changes: PinChange[] = [];
   const copied: string[] = [];
   const overlay = createPinOverlay({
     messages,
@@ -103,7 +110,7 @@ function picker(initialId?: string) {
     theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme,
     keybindings: getKeybindings(),
     save(change) {
-      changes.push(change.targetId);
+      changes.push(change);
     },
     async copy(text) {
       copied.push(text);
@@ -135,16 +142,22 @@ it("inline labels can pin, cancel edits and restore the original title", () => {
   view.key("\x12");
   for (const key of "Planning") view.key(key);
   view.key("\r");
-  expect(view.render()).toMatch(/Planning/);
+  expect(view.render()).toMatch(/★ user +Planning\b/);
   view.key("\x12");
   view.key("x");
   view.key("\x1b");
-  expect(view.render()).not.toMatch(/Planningx/);
+  expect(view.closed()).toBe(false);
+  const afterCancel = view.render();
+  expect(afterCancel).toContain("● Chat");
+  expect(afterCancel).toMatch(/★ user +Planning\b/);
   view.key("\x12");
   view.key("\x15");
   view.key("\r");
-  expect(view.render()).toMatch(/Second message/);
-  expect(view.changes).toStrictEqual(["xyz987", "xyz987"]);
+  expect(view.render()).toMatch(/★ user +Second message/);
+  expect(view.changes).toStrictEqual([
+    { targetId: "xyz987", pinned: true, label: "Planning" },
+    { targetId: "xyz987", pinned: true, label: undefined },
+  ]);
 });
 
 it("copy sends the original Markdown without terminal escapes or the pin label", async () => {
@@ -152,31 +165,35 @@ it("copy sends the original Markdown without terminal escapes or the pin label",
   view.key("\x18");
   await Promise.resolve();
   expect(view.render()).toMatch(/Copied/);
-  expect(view.copied[0]?.startsWith("**Preview**")).toBeTruthy();
-  expect(view.copied[0]?.endsWith("End of message")).toBeTruthy();
+  expect(view.copied).toStrictEqual([previewMarkdown]);
   expect(view.closed()).toBe(false);
 });
 
+const toolResult: SessionEntry = {
+  type: "message",
+  id: "out",
+  timestamp,
+  parentId: null,
+  message: {
+    role: "toolResult",
+    toolCallId: "tool",
+    toolName: "read",
+    timestamp: 0,
+    isError: false,
+    content: [{ type: "text", text: "file contents" }],
+  },
+};
+
 it("show saved tool output even when chat filters it out", () => {
-  const entry: SessionEntry = {
-    type: "message",
-    id: "out",
-    timestamp,
-    parentId: null,
-    message: {
-      role: "toolResult",
-      toolCallId: "tool",
-      toolName: "read",
-      timestamp: 0,
-      isError: false,
-      content: [{ type: "text", text: "file contents" }],
-    },
-  };
-  const list = new PinList(pinMessages([entry, change({ targetId: "out", pinned: true })]), false);
+  const list = new PinList(
+    pinMessages([toolResult, change({ targetId: "out", pinned: true })]),
+    false,
+  );
   expect(list.visible).toHaveLength(0);
   list.toggleTools();
   expect(list.selected?.id).toBe("out");
   list.toggleTools();
+  expect(list.visible).toHaveLength(0);
   list.switchTab();
   expect(list.selected?.id).toBe("out");
 });
@@ -193,14 +210,19 @@ it("prefer Markdown headings, respect labels and format age without a timer", ()
 
 it("live preview follows the selection in wide and stacked layouts without closing on toggle", () => {
   const view = picker();
-  expect(view.render()).toMatch(/Second message/);
+  expect(view.render()).toContain("xyz987");
   view.key("\x1b[112;3u");
   view.key("\x1b[B");
-  for (const width of [110, 84, 60, 36]) expect(view.render(width)).toMatch(/Preview/);
+  expect(view.render(110)).toMatch(/Second message.*abc123/);
+  for (const width of [84, 60]) expect(view.render(width)).toContain("Long line");
+  expect(view.render(36)).toMatch(/Release.*\n.*abc123/s);
   view.key("\t");
   view.key("\x10");
-  expect(view.changes).toStrictEqual(["xyz987", "abc123"]);
-  expect(view.render()).toMatch(/Second message/);
+  expect(view.changes).toMatchObject([
+    { targetId: "xyz987", pinned: true },
+    { targetId: "abc123", pinned: false },
+  ]);
+  expect(view.render()).toContain("xyz987");
   expect(view.closed()).toBe(false);
   view.key("\x1b");
   expect(view.closed()).toBe(true);
@@ -212,8 +234,11 @@ it("type to search, keep the query across tabs, then clear before closing", () =
   expect(view.render()).toMatch(/abc123/);
   expect(view.render()).not.toMatch(/Second message/);
   view.key("\t");
+  expect(view.render()).toContain("● Pins");
   expect(view.render()).toMatch(/release/);
   view.key("\t");
+  expect(view.render()).toContain("● Chat");
+  expect(view.render()).not.toContain("Second message");
   view.key("\x1b");
   expect(view.render()).toMatch(/Second message/);
   expect(view.closed()).toBe(false);
@@ -224,24 +249,30 @@ it("type to search, keep the query across tabs, then clear before closing", () =
 it("direct preview scrolls, ignores the old navigation key and returns to the same selection", () => {
   const view = picker("abc123");
   expect(view.render()).toMatch(/Release/);
+  expect(view.render()).not.toContain("End of message");
   view.key("\x1b[F");
   expect(view.render()).toMatch(/End of message/);
   view.key("\x07");
-  expect(view.closed()).toBe(false);
+  expect(view.render()).toContain("End of message");
   view.key("\x1b");
-  expect(view.render()).toMatch(/abc123/);
+  expect(view.closed()).toBe(false);
+  expect(view.render()).toMatch(/› .*Release/);
   expect(view.changes).toStrictEqual([]);
 });
 
 it("direct commands append metadata only and count conversation messages on the current branch", async () => {
-  const history: SessionEntry[] = [user("1234", "first"), user("abcd", "second")];
-  const handlers = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]>();
-  const changes: PinChange[] = [];
+  const branch = [user("aaaa", "first"), user("1234", "second"), toolResult];
+  const history: SessionEntry[] = [...branch, user("abcd", "other branch")];
+  const handlers = new Map<string, RegisteredCommand["handler"]>();
+  const appendEntry = vi.fn((_type: string, data?: unknown) => {
+    history.push(change(data));
+  });
   const api: Pick<
     ExtensionAPI,
     "registerCommand" | "registerShortcut" | "on" | "appendEntry" | "events"
   > = {
-    events: { on: () => () => {}, emit() {} },
+    events: createEventBus(),
+    appendEntry,
     registerCommand(name, command) {
       handlers.set(name, command.handler);
     },
@@ -249,22 +280,19 @@ it("direct commands append metadata only and count conversation messages on the 
     on() {
       return () => {};
     },
-    appendEntry(type, data) {
-      expect(type).toBe("pi-pin");
-      changes.push(data as PinChange);
-      history.push(change(data));
-    },
   };
   registerPins(api as ExtensionAPI);
   const ctx = {
-    sessionManager: { getEntries: () => history, getBranch: () => history.slice(0, 1) },
+    sessionManager: { getEntries: () => history, getBranch: () => branch },
     ui: { notify() {} },
   } as unknown as ExtensionCommandContext;
   await handlers.get("pin")?.("1 Plan", ctx);
-  await handlers.get("pin")?.("id:1234 Plan", ctx);
+  await handlers.get("pin")?.("id:1234 Revised", ctx);
+  await handlers.get("pin")?.("id:1234 Revised", ctx);
   await handlers.get("unpin")?.("1234", ctx);
-  expect(changes).toStrictEqual([
-    { targetId: "1234", pinned: true, label: "Plan" },
-    { targetId: "1234", pinned: false, label: undefined },
+  expect(appendEntry.mock.calls).toStrictEqual([
+    ["pi-pin", { targetId: "1234", pinned: true, label: "Plan" }],
+    ["pi-pin", { targetId: "1234", pinned: true, label: "Revised" }],
+    ["pi-pin", { targetId: "1234", pinned: false, label: undefined }],
   ]);
 });

@@ -9,17 +9,15 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import piInsights from "../src/index.ts";
 
-it("the three shortcuts open one dashboard and tabbing past Compare never opens a picker", async (t) => {
+it("the three shortcuts share a dashboard and only interactive /compare starts selection", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "insights-ui-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = directory;
+  vi.stubEnv("PI_CODING_AGENT_DIR", directory);
   t.onTestFinished(async () => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previous;
+    vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
   });
   const commands = new Map<string, RegisteredCommand>();
@@ -38,8 +36,8 @@ it("the three shortcuts open one dashboard and tabbing past Compare never opens 
   } as Theme;
   const inputs: string[] = [];
   const screens: string[] = [];
-  let scans = 0;
-  let comparisons = 0;
+  const getEntries = vi.fn(() => []);
+  const getSessionDir = vi.fn(() => directory);
   const ctx = {
     mode: "tui",
     hasUI: true,
@@ -47,15 +45,9 @@ it("the three shortcuts open one dashboard and tabbing past Compare never opens 
     sessionManager: {
       getSessionId: () => "test",
       getHeader: () => null,
-      getEntries: () => {
-        scans++;
-        return [];
-      },
+      getEntries,
       getSessionFile: () => undefined,
-      getSessionDir: () => {
-        comparisons++;
-        return directory;
-      },
+      getSessionDir,
       getBranch: () => [],
     },
     ui: {
@@ -88,14 +80,20 @@ it("the three shortcuts open one dashboard and tabbing past Compare never opens 
   await commands.get("trace")!.handler("", ctx);
   expect(screens.shift()!).toMatch(/\[Trace\]/);
   expect(screens.shift()!).toMatch(/\[Compare\]/);
-  expect(scans).toBe(0);
-  expect(comparisons).toBe(0);
-  await commands.get("compare")!.handler("", ctx);
+  expect(getEntries).not.toHaveBeenCalled();
+  expect(getSessionDir).not.toHaveBeenCalled();
+  const compare = commands.get("compare")!;
+  const notify = vi.fn();
+  await compare.handler("", { ...ctx, mode: "print", hasUI: false, ui: { ...ctx.ui, notify } });
+  expect(notify).not.toHaveBeenCalled();
+  expect(screens).toStrictEqual([]);
+  expect(getSessionDir).not.toHaveBeenCalled();
+  await compare.handler("", ctx);
   expect(screens.shift()!).toMatch(/\[Compare\]/);
-  expect(comparisons).toBe(1);
+  expect(getSessionDir).toHaveBeenCalledTimes(1);
   inputs.push("\t", "\t", "\t", "q");
   await commands.get("insights")!.handler("", ctx);
   for (const name of ["Overview", "Projects", "Models", "Trace"])
     expect(screens.shift()!).toContain("[" + name + "]");
-  expect(scans).toBe(1);
+  expect(getEntries).toHaveBeenCalledTimes(1);
 });

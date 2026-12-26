@@ -8,10 +8,10 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { SubagentManager } from "../src/manager.ts";
-import { readSavedTranscript } from "../src/saved-transcript.ts";
+import * as savedTranscript from "../src/saved-transcript.ts";
 import type { SubagentSettings } from "../src/settings.ts";
 import { sampleRecord, sampleTranscript } from "./fixtures.ts";
 
@@ -75,11 +75,13 @@ describe("readSavedTranscript", () => {
     copyFileSync(file, copy);
     const expected = SessionManager.open(copy).buildSessionContext().messages;
     expect(expected).toHaveLength(7);
-    expect(await readSavedTranscript(file)).toStrictEqual(expected);
+    expect(await savedTranscript.readSavedTranscript(file)).toStrictEqual(expected);
   });
 
   it("gives an empty conversation for a missing file", async () => {
-    expect(await readSavedTranscript(join(directory, "missing.jsonl"))).toStrictEqual([]);
+    expect(
+      await savedTranscript.readSavedTranscript(join(directory, "missing.jsonl")),
+    ).toStrictEqual([]);
   });
 });
 
@@ -89,6 +91,7 @@ const WAIT = { timeout: 10_000 };
 describe("SubagentManager.transcript of a finished agent", () => {
   it("reads the file in the background once, then reuses it", WAIT, async () => {
     const manager = createManager();
+    using read = vi.spyOn(savedTranscript, "readSavedTranscript");
     const file = sessionFile(sampleTranscript(2));
     const record = sampleRecord({ sessionFile: file });
 
@@ -99,9 +102,8 @@ describe("SubagentManager.transcript of a finished agent", () => {
     const messages = manager.transcript(record);
     expect(messages?.length).toBe(5);
 
-    // Another read would see the new file. The same state keeps the conversation it read.
-    writeFileSync(file, "");
-    for (let frame = 0; frame < 10; frame++) expect(manager.transcript(record)).toBe(messages);
+    expect(manager.transcript(record)).toBe(messages);
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("reads again after the viewer releases it", WAIT, async () => {
@@ -123,18 +125,25 @@ describe("SubagentManager.transcript of a finished agent", () => {
 
   it("drops a read that finishes after the viewer closed", WAIT, async () => {
     const manager = createManager();
+    let finish!: (messages: TranscriptMessage[]) => void;
+    const stale = new Promise<TranscriptMessage[]>((resolve) => {
+      finish = resolve;
+    });
+    using read = vi.spyOn(savedTranscript, "readSavedTranscript").mockReturnValueOnce(stale);
     const record = sampleRecord({ sessionFile: sessionFile(sampleTranscript(1)) });
-    let notifications = 0;
-    manager.subscribe(() => notifications++);
+    const notify = vi.fn();
+    manager.subscribe(notify);
     manager.transcript(record);
     manager.releaseTranscript();
 
-    // The viewer opens again and reads the file again. Only that read reports.
     const reloaded = nextNotification(manager);
     expect(manager.transcript(record)).toBeUndefined();
     await reloaded;
-    await readSavedTranscript(record.sessionFile ?? "");
-    expect(notifications).toBe(1);
-    expect(manager.transcript(record)?.length).toBe(3);
+    // The old viewer's read finishes last with different contents.
+    finish([]);
+    await stale;
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(manager.transcript(record)).toHaveLength(3);
   });
 });

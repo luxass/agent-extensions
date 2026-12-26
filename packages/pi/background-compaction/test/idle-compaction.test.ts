@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
+import { compactionHost } from "./compaction-host.ts";
+import { assistant, sessionEntry, user } from "./session-entries.ts";
 
 const hour = 3600000;
 const prepareAt = 0.9 * hour;
@@ -28,7 +29,7 @@ async function largeSession(idle?: unknown, warm = false, payload?: unknown) {
   }
   await host.emit("context_with_system", { messages: [] });
   if (payload) await host.emit("before_provider_request", { payload });
-  host.nonBlockingTurn();
+  expect(host.turn()).toBeUndefined();
   await host.emit("agent_settled");
   return host;
 }
@@ -64,6 +65,7 @@ it("request-specific retention overrides the model and resets on the next prompt
   expect(host.requests).toHaveLength(1);
   await host.emit("input", { text: "early" });
   expect(host.requests[0]?.signal.aborted).toBeTruthy();
+  expect(host.calls).toHaveLength(0);
   await host.emit("context_with_system", { messages: [] });
   await host.emit("agent_settled");
   vi.advanceTimersByTime(prepareAt / 2);
@@ -81,13 +83,13 @@ it("an explicit-only cache request does not arm an idle timer", async () => {
 
 it("only boolean true enables idle compaction", async () => {
   const on = await largeSession(true);
-  await on.status();
+  await on.command.run();
   expect(on.notices[0] ?? "").toMatch(/idle compaction on/);
   const disabled = [await largeSession(), await largeSession(false), await largeSession("true")];
   vi.advanceTimersByTime(prepareAt);
   expect(on.requests).toHaveLength(1);
   for (const host of disabled) {
-    await host.status();
+    await host.command.run();
     expect(host.notices[0] ?? "").toMatch(/idle compaction off/);
     expect(host.requests).toHaveLength(0);
   }
@@ -116,21 +118,13 @@ it("idle preparation runs at 90% and applies only on the next cold prompt", asyn
   expect(host.calls).toHaveLength(1);
 });
 
-it("early return cancels idle-only preparation without calling compact", async () => {
+it("a cold return cancels pending idle work without waiting or paying for a replacement", async () => {
   const host = await largeSession(true);
   vi.advanceTimersByTime(prepareAt);
-  await host.emit("input", { text: "Already back" });
-  expect(host.requests[0]?.signal.aborted).toBeTruthy();
-  expect(host.calls).toHaveLength(0);
-});
-
-it("a cold return never waits for a late idle timer or triggers a paid fallback", async () => {
-  const host = await largeSession(true);
-  vi.advanceTimersByTime(prepareAt);
-  expect(host.requests).toHaveLength(1);
   // Simulate sleep while the idle preparation is still pending.
   vi.setSystemTime(Date.now() + hour - prepareAt + 1);
   await host.emit("input", { text: "Continue" });
+  expect(host.requests).toHaveLength(1);
   expect(host.calls).toHaveLength(0);
   expect(host.requests[0]?.signal.aborted).toBeTruthy();
 });
@@ -141,16 +135,15 @@ it("idle resume rechecks background work before applying a ready summary", async
   await host.reply("## Goal\nDo not apply");
   host.branch.push({
     type: "custom",
-    id: "active",
-    parentId: "anchor",
-    timestamp,
+    ...sessionEntry("active", "anchor"),
     customType: "subagents-record",
     data: { id: "sub", sessionId: "test", status: "running" },
   });
   vi.advanceTimersByTime(hour - prepareAt);
   await host.emit("input", { text: "Continue" });
   expect(host.calls).toHaveLength(0);
-  expect(host.requests[0]?.signal.aborted).toBeTruthy();
+  await host.command.run();
+  expect(host.notices.at(-1)).toMatch(/Background compaction: idle/);
 });
 
 it("an idle return reuses an existing warm checkpoint without starting another request", async () => {

@@ -51,7 +51,10 @@ it("pairs results with arguments by call ID, not completion order or tool name",
     { type: "message_end", message: lookupResult("b") },
     { type: "message_end", message: lookupResult("a") },
   ]);
-  expect(results.map(({ args }) => args)).toStrictEqual([{ id: 2 }, { id: 1 }]);
+  expect(results).toMatchObject([
+    { toolCallId: "b", args: { id: 2 } },
+    { toolCallId: "a", args: { id: 1 } },
+  ]);
 });
 
 it("exposes an explicit provider error without retrying it", async () => {

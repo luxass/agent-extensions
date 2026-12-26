@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { SearchHit } from "../src/hits.ts";
 import type { IndexedItem } from "../src/index-client.ts";
-import { cleanMatchText, copiedNoteText, readMatchText } from "../src/match-text.ts";
+import { copiedNoteText, readMatchText } from "../src/match-text.ts";
 
 function otherSessionHit(overrides: Partial<SearchHit> = {}): SearchHit {
   return {
@@ -11,7 +11,7 @@ function otherSessionHit(overrides: Partial<SearchHit> = {}): SearchHit {
     cwd: "/work",
     entryId: "e1",
     part: 2,
-    kind: "toolResult",
+    kind: "toolCall",
     timestamp: 1,
     onActiveBranch: true,
     text: "window of the text",
@@ -22,20 +22,12 @@ function otherSessionHit(overrides: Partial<SearchHit> = {}): SearchHit {
   };
 }
 
-const notCurrent = { owns: () => false, fullText: () => undefined };
-
-describe("cleanMatchText", () => {
-  it("keeps newlines and tabs and removes escapes and other control characters", () => {
-    expect(
-      cleanMatchText("\u001b[1mbold\u001b[0m\ta\r\nb\rc\u0000\u0008\u007f\u009b\u001b]8;;x\u0007d"),
-    ).toBe("bold\ta\nb\ncd");
-  });
-});
+const notCurrent = { owns: () => false, fullText: () => "same id in another session" };
 
 describe("copiedNoteText", () => {
   it("counts characters with a thousands separator", () => {
     expect(copiedNoteText("x".repeat(1234))).toBe("Copied 1,234 characters");
-    expect(copiedNoteText("é")).toBe("Copied 1 character");
+    expect(copiedNoteText("🎉")).toBe("Copied 1 character");
   });
 });
 
@@ -44,11 +36,12 @@ describe("readMatchText", () => {
     const text = await readMatchText(otherSessionHit(), {
       current: {
         owns: () => true,
-        fullText: (entryId, part) => `full ${entryId}#${part}\u001b[0m`,
+        fullText: (entryId, part) =>
+          `\u001b[1mfull ${entryId}#${part}\u001b[0m\ta\r\nb\rc\u0000\u0008\u007f\u009b\u001b]8;;x\u0007d`,
       },
-      index: undefined,
+      index: { readItem: () => Promise.resolve("stale indexed text") },
     });
-    expect(text).toBe("full e1#2");
+    expect(text).toBe("full e1#2\ta\nb\ncd");
   });
 
   it("reads index hits through the worker", async () => {
@@ -67,14 +60,14 @@ describe("readMatchText", () => {
   });
 
   it("refuses a clipped hit whose file changed, but keeps an unclipped one", async () => {
-    const index = { readItem: () => Promise.resolve(undefined) };
-    await expect(readMatchText(otherSessionHit(), { current: notCurrent, index })).rejects.toThrow(
+    const sources = { current: notCurrent, index: { readItem: () => Promise.resolve(undefined) } };
+    await expect(readMatchText(otherSessionHit(), sources)).rejects.toThrow(
       /session file changed/u,
     );
-    const whole = await readMatchText(otherSessionHit({ clippedStart: false }), {
-      current: notCurrent,
-      index,
-    });
+    await expect(
+      readMatchText(otherSessionHit({ clippedStart: false, clippedEnd: true }), sources),
+    ).rejects.toThrow(/session file changed/u);
+    const whole = await readMatchText(otherSessionHit({ clippedStart: false }), sources);
     expect(whole).toBe("window of the text");
   });
 });

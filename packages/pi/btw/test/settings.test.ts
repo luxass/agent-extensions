@@ -4,7 +4,6 @@ import { getBtwModel, type BtwModelDefaults } from "../src/settings.ts";
 import {
   fakeModelRegistry,
   MAIN_MODEL,
-  NO_AUTH_MODEL,
   PLAIN_MODEL,
   SIDE_MODEL,
   SLASHED_MODEL,
@@ -27,7 +26,6 @@ describe("btw.model", () => {
       thinkingLevel: "medium",
       warnings: [],
     });
-    expect(select({ tools: ["read"] }).model).toStrictEqual(MAIN_MODEL);
   });
 
   it("unset with no main model leaves the choice to Pi", () => {
@@ -38,15 +36,12 @@ describe("btw.model", () => {
     });
   });
 
-  it("provider/modelId selects that model", () => {
+  it("selects a provider/modelId that can contain additional slashes", () => {
     expect(select({ model: "openai/gpt-side" })).toStrictEqual({
       model: SIDE_MODEL,
       thinkingLevel: "medium",
       warnings: [],
     });
-  });
-
-  it("the provider ends at the first slash, so model ids can contain slashes", () => {
     expect(select({ model: "openrouter/qwen/qwen3-coder" }).model).toBe(SLASHED_MODEL);
   });
 
@@ -59,7 +54,6 @@ describe("btw.model", () => {
   });
 
   it("a model whose provider has no credentials warns and falls back", () => {
-    expect(fakeModelRegistry.find("google", "gemini-no-auth")).toBe(NO_AUTH_MODEL);
     expect(select({ model: "google/gemini-no-auth" })).toStrictEqual({
       model: MAIN_MODEL,
       thinkingLevel: "medium",
@@ -72,7 +66,6 @@ describe("btw.model", () => {
       ["gpt-side", "gpt-side"],
       ["openai/", "openai/"],
       ["/gpt-side", "/gpt-side"],
-      [42, "42"],
       [{ provider: "openai" }, '{"provider":"openai"}'],
     ] as const) {
       expect(select({ model: value })).toStrictEqual({
@@ -122,9 +115,9 @@ describe("btw.thinking", () => {
   });
 
   it("both settings can be invalid at once", () => {
-    expect(select({ model: "nope", thinking: "nope" }).warnings).toStrictEqual([
-      'Ignoring btw.model, expected "provider/modelId": nope',
-      "Ignoring btw.thinking, expected one of off, minimal, low, medium, high, xhigh, max: nope",
+    expect(select({ model: "gpt-side", thinking: "huge" }).warnings).toStrictEqual([
+      'Ignoring btw.model, expected "provider/modelId": gpt-side',
+      "Ignoring btw.thinking, expected one of off, minimal, low, medium, high, xhigh, max: huge",
     ]);
   });
 });

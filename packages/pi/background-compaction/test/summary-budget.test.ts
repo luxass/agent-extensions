@@ -49,18 +49,16 @@ const synthetic: Transcript = [
   { role: "branchSummary", fromId: null, summary: output, timestamp: 2 },
 ];
 
-for (const message of synthetic) {
-  it(`${message.role} cannot displace the latest user constraint`, () => {
-    const reduced = reduce([{ ...bash, excludeFromContext: true }, user, message]);
-    const prompt = reduced?.messages[1];
-    if (!(prompt?.role === "user" && Array.isArray(prompt.content)))
-      expect.fail("Expected a user prompt with content blocks");
-    const block = prompt.content[0];
-    if (block?.type !== "text") expect.fail("Expected text content");
-    expect(block.text).toContain(constraint);
-    expect(block.text).toContain("[message shortened]");
-  });
-}
+it.each(synthetic)("$role cannot displace the latest user constraint", (message) => {
+  const reduced = reduce([{ ...bash, excludeFromContext: true }, user, message]);
+  const prompt = reduced?.messages[1];
+  if (!(prompt?.role === "user" && Array.isArray(prompt.content)))
+    expect.fail("Expected a user prompt with content blocks");
+  const block = prompt.content[0];
+  if (block?.type !== "text") expect.fail("Expected text content");
+  expect(block.text).toContain(constraint);
+  expect(block.text).toContain("[message shortened]");
+});
 
 it("declines a split-turn reduction when the user constraint alone exceeds the target", () => {
   expect(

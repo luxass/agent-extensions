@@ -9,56 +9,18 @@ import type {
   SessionEntry,
   TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
-import { afterAll, expect } from "vitest";
+import { afterAll, vi } from "vitest";
 
 import backgroundCompaction from "../src/index.ts";
+import { user } from "./session-entries.ts";
 
-const previousDir = process.env.PI_CODING_AGENT_DIR;
+// A failed summary can write a log, even when the test does not inspect it.
 export const agentDir = mkdtempSync(join(tmpdir(), "pi-compaction-"));
-process.env.PI_CODING_AGENT_DIR = agentDir;
+vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 afterAll(() => {
-  if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = previousDir;
+  vi.unstubAllEnvs();
   rmSync(agentDir, { recursive: true, force: true });
 });
-
-export const timestamp = new Date(0).toISOString();
-
-export function user(id: string, parentId: string | null): SessionEntry {
-  return {
-    type: "message",
-    id,
-    parentId,
-    timestamp,
-    message: { role: "user", content: id.repeat(100), timestamp: 0 },
-  };
-}
-
-export function assistant(id: string, parentId: string, input: number): SessionEntry {
-  return {
-    type: "message",
-    id,
-    parentId,
-    timestamp,
-    message: {
-      role: "assistant",
-      model: "test",
-      provider: "test",
-      api: "openai-responses",
-      timestamp: 0,
-      stopReason: "stop",
-      content: [{ type: "text", text: "OK" }],
-      usage: {
-        input,
-        output: 1,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: input + 1,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    },
-  };
-}
 
 interface HostOptions {
   enabled?: boolean;
@@ -94,7 +56,7 @@ export function compactionHost({
 }: HostOptions = {}) {
   const settings = { ...reserves, enabled, keepRecentTokens };
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-  const branch = [user("a", null), user("b", "a")];
+  const branch: SessionEntry[] = [user("a", null), user("b", "a")];
   const requests: SummaryRequest[] = [];
   const notices: string[] = [];
   const statuses: (string | undefined)[] = [];
@@ -148,15 +110,14 @@ export function compactionHost({
       },
     },
   };
-  let status!: () => Promise<void>;
+  let command!: { name: string; run: () => Promise<void> };
   backgroundCompaction({
     on: handlers.set.bind(handlers),
     registerCommand(
       name: string,
       options: { handler: (args: string, context: typeof ctx) => Promise<void> },
     ) {
-      expect(name).toBe("background-compaction");
-      status = () => options.handler("", ctx);
+      command = { name, run: () => options.handler("", ctx) };
     },
     getSettings: () => ({ retry, compaction: settings, backgroundCompaction: { idle } }),
     getThinkingLevel: () => "off",
@@ -164,11 +125,8 @@ export function compactionHost({
 
   function emit(name: string, event: unknown = {}) {
     const handler = handlers.get(name);
-    if (!handler) expect.fail(`Missing ${name} handler`);
+    if (!handler) throw new Error(`Missing ${name} handler`);
     return handler(event, ctx);
-  }
-  function nonBlockingTurn() {
-    expect(turn(), "Preparation must not block a turn").toBeUndefined();
   }
   function turn() {
     return emit("turn_end", {
@@ -187,13 +145,12 @@ export function compactionHost({
   }
   async function reply(text: string, index = requests.length - 1) {
     const request = requests[index];
-    if (!request) expect.fail(`Missing summary request ${index}`);
+    if (!request) throw new Error(`Missing summary request ${index}`);
     request.resolve(text);
     await setImmediate();
   }
   return {
     turn,
-    nonBlockingTurn,
     compact,
     emit,
     reply,
@@ -201,7 +158,7 @@ export function compactionHost({
     requests,
     notices,
     statuses,
-    status,
+    command,
     usage,
     calls,
   };

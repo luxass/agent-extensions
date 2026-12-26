@@ -33,20 +33,14 @@ function branchedSession(): CurrentSessionSearcher {
 }
 
 describe("CurrentSessionSearcher", () => {
-  it("searches every branch and marks hits off the active branch", () => {
+  it("returns hits from all branches newest first and marks the active branch", () => {
     const outcome = branchedSession().search("deploy", "all");
     const byId = new Map(outcome.hits.map((hit) => [`${hit.entryId}:${hit.part}`, hit]));
     expect(outcome.fuzzy).toBe(false);
-    expect(byId.has("u2:0")).toBeTruthy();
-    expect(byId.has("u3:0")).toBeTruthy();
     expect(byId.get("u2:0")?.onActiveBranch).toBe(false);
     expect(byId.get("u3:0")?.onActiveBranch).toBe(true);
     expect(byId.get("a2:1")?.kind).toBe("toolCall");
     expect(byId.get("r2:0")?.toolName).toBe("write");
-  });
-
-  it("returns the newest hits first", () => {
-    const outcome = branchedSession().search("deploy", "all");
     const timestamps = outcome.hits.map((hit) => hit.timestamp);
     expect(timestamps).toStrictEqual(timestamps.toSorted((left, right) => right - left));
     expect(outcome.hits[0]?.entryId).toBe("s1");
@@ -54,53 +48,56 @@ describe("CurrentSessionSearcher", () => {
 
   it("applies the role filter and role prefixes", () => {
     const searcher = branchedSession();
-    expect(searcher.search("deploy", "user").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "s1",
-      "u3",
-      "u2",
-      "u1",
-    ]);
+    expect(entryIds(searcher.search("deploy", "user"))).toStrictEqual(["s1", "u3", "u2", "u1"]);
     expect(
       searcher
         .search("deploy", "tools")
         .hits.map((hit) => hit.kind)
         .toSorted(),
     ).toStrictEqual(["toolCall", "toolResult"]);
-    expect(searcher.search("tr:write deploy", "all").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "r2",
-    ]);
-    expect(searcher.search("a: makefile", "all").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "a3",
-    ]);
+    expect(entryIds(searcher.search("tr:write deploy", "all"))).toStrictEqual(["r2"]);
+    expect(entryIds(searcher.search("a: makefile", "all"))).toStrictEqual(["a3"]);
   });
 
   it("requires all terms and honors smart case", () => {
     const searcher = branchedSession();
-    expect(searcher.search("makefile deploy", "all").hits.map((hit) => hit.entryId)).toStrictEqual([
-      "u3",
-    ]);
-    expect(searcher.search("Makefile", "all").total).toBe(2);
+    expect(entryIds(searcher.search("deploy makefile", "all"))).toStrictEqual(["u3"]);
+    const exact = searcher.search("Makefile", "all");
+    expect(exact.fuzzy).toBe(false);
+    expect(exact.total).toBe(2);
     expect(searcher.search("MAKEFILE", "all").fuzzy).toBe(true);
   });
 
   it("falls back to fuzzy matching on the start of each message", () => {
-    const outcome = branchedSession().search("stp dply", "all");
+    const text = "Set up the deploy pipeline";
+    const searcher = new CurrentSessionSearcher({
+      sessionFile: undefined,
+      sessionId: "prefix",
+      cwd: "/work",
+      entries: [
+        userEntry("u1", null, text),
+        userEntry("u2", "u1", `${"filler ".repeat(100)}${text}`),
+      ],
+      activeEntryIds: new Set(["u1", "u2"]),
+    });
+    const outcome = searcher.search("stp dply", "all");
     expect(outcome.fuzzy).toBe(true);
-    expect(outcome.hits[0]?.entryId).toBe("u1");
+    expect(entryIds(outcome)).toStrictEqual(["u1"]);
     expect(outcome.hits.every((hit) => hit.fuzzy)).toBeTruthy();
   });
 
   it("lists everything for an empty query", () => {
     const searcher = branchedSession();
     const outcome = searcher.search("", "all");
+    expect(outcome.hits).toHaveLength(9);
     expect(outcome.total).toBe(searcher.size);
     expect(outcome.fuzzy).toBe(false);
   });
 
   it("limits returned hits but reports the full count", () => {
     const outcome = branchedSession().search("deploy", "all", 2);
-    expect(outcome.hits).toHaveLength(2);
-    expect(outcome.total).toBeGreaterThan(2);
+    expect(entryIds(outcome)).toStrictEqual(["s1", "u3"]);
+    expect(outcome.total).toBe(6);
   });
 });
 
@@ -157,8 +154,8 @@ describe("CurrentSessionSearcher filters", () => {
       sessionFile: undefined,
       sessionId: "literal",
       cwd: "/work",
-      entries: [userEntry("u1", null, "try is:pinned")],
-      activeEntryIds: new Set(["u1"]),
+      entries: [userEntry("u1", null, "try is:pinned"), userEntry("u2", "u1", "other text")],
+      activeEntryIds: new Set(["u1", "u2"]),
     });
     const pins = new Set<string>();
     expect(entryIds(searcher.search("is:pinned", "all"))).toStrictEqual(["u1"]);
@@ -169,7 +166,7 @@ describe("CurrentSessionSearcher filters", () => {
 
   it("keeps messages since a relative time, counted back from the given now", () => {
     const searcher = datedSession();
-    expect(entryIds(searcher.search("deploy since:2d", "all", 500, NOW))).toStrictEqual([
+    expect(entryIds(searcher.search("deploy since:1d", "all", 500, NOW))).toStrictEqual([
       "hour",
       "day",
     ]);
@@ -183,7 +180,7 @@ describe("CurrentSessionSearcher filters", () => {
 
   it("keeps messages until a relative time or a date", () => {
     const searcher = datedSession();
-    expect(entryIds(searcher.search("deploy until:2d", "all", 500, NOW))).toStrictEqual([
+    expect(entryIds(searcher.search("deploy until:1d", "all", 500, NOW))).toStrictEqual([
       "days",
       "weeks",
     ]);
@@ -206,7 +203,8 @@ describe("CurrentSessionSearcher filters", () => {
   });
 
   it("ignores an invalid time filter instead of matching nothing", () => {
-    expect(datedSession().search("deploy since:soon", "all", 500, NOW).total).toBe(4);
+    const outcome = datedSession().search("three since:soon", "all", 500, NOW);
+    expect(entryIds(outcome)).toStrictEqual(["days"]);
   });
 
   it("keeps every message or none by the session name", () => {
@@ -270,9 +268,8 @@ describe("CurrentSessionSearcher.searchForAllSessions", () => {
 
   it("applies the role filter and never falls back to fuzzy matches", () => {
     const searcher = branchedSession();
-    const users = searcher.searchForAllSessions("deploy", "user", 20).hits;
-    expect(users.length).toBeGreaterThan(0);
-    expect(users.every((hit) => hit.kind === "user" || hit.kind === "shell")).toBeTruthy();
+    const users = searcher.searchForAllSessions("deploy", "user", 20);
+    expect(entryIds(users)).toStrictEqual(["s1", "u3", "u2", "u1"]);
     expect(searcher.searchForAllSessions("stp dply", "all", 20).hits).toHaveLength(0);
   });
 

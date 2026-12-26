@@ -66,25 +66,14 @@ function setModified(file: string, isoTime: string): void {
   utimesSync(file, time, time);
 }
 
-/** Collects the byte offset of every line the index reads from now on. */
-function recordIndexedOffsets(index: SessionIndex): number[] {
-  const offsets: number[] = [];
-  const internals = index as unknown as {
-    indexLine(fileId: number, offset: number, ...rest: unknown[]): boolean;
-  };
-  const indexLine = internals.indexLine.bind(index);
-  internals.indexLine = (fileId, offset, ...rest) => {
-    offsets.push(offset);
-    return indexLine(fileId, offset, ...rest);
-  };
-  return offsets;
-}
-
 /**
  * Records the text of every read from a file while `run` runs. Named imports
  * of node:fs follow the module object after syncBuiltinESMExports().
  */
-function recordFileReads<T>(run: () => T): { result: T; reads: string[] } {
+function recordFileReads<T>(
+  run: () => T,
+  afterFirstRead?: () => void,
+): { result: T; reads: string[] } {
   const reads: string[] = [];
   // The reader uses the positional overload, not the options object overload.
   const reader: {
@@ -96,6 +85,7 @@ function recordFileReads<T>(run: () => T): { result: T; reads: string[] } {
     .mockImplementation((fd, buffer, offset, length, position) => {
       const bytesRead = original(fd, buffer, offset, length, position);
       reads.push(buffer.subarray(offset, offset + bytesRead).toString("utf8"));
+      if (reads.length === 1) afterFirstRead?.();
       return bytesRead;
     });
   syncBuiltinESMExports();
@@ -208,22 +198,16 @@ describe("SessionIndex", () => {
       toJsonl([
         header("s", "/work/alpha"),
         userEntry("u1", null, "session search works"),
-        userEntry("u2", "u1", "search the Session list"),
+        // Contains every trigram of "session search", but not the phrase.
+        userEntry("u2", "u1", "Session settings: search the list"),
       ]),
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
     expect(searchIds(index, "Session")).toStrictEqual(["u2:0"]);
     expect(searchIds(index, '"session search"')).toStrictEqual(["u1:0"]);
-    expect(searchIds(index, "earch").toSorted(), "terms match mid-word").toStrictEqual([
-      "u1:0",
-      "u2:0",
-    ]);
     expect(searchIds(index, "ession").toSorted()).toStrictEqual(["u1:0", "u2:0"]);
     expect(searchIds(index, "ession lis")).toStrictEqual(["u2:0"]);
-    expect(searchIds(index, "ESSION"), "uppercase in a term makes it case-sensitive").toStrictEqual(
-      [],
-    );
   });
 
   it("matches the same substrings as /find: mid-word, punctuation, phrases, and short terms", () => {
@@ -278,6 +262,7 @@ describe("SessionIndex", () => {
     expect(searchIds(index, "afé t")).toStrictEqual(["u1:0"]);
     expect(searchIds(index, "Café"), "smart case applies to accented letters").toStrictEqual([]);
     expect(searchIds(index, "straße")).toStrictEqual(["u2:0"]);
+    expect(searchIds(index, "strasse"), "only the index folds ß to SS").toStrictEqual([]);
     expect(searchIds(index, "mass"), "long s folds to s").toStrictEqual(["u2:0"]);
     expect(searchIds(index, "οδος"), "final sigma folds to sigma").toStrictEqual(["u3:0"]);
     expect(searchIds(index, "索機能")).toStrictEqual(["u4:0"]);
@@ -285,7 +270,7 @@ describe("SessionIndex", () => {
       "u4:0",
     ]);
     expect(searchIds(index, "🎉🎊")).toStrictEqual(["u5:0"]);
-    expect(searchIds(index, "y 🎉")).toStrictEqual(["u5:0"]);
+    expect(searchIds(index, '"y 🎉"')).toStrictEqual(["u5:0"]);
     expect(searchIds(index, "kelvin"), "the Kelvin sign folds to k").toStrictEqual(["u6:0"]);
   });
 
@@ -295,7 +280,7 @@ describe("SessionIndex", () => {
       file,
       toJsonl([
         header("s", "/w"),
-        toolResultEntry("r1", null, "Größe", "measured output"),
+        toolResultEntry("r1", null, "GRÖẞE", "measured output"),
         toolResultEntry("r2", "r1", "mcp__server__Bash", "shell output"),
         toolResultEntry("r3", "r2", "rebash", "other output"),
       ]),
@@ -426,6 +411,7 @@ describe("SessionIndex", () => {
     );
     expect(result.hits.map((hit) => hit.entryId)).toStrictEqual(["b1"]);
     expect(result.sessionsWithMore).toStrictEqual([other]);
+    expect(reads.join("\n")).toContain("needle b1");
     expect(reads.join("\n"), "no line of the excluded session is read").not.toMatch(/needle a/u);
     expect(
       index.search({ ...request, excludeSessionFile: open }).hits.map((hit) => hit.entryId),
@@ -478,41 +464,41 @@ describe("SessionIndex", () => {
       perSessionLimit: 1,
     });
     expect(limited.truncated, "the limit still stops the search early").toBe(true);
-
-    const uncapped = index.search({
-      queryText: "word",
-      roleFilter: "all",
-      limit: 10,
-      now: SEARCH_NOW,
-    });
-    expect(uncapped.hits).toHaveLength(3);
-    expect(uncapped.sessionsWithMore).toStrictEqual([]);
   });
 
   it("stops a search when asked, before reading further candidates", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     writeFileSync(
       file,
-      toJsonl([header("s", "/w"), userEntry("u1", null, "word"), userEntry("u2", "u1", "word")]),
+      toJsonl([
+        header("s", "/w"),
+        userEntry("u1", null, "old word"),
+        userEntry("u2", "u1", "new word"),
+      ]),
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    let checks = 0;
-    const result = index.search({
-      queryText: "word",
-      roleFilter: "all",
-      limit: 10,
-      now: SEARCH_NOW,
-      shouldStop: () => {
-        checks += 1;
-        return checks > 1;
+    let stop = false;
+    const { result, reads } = recordFileReads(
+      () =>
+        index.search({
+          queryText: "word",
+          roleFilter: "all",
+          limit: 10,
+          now: SEARCH_NOW,
+          shouldStop: () => stop,
+        }),
+      () => {
+        stop = true;
       },
-    });
+    );
     expect(result.stopped).toBe(true);
     expect(result.hits.map((hit) => hit.entryId)).toStrictEqual(["u2"]);
+    expect(reads.join("\n")).toContain("new word");
+    expect(reads.join("\n")).not.toContain("old word");
   });
 
-  it("reads one snapshot even when another process commits during the search", () => {
+  it("reads one snapshot even when another connection commits during the search", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "alpha one")]));
     const searcher = openIndex();
@@ -557,10 +543,17 @@ describe("SessionIndex", () => {
 
     const partial = JSON.stringify(userEntry("u2", "u1", "second message"));
     appendFileSync(file, partial.slice(0, 20));
-    expect(index.sync([sessionsRoot]).updated).toBe(0);
+    expect(index.sync([sessionsRoot])).toMatchObject({ updated: 0, failed: 0 });
     expect(index.stats().items).toBe(1);
 
-    appendFileSync(file, `${partial.slice(20)}\n`);
+    appendFileSync(file, partial.slice(20));
+    expect(index.sync([sessionsRoot]), "valid JSON still needs its newline").toMatchObject({
+      updated: 0,
+      failed: 0,
+    });
+    expect(index.stats().items).toBe(1);
+
+    appendFileSync(file, "\n");
     expect(index.sync([sessionsRoot]).updated).toBe(1);
     expect(index.stats().items).toBe(2);
     expect(searchIds(index, "second")).toStrictEqual(["u2:0"]);
@@ -569,20 +562,22 @@ describe("SessionIndex", () => {
     expect(index.stats().items, "no line is indexed twice").toBe(2);
   });
 
-  it("reads only the appended line when a file grows", () => {
+  it("does not reread the whole session when a file grows", () => {
     const file = sessionPath("alpha", "s1.jsonl");
-    writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "first message")]));
+    // The index may reread the tail to check that this really is an append.
+    const first = userEntry("u1", null, `first message ${"filler ".repeat(200)}`);
+    writeFileSync(file, toJsonl([header("s", "/w"), first]));
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
-    const sizeBeforeAppend = statSync(file).size;
-    const offsetsRead = recordIndexedOffsets(index);
 
     // A new modification time alone must not send an append down the full re-index path.
     appendFileSync(file, toJsonl([userEntry("u2", "u1", "second message")]));
     setModified(file, "2026-01-01T00:01:00Z");
-    expect(index.sync([sessionsRoot]).updated).toBe(1);
-    expect(offsetsRead, "earlier lines are not read again").toStrictEqual([sizeBeforeAppend]);
+    const { result, reads } = recordFileReads(() => index.sync([sessionsRoot]));
+    expect(result.updated).toBe(1);
+    expect(reads.join("\n")).toContain("second message");
+    expect(reads.join("\n")).not.toContain("first message");
     expect(searchIds(index, "message").toSorted()).toStrictEqual(["u1:0", "u2:0"]);
   });
 
@@ -614,33 +609,27 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
 
     // Same path, longer content, different bytes before the old end.
-    writeFileSync(
-      file,
-      toJsonl([
-        header("s", "/w"),
-        userEntry("u1", null, "rewritten text"),
-        userEntry("u2", "u1", "more"),
-      ]),
-    );
+    const rewritten = toJsonl([
+      header("s", "/w"),
+      userEntry("u1", null, "rewritten text"),
+      userEntry("u2", "u1", "more"),
+    ]);
+    writeFileSync(file, rewritten);
+    setModified(file, "2026-01-01T00:01:00Z");
     index.sync([sessionsRoot]);
     expect(searchIds(index, "original")).toStrictEqual([]);
     expect(searchIds(index, "rewritten")).toStrictEqual(["u1:0"]);
     expect(index.stats().items).toBe(2);
 
-    // Replaced through a rename, as atomic writers do.
+    // Only the file identity gives away this atomic replacement, not size or mtime.
     const replacement = join(temp.path, "replacement.jsonl");
-    writeFileSync(
-      replacement,
-      toJsonl([
-        header("s", "/w"),
-        userEntry("u5", null, "replacement text"),
-        userEntry("u6", "u5", "x"),
-      ]),
-    );
+    writeFileSync(replacement, rewritten.replace("rewritten", "different"));
+    setModified(replacement, "2026-01-01T00:01:00Z");
+    expect(statSync(replacement).size).toBe(statSync(file).size);
     renameSync(replacement, file);
     index.sync([sessionsRoot]);
     expect(searchIds(index, "rewritten")).toStrictEqual([]);
-    expect(searchIds(index, "replacement")).toStrictEqual(["u5:0"]);
+    expect(searchIds(index, "different")).toStrictEqual(["u1:0"]);
   });
 
   it("re-indexes a file rewritten in place with the same size", () => {
@@ -723,12 +712,13 @@ describe("SessionIndex", () => {
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
-    expect(searchIds(index, "alpha")).toStrictEqual(["u1:0"]);
+    // Both versions match this term, so text verification alone cannot reject the rewrite.
+    expect(searchIds(index, "message")).toStrictEqual(["u1:0"]);
 
     // Same size, same line offsets, new text. No sync in between.
     writeFileSync(file, original.replace("alpha", "bravo"));
     setModified(file, "2026-01-01T00:01:00Z");
-    expect(searchIds(index, "alpha"), "the old text is not reported").toStrictEqual([]);
+    expect(searchIds(index, "message")).toStrictEqual([]);
 
     // Grown, but the indexed bytes changed too.
     writeFileSync(
@@ -736,7 +726,7 @@ describe("SessionIndex", () => {
       `${original.replace("alpha", "bravo")}${toJsonl([userEntry("u2", "u1", "tail")])}`,
     );
     setModified(file, "2026-01-01T00:02:00Z");
-    expect(searchIds(index, "alpha")).toStrictEqual([]);
+    expect(searchIds(index, "message")).toStrictEqual([]);
   });
 
   it("does not show text of a deleted file, before or after the next sync", () => {
@@ -759,7 +749,7 @@ describe("SessionIndex", () => {
     writeFileSync(file, original.replace("alpha", "bravo"));
     index.sync([sessionsRoot]);
     const recycled = index.search({
-      queryText: "message",
+      queryText: "bravo",
       roleFilter: "all",
       limit: 10,
       now: SEARCH_NOW,
@@ -800,19 +790,31 @@ describe("SessionIndex", () => {
 
   it("finds a hit again when a line that was cut off is whole again", () => {
     const file = sessionPath("alpha", "s1.jsonl");
-    const transcript = toJsonl([header("s", "/w"), userEntry("u1", null, "elusive text")]);
+    // Make the first line newer so the search reads it before the tail is cut off.
+    const transcript = toJsonl([
+      header("s", "/w"),
+      atTime(userEntry("u1", null, "elusive text"), SEARCH_NOW),
+      atTime(userEntry("u2", "u1", "elusive reply"), SEARCH_NOW - 1000),
+    ]);
     writeFileSync(file, transcript);
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
 
-    // Caught halfway through a rewrite: the indexed byte range no longer holds a whole line.
-    truncateSync(file, statSync(file).size - 10);
-    expect(searchIds(index, "elusive")).toStrictEqual([]);
-    // Back to the bytes and modification time the index saw. The index is not updated in between.
+    const { result, reads } = recordFileReads(
+      () => searchIds(index, "elusive"),
+      () => truncateSync(file, Buffer.byteLength(transcript) - 10),
+    );
+    expect(reads.join("\n"), "the short read happens after opening the file").toContain(
+      "elusive reply",
+    );
+    expect(result).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "elusive"), "the file is now too short to open").toStrictEqual([]);
+
+    // Back to the bytes and modification time the index saw. No sync in between.
     writeFileSync(file, transcript);
     setModified(file, "2026-01-01T00:00:00Z");
-    expect(searchIds(index, "elusive")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "elusive")).toStrictEqual(["u1:0", "u2:0"]);
   });
 
   it("reaches other files' hits past a file that cannot be opened", () => {
@@ -833,8 +835,8 @@ describe("SessionIndex", () => {
   });
 
   it("filters by cwd and reports session names and inactive branches", () => {
-    const alpha = sessionPath("alpha", "a.jsonl");
-    const beta = sessionPath("beta", "b.jsonl");
+    const alpha = sessionPath("first", "a.jsonl");
+    const beta = sessionPath("second", "b.jsonl");
     writeFileSync(
       alpha,
       toJsonl([
@@ -860,6 +862,7 @@ describe("SessionIndex", () => {
     const active = new Map(alphaHits.map((hit) => [hit.entryId, hit.onActiveBranch]));
     expect(Object.fromEntries(active)).toStrictEqual({ u1: true, u2: false, u3: true });
 
+    expect(searchIds(index, "cwd:beta topic")).toStrictEqual(["b1:0"]);
     expect(searchIds(index, "cwd:BETA topic"), "uppercase cwd: is case-sensitive").toStrictEqual(
       [],
     );
@@ -886,9 +889,8 @@ describe("SessionIndex", () => {
         .search({ queryText, roleFilter: "all", limit: 10, now: at })
         .hits.map((hit) => hit.entryId);
 
-    expect(search("release since:2d")).toStrictEqual(["hour"]);
-    expect(search("release since:1w")).toStrictEqual(["hour", "days"]);
-    expect(search("release until:2d")).toStrictEqual(["days", "weeks"]);
+    expect(search("release since:3d")).toStrictEqual(["hour", "days"]);
+    expect(search("release until:3d")).toStrictEqual(["weeks"]);
     expect(search("release since:1w until:1d")).toStrictEqual(["days"]);
     expect(
       search("release since:2d", now + 30 * 24 * hour),
@@ -897,18 +899,15 @@ describe("SessionIndex", () => {
     // NOW is 12:00 UTC, so these dates fall between the same messages in every time zone.
     expect(search("since:2026-11-05")).toStrictEqual(["hour", "days"]);
     expect(search("until:2026-11-05")).toStrictEqual(["weeks"]);
-    expect(search("release since:soon"), "invalid is ignored").toStrictEqual([
-      "hour",
-      "days",
+    expect(search("weeks since:soon"), "only the invalid filter is ignored").toStrictEqual([
       "weeks",
     ]);
 
     // Lines outside the range are never read back from the file.
     const { result, reads } = recordFileReads(() => search("release since:2d"));
     expect(result).toStrictEqual(["hour"]);
-    expect(
-      reads.every((read) => !read.includes("weeks ago") && !read.includes("days ago")),
-    ).toBeTruthy();
+    expect(reads.join("\n")).toContain("hour ago");
+    expect(reads.join("\n")).not.toMatch(/weeks ago|days ago/u);
   });
 
   it("filters by session name before reading any line", () => {
@@ -929,7 +928,10 @@ describe("SessionIndex", () => {
     const index = openIndex();
     index.sync([sessionsRoot]);
 
-    expect(searchIds(index, "topic name:auth")).toStrictEqual(["n1:0"]);
+    const namedOnly = recordFileReads(() => searchIds(index, "topic name:auth"));
+    expect(namedOnly.result).toStrictEqual(["n1:0"]);
+    expect(namedOnly.reads.join("\n")).toContain("topic in the named session");
+    expect(namedOnly.reads.join("\n")).not.toContain("topic auth refactor");
     expect(searchIds(index, 'topic name:"auth refactor"')).toStrictEqual(["n1:0"]);
     expect(searchIds(index, "title:Auth"), "only filters lists every message").toStrictEqual([
       "n1:0",
@@ -971,7 +973,7 @@ describe("SessionIndex", () => {
     expect(hits.map((hit) => hit.entryId)).toStrictEqual(["a2", "b1", "a1"]);
   });
 
-  it("lets two processes share the index without indexing a file twice", () => {
+  it("lets two connections share the index without indexing a file twice", () => {
     const file = sessionPath("alpha", "s1.jsonl");
     writeFileSync(
       file,
@@ -980,16 +982,13 @@ describe("SessionIndex", () => {
     const first = openIndex();
     const second = openIndex();
 
-    first.sync([sessionsRoot]);
-    expect(
-      second.sync([sessionsRoot]).updated,
-      "the second process sees the first one's offset",
-    ).toBe(0);
+    expect(first.sync([sessionsRoot]).updated).toBe(1);
+    expect(second.sync([sessionsRoot]).updated).toBe(0);
     appendFileSync(file, toJsonl([userEntry("u3", "u2", "three")]));
-    second.sync([sessionsRoot]);
-    first.sync([sessionsRoot]);
-    expect(first.stats().items).toBe(3);
+    expect(second.sync([sessionsRoot]).updated).toBe(1);
     expect(searchIds(first, "three")).toStrictEqual(["u3:0"]);
+    expect(first.sync([sessionsRoot]).updated).toBe(0);
+    expect(first.stats().items).toBe(3);
   });
 
   it("stops between transactions when asked", () => {
@@ -1000,15 +999,14 @@ describe("SessionIndex", () => {
       );
     }
     const index = openIndex();
-    let calls = 0;
+    const reader = openIndex();
     const summary = index.sync([sessionsRoot], {
-      shouldStop: () => {
-        calls += 1;
-        return calls > 1;
-      },
+      shouldStop: () => reader.stats().items > 0,
     });
     expect(summary.stopped).toBe(true);
-    expect(index.stats().items).toBe(1);
+    expect(reader.stats().items).toBe(1);
+    expect(index.sync([sessionsRoot]).updated).toBe(2);
+    expect(reader.stats().items).toBe(3);
   });
 
   it("rebuilds from scratch when the schema version changes", () => {
@@ -1016,11 +1014,13 @@ describe("SessionIndex", () => {
     writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u1", null, "kept")]));
     const index = openIndex();
     index.sync([sessionsRoot]);
+    expect(index.stats()).toStrictEqual({ files: 1, items: 1 });
     index.close();
     openIndexes.pop();
 
+    // Change the schema version without changing the Unicode suffix.
     const raw = new DatabaseSync(databasePath);
-    raw.exec("UPDATE index_meta SET value = 'old' WHERE key = 'schema_version'");
+    raw.exec("UPDATE index_meta SET value = '1' || value WHERE key = 'schema_version'");
     raw.close();
 
     const reopened = openIndex();

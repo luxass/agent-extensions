@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import { createModels, InMemoryCredentialStore, type Provider } from "@earendil-works/pi-ai";
 import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import kev from "../src/relay/kev.ts";
 
@@ -26,7 +26,7 @@ function loadKev(env: Record<string, string> = {}) {
   });
   kev({
     registerProvider(provider: Provider | string) {
-      if (typeof provider === "string") expect.fail("Expected a native provider");
+      if (typeof provider === "string") throw new TypeError(`Not a native provider: ${provider}`);
       models.setProvider(provider);
     },
   });
@@ -40,6 +40,7 @@ it("Kev offers login without environment variables and only exposes a text class
   if (!model) expect.fail("Missing model");
   expect(model.input).toStrictEqual(["text"]);
   expect(model.api).toBe("typesafe-system-one");
+  expect(models.getAllModels("kev")).toStrictEqual([model]);
   expect(models.getModels("kev")).toStrictEqual([]);
 
   const credential = await models.login("kev", "api_key", {
@@ -71,15 +72,10 @@ it("the stored endpoint and key take precedence over ambient settings", async ()
 it("invalid endpoints fail before requesting the key", async () => {
   for (const url of ["http://kev.example.com/v1", "https://key@kev.example.com/v1"]) {
     const models = loadKev();
-    await expect(
-      models.login("kev", "api_key", {
-        prompt: async ({ type }) => {
-          expect(type).toBe("text");
-          return url;
-        },
-        notify() {},
-      }),
-    ).rejects.toThrow(/HTTPS API base/);
-    expect(await models.checkAuth("kev")).toBeUndefined();
+    const prompt = vi.fn(async () => url);
+    const login = models.login("kev", "api_key", { prompt, notify() {} });
+    await expect(login, url).rejects.toThrow(/HTTPS API base/);
+    expect(prompt, url).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "text" }));
+    expect(await models.checkAuth("kev"), url).toBeUndefined();
   }
 });

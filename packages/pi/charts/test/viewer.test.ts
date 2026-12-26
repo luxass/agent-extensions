@@ -15,7 +15,7 @@ const spec = { marks: [{ type: "bar" as const, y: [1, 3] }] };
 function setup(t: TestContext, interact?: (view: Component, terminal: { rows: number }) => void) {
   const capabilities = getCapabilities();
   t.onTestFinished(() => setCapabilities(capabilities));
-  setCapabilities({ ...capabilities, images: "kitty" });
+  setCapabilities({ ...capabilities, images: "iterm2" });
 
   const events = createEventBus();
   const shutdown = new Set<() => void>();
@@ -68,7 +68,6 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
 }
 
 it("show uses the host theme and resizes one temporary image until cancel or q", async (t) => {
-  let prefix = "";
   let key = "cancel";
   const { api, ctx } = setup(t, (view, terminal) => {
     for (const [width, rows] of [
@@ -80,8 +79,11 @@ it("show uses the host theme and resizes one temporary image until cancel or q",
       view.invalidate();
       const lines = view.render(width);
       expect(lines.length).toBeLessThanOrEqual(rows);
-      expect(lines[0]?.includes("\u001b_G")).toBeTruthy();
-      expect(lines[0]?.includes(prefix)).toBeTruthy();
+      const pictures = lines.filter((line) => line.includes("1337;File="));
+      expect(pictures).toHaveLength(1);
+      expect(pictures[0]!.includes(png), "The complete themed PNG should survive resize").toBe(
+        true,
+      );
       expect(lines.at(-1)!).toMatch(/Esc or q/);
     }
     expect(view.render(90).at(-1)!).not.toMatch(/s save|older|newer/);
@@ -90,7 +92,7 @@ it("show uses the host theme and resizes one temporary image until cancel or q",
     view.handleInput?.("s");
     view.handleInput?.(key);
   });
-  prefix = (await api.render(spec, { theme: ctx.ui.theme })).data.slice(0, 256);
+  const png = (await api.render(spec, { theme: ctx.ui.theme })).data;
   expect(await api.show(ctx, spec)).toBe(true);
   key = "q";
   expect(await api.show(ctx, spec)).toBe(true);
@@ -121,8 +123,9 @@ it("show handles session shutdown before the PNG is ready or while the view is o
 
 it("caller cancellation closes the viewer and rejects with the signal reason", async (t) => {
   const controller = new AbortController();
-  const { api, ctx } = setup(t, () => controller.abort());
+  const reason = new Error("Caller closed the report");
+  const { api, ctx } = setup(t, () => controller.abort(reason));
   const { signal } = controller;
-  await expect(api.show(ctx, spec, { signal })).rejects.toMatchObject({ name: "AbortError" });
-  await expect(api.show(ctx, spec, { signal })).rejects.toMatchObject({ name: "AbortError" });
+  await expect(api.show(ctx, spec, { signal })).rejects.toBe(reason);
+  await expect(api.show(ctx, spec, { signal })).rejects.toBe(reason);
 });

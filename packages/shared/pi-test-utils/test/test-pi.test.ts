@@ -55,13 +55,15 @@ it("concurrent sessions isolate their directories, scripts, and history", async 
     [second, b, "B", "A"],
   ] as const) {
     expect(provider.requests).toHaveLength(1);
-    expect(JSON.stringify(provider.requests)).toContain(`prompt ${own}`);
+    const requests = JSON.stringify(provider.requests);
+    expect(requests).toContain(`prompt ${own}`);
+    expect(requests).not.toContain(`prompt ${other}`);
     expect(JSON.stringify(pi.session.messages)).toContain(`reply ${own}`);
     expect(JSON.stringify(pi.session.messages)).not.toContain(`reply ${other}`);
   }
 });
 
-it("aborts a pending reply before shutdown, then removes both directories exactly once", async () => {
+it("aborts a pending reply, shuts down once, and removes the session directory", async () => {
   let started!: () => void;
   const waiting = new Promise<void>((resolve) => {
     started = resolve;

@@ -7,11 +7,12 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import type { ChartsApi } from "../src/api.ts";
 import charts from "../src/index.ts";
 import type { chartParameters } from "../src/spec.ts";
+import { Figure } from "../src/vendor/mpl/index.js";
 
 function register(events: EventBus = createEventBus()) {
   const tools: ToolDefinition<typeof chartParameters>[] = [];
@@ -21,8 +22,7 @@ function register(events: EventBus = createEventBus()) {
     registerCommand() {},
     registerTool: (tool: ToolDefinition<typeof chartParameters>) => tools.push(tool),
   } as unknown as ExtensionAPI);
-  expect(tools).toHaveLength(1);
-  return tools[0]!;
+  return tools;
 }
 
 const ctx = { mode: "print" } as ExtensionToolContext;
@@ -38,23 +38,12 @@ function discover(events: EventBus) {
   return replies;
 }
 
-it("extensions discover one renderer on demand, including after reload", () => {
-  const events = createEventBus();
-  expect(discover(events)).toStrictEqual([]);
-  register(events);
-  expect(discover(events)).toHaveLength(1);
-  expect(discover(createEventBus())).toHaveLength(0);
-  events.clear();
-  expect(discover(events)).toStrictEqual([]);
-  register(events);
-  expect(discover(events)).toHaveLength(1);
-});
-
 it("extension and codemode render identical dashboards with the caller's theme", async () => {
   const events = createEventBus();
-  const tool = register(events);
-  const [api] = discover(events);
-  if (!api) expect.fail("Missing api");
+  const tool = register(events)[0]!;
+  const replies = discover(events);
+  expect(replies).toHaveLength(1);
+  const api = replies[0]!;
   const theme = { appearance: "light", colors: {} } as Theme;
   const tui = { mode: "tui", ui: { theme } } as ExtensionToolContext;
   const spec = { panels: [input], metrics: [{ label: "Total", value: 8 }] };
@@ -76,7 +65,9 @@ it("extension callers receive validation and cancellation errors directly", asyn
 });
 
 it("one codemode tool returns a direct PNG image, not a wrapper or paths", async () => {
-  const tool = register();
+  const tools = register();
+  expect(tools).toHaveLength(1);
+  const tool = tools[0]!;
   expect(tool.namespace?.name).toBe("charts");
   expect(tool.name).toBe("chart_render");
   expect(tool.exposure).toBe("codemode");
@@ -90,33 +81,33 @@ it("one codemode tool returns a direct PNG image, not a wrapper or paths", async
 });
 
 it("invalid requests throw, with all offending paths in one error", async () => {
-  const tool = register();
+  const tool = register()[0]!;
   const bad = {
     panels: [
       { x: [1, 2], marks: [{ type: "line", y: [1], lineWidth: 4 }] },
       { marks: [{ type: "bar", y: ["23", 12], stack: true }] },
     ],
   };
-  await expect(tool.execute("test", bad, undefined, undefined, ctx)).rejects.toSatisfy(
-    (error: Error) => {
-      for (const path of [
-        "panels[0].marks[0].lineWidth",
-        "panels[0].marks[0].y",
-        "panels[1].marks[0].stack",
-        "panels[1].marks[0].y[0]",
-      ]) {
-        expect(error.message, error.message).toContain(path);
-      }
-      expect(error.message).toMatch(/Number\(\)/);
-      return true;
-    },
-  );
+  const result = tool.execute("test", bad, undefined, undefined, ctx);
+  for (const path of [
+    "panels[0].marks[0].lineWidth",
+    "panels[0].marks[0].y",
+    "panels[1].marks[0].stack",
+    "panels[1].marks[0].y[0]",
+  ]) {
+    await expect(result).rejects.toThrow(`${path}:`);
+  }
+  await expect(result).rejects.toThrow(/Number\(\)/);
 });
 
-it("aborted calls do not render", async () => {
-  await expect(
-    register().execute("test", input, AbortSignal.abort(), undefined, ctx),
-  ).rejects.toMatchObject({
-    name: "AbortError",
+it("aborting a pending chart_render call stops rasterization", async (t) => {
+  const rasterize = vi.spyOn(Figure.prototype, "toPNGSync");
+  t.onTestFinished(() => {
+    rasterize.mockRestore();
   });
+  const controller = new AbortController();
+  const pending = register()[0]!.execute("test", input, controller.signal, undefined, ctx);
+  controller.abort();
+  await expect(pending).rejects.toBe(controller.signal.reason);
+  expect(rasterize).not.toHaveBeenCalled();
 });

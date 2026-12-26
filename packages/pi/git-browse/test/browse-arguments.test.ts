@@ -12,9 +12,6 @@ it("flags precede the target and quoted ranges normalize to ascending lines", ()
     markdown: false,
     permalink: true,
   });
-  for (const input of ["--unknown", "--copy -n", "file:0", ":10", "--permalink repo"]) {
-    expect(() => parseBrowseRequest(input)).toThrow();
-  }
 });
 
 const defaults = { copy: false, markdown: false, permalink: false };
@@ -67,6 +64,10 @@ it("comparison endpoints and issue numbers are distinct from path requests", () 
 
 it("reject missing arguments, invalid values and incompatible options", () => {
   for (const input of [
+    "--unknown",
+    "--copy -n",
+    "file:0",
+    ":10",
     '--remote ""',
     '--ref "-n"',
     "--ref bad\0ref",
@@ -119,6 +120,7 @@ it("completion distinguishes command arguments from paths and preserves option v
   ]);
   expect(complete("history src/l")).toStrictEqual(["history src/lib/"]);
   expect(complete("./p")).toStrictEqual(["./pick"]);
+  expect(complete("i")).toStrictEqual(["issue"]);
   expect(complete("./i")).toStrictEqual(["./issue 2"]);
   for (const input of ["--ref ", "--remote or", "compare ", "pr ", "issue ", "--ref v1 co"]) {
     expect(complete(input)).toStrictEqual([]);

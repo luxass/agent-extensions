@@ -26,6 +26,7 @@ describe("messageContentText", () => {
   it("skips malformed content and blocks", () => {
     expect(messageContentText({ text: "not a block array" })).toBe("");
     const invalid = [null, 1, { type: "text", text: 0 }, { type: "image" }, { type: "toolCall" }];
-    expect(messageContentText(invalid, { placeholders: true })).toBe("");
+    const valid = { type: "text", text: "still visible" };
+    expect(messageContentText([...invalid, valid], { placeholders: true })).toBe("still visible");
   });
 });

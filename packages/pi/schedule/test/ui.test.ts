@@ -9,40 +9,25 @@ import {
   type TUI,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { JobScheduler } from "../src/jobs.ts";
+import type { JobScheduler } from "../src/jobs.ts";
 import { installScheduleStatus, registerScheduleCommand, SCHEDULE_STATUS } from "../src/ui.ts";
-import { createFakeHost, FAKE_SESSION_ID, type FakeHost, installFakeBash } from "./fake-host.ts";
+import {
+  type FakeHost,
+  installFakeBash,
+  MINUTE,
+  SECOND,
+  START,
+  startScheduler,
+  useScheduleClock,
+} from "./fake-host.ts";
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
-
-/** 16:00 local time on 2026-12-03. Mock timers start the clock here. */
-const START = new Date(2026, 11, 3, 16, 0, 0).getTime();
-
-function createScheduler(host: FakeHost): JobScheduler {
-  const scheduler = new JobScheduler(host.pi, host.ctx, FAKE_SESSION_ID, true);
-  scheduler.start();
-  vi.advanceTimersByTime(0);
-  return scheduler;
-}
-
-beforeEach(() => {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-    now: START,
-  });
-});
-
-afterEach(() => {
-  vi.useRealTimers();
-});
+beforeEach(useScheduleClock);
 
 describe("installScheduleStatus", () => {
   it("shows the next job, counts down, and hides when no job is pending", () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
+    const { host, scheduler } = startScheduler();
     installScheduleStatus(host.ctx, scheduler);
     expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
 
@@ -59,14 +44,15 @@ describe("installScheduleStatus", () => {
   });
 
   it("clears the status when removed", () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
+    const { host, scheduler } = startScheduler();
     const remove = installScheduleStatus(host.ctx, scheduler);
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBe("⏰ check-ci in 1m");
 
     remove();
     expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
     scheduler.add({ name: "other", prompt: "Other.", dueAt: START + MINUTE });
+    vi.advanceTimersByTime(SECOND);
     expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
   });
 });
@@ -74,7 +60,7 @@ describe("installScheduleStatus", () => {
 describe("/schedule in RPC mode", () => {
   interface Dialogs {
     choose: (options: string[]) => string | undefined;
-    confirm: () => boolean;
+    confirm: (title: string, message: string) => boolean;
   }
 
   /** Runs `/schedule` with scripted answers. Returns the notifications it showed. */
@@ -86,7 +72,7 @@ describe("/schedule in RPC mode", () => {
       hasUI: true,
       ui: {
         select: async (_title: string, options: string[]) => dialogs.choose(options),
-        confirm: async () => dialogs.confirm(),
+        confirm: async (title: string, message: string) => dialogs.confirm(title, message),
         notify: (message: string) => notifications.push(message),
       },
     };
@@ -95,18 +81,17 @@ describe("/schedule in RPC mode", () => {
   }
 
   it("says so when no job is scheduled", async () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
-    const notifications = await runCommand(host, scheduler, {
-      choose: () => expect.fail("no list expected"),
-      confirm: () => expect.fail("no confirmation expected"),
-    });
+    const { host, scheduler } = startScheduler();
+    const choose = vi.fn(() => undefined);
+    const confirm = vi.fn(() => false);
+    const notifications = await runCommand(host, scheduler, { choose, confirm });
+    expect(choose).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
     expect(notifications).toStrictEqual(["No jobs are scheduled."]);
   });
 
   it("cancels the chosen job after confirmation", async () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
+    const { host, scheduler } = startScheduler();
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
     scheduler.add({ name: "ping", prompt: "Ping.", dueAt: START + 2 * MINUTE, every: MINUTE });
 
@@ -120,9 +105,8 @@ describe("/schedule in RPC mode", () => {
   });
 
   it("shows watches alongside timers in the footer and cancels one from /schedule", async () => {
-    const host = createFakeHost();
+    const { host, scheduler } = startScheduler();
     const calls = installFakeBash(host);
-    const scheduler = createScheduler(host);
     const remove = installScheduleStatus(host.ctx, scheduler);
     const request = {
       name: "ci",
@@ -131,7 +115,7 @@ describe("/schedule in RPC mode", () => {
       timeout: 30 * MINUTE,
       trigger: "exit",
     } as const;
-    await scheduler.watch(request, host.toolContext);
+    await scheduler.watch(request, host.ctx);
     expect(host.statuses.get(SCHEDULE_STATUS)).toBe("👀 ci");
     scheduler.add({ name: "later", prompt: "Later.", dueAt: START + 10 * MINUTE });
     expect(host.statuses.get(SCHEDULE_STATUS)).toBe("⏰ later in 10m · 👀 ci");
@@ -147,17 +131,17 @@ describe("/schedule in RPC mode", () => {
   });
 
   it("keeps the job when the confirmation is declined", async () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
+    const { host, scheduler } = startScheduler();
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
 
-    await runCommand(host, scheduler, { choose: (options) => options[0], confirm: () => false });
+    const confirm = vi.fn(() => false);
+    await runCommand(host, scheduler, { choose: (options) => options[0], confirm });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Cancel check-ci?", "Check CI.");
     expect(scheduler.pending()).toHaveLength(1);
   });
 
   it("does not cancel a new job that took the name while the dialog was open", async () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
+    const { host, scheduler } = startScheduler();
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
 
     await runCommand(host, scheduler, {
@@ -187,6 +171,9 @@ describe("/schedule in the terminal", () => {
   ) {
     registerScheduleCommand(host.pi, () => scheduler);
     const confirmations: string[] = [];
+    const overflow: string[] = [];
+    const keysAfterClose: string[] = [];
+    let closed = false;
     const terminal = { rows: 24 };
     const theme = {
       fg: (_color: string, value: string) => value,
@@ -196,7 +183,6 @@ describe("/schedule in the terminal", () => {
       ...host.ctx,
       ui: {
         async custom(factory: Parameters<ExtensionCommandContext["ui"]["custom"]>[0]) {
-          let closed = false;
           let choice: unknown;
           const component = await factory(
             { terminal, requestRender() {} } as TUI,
@@ -211,16 +197,17 @@ describe("/schedule in the terminal", () => {
             render(width = 80, rows = 24) {
               terminal.rows = rows;
               const lines = component.render(width);
-              expect(lines.length).toBeLessThanOrEqual(rows - 5);
-              for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+              if (lines.length > rows - 5) overflow.push(`${lines.length} rows, limit ${rows - 5}`);
+              for (const line of lines) {
+                if (visibleWidth(line) > width) overflow.push(`wider than ${width}: ${line}`);
+              }
               return lines.map(stripTerminalSequences).join("\n");
             },
             press(key) {
-              expect(closed, "picker already closed").toBe(false);
+              if (closed) keysAfterClose.push(key);
               component.handleInput?.(key);
             },
           });
-          expect(closed, "picker still open").toBe(true);
           return choice;
         },
         async confirm(title: string, message: string) {
@@ -231,12 +218,11 @@ describe("/schedule in the terminal", () => {
       },
     };
     await host.commands.get("schedule")?.handler("", ctx as unknown as ExtensionCommandContext);
-    return confirmations;
+    return { confirmations, closed, keysAfterClose, overflow };
   }
 
   it("previews only the selected job and keeps long prompts out of the list", async () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
+    const { host, scheduler } = startScheduler();
     scheduler.add({
       name: "digest",
       prompt: "First line\n" + "Long research summary. ".repeat(200) + "End of digest.",
@@ -246,7 +232,7 @@ describe("/schedule in the terminal", () => {
     });
     scheduler.add({ name: "later", prompt: "Other prompt.", dueAt: START + 46 * MINUTE });
 
-    const confirmations = await runPicker(host, scheduler, ({ render, press }) => {
+    const result = await runPicker(host, scheduler, ({ render, press }) => {
       const list = render();
       expect(list).toMatch(/→ digest +16:17 \(in 17m\) +every 1h\n +later +16:46 \(in 46m\)/);
       expect(list).toMatch(/skip if 2m late\n +First line/);
@@ -264,14 +250,18 @@ describe("/schedule in the terminal", () => {
       expect(next).not.toMatch(/First line|skip if/);
       press("\u001b");
     });
-    expect(confirmations).toStrictEqual([]);
+    expect(result).toStrictEqual({
+      closed: true,
+      keysAfterClose: [],
+      overflow: [],
+      confirmations: [],
+    });
     expect(scheduler.pending()).toHaveLength(2);
   });
 
   it("scrolls through the full watch command and prompt, then returns to the watch", async () => {
-    const host = createFakeHost();
+    const { host, scheduler } = startScheduler();
     const calls = installFakeBash(host);
-    const scheduler = createScheduler(host);
     scheduler.add({ name: "first", prompt: "Timer.", dueAt: START + MINUTE });
     await scheduler.watch(
       {
@@ -282,10 +272,10 @@ describe("/schedule in the terminal", () => {
         prompt: "Report errors.\nKeep it short.",
         timeout: 30 * MINUTE,
       },
-      host.toolContext,
+      host.ctx,
     );
 
-    const confirmations = await runPicker(host, scheduler, ({ render, press }) => {
+    const result = await runPicker(host, scheduler, ({ render, press }) => {
       press("\u001b[B");
       const preview = render();
       expect(preview).toMatch(/→ check-ci +30m left +watch output/);
@@ -304,16 +294,18 @@ describe("/schedule in the terminal", () => {
       expect(calls[0]?.signal?.aborted).toBe(false);
       press("\r");
     });
-    expect(confirmations).toStrictEqual([
-      "Cancel check-ci? This stops the command and discards pending output.",
-    ]);
+    expect(result).toStrictEqual({
+      closed: true,
+      keysAfterClose: [],
+      overflow: [],
+      confirmations: ["Cancel check-ci? This stops the command and discards pending output."],
+    });
     expect(calls[0]?.signal?.aborted).toBe(true);
     expect(scheduler.list().map((job) => job.name)).toStrictEqual(["first"]);
   });
 
   it("selects by job identity even when a narrow pane clips identical prefixes", async () => {
-    const host = createFakeHost();
-    const scheduler = createScheduler(host);
+    const { host, scheduler } = startScheduler();
     for (let index = 1; index <= 20; index++) {
       scheduler.add({
         name: `very-long-indistinguishable-job-name-${index}`,
@@ -321,15 +313,19 @@ describe("/schedule in the terminal", () => {
         dueAt: START + MINUTE,
       });
     }
-    const confirmations = await runPicker(host, scheduler, ({ render, press }) => {
-      expect(render(32, 16)).toMatch(/→ very-long-.*… +in 1m/);
+    const result = await runPicker(host, scheduler, ({ render, press }) => {
+      const firstPage = render(32, 16);
+      expect(firstPage).toMatch(/→ very-long-.*… +in 1m/);
+      const pageSize = firstPage.match(/very-long-/g)?.length ?? 0;
+      expect(pageSize).toBeGreaterThan(1);
       press("\u001b[6~");
-      expect(render(32, 16)).toMatch(/4\/20/);
+      expect(render(32, 16)).toContain(`Job ${pageSize + 1}.`);
       press("\u001b[F");
       expect(render(32, 16)).toMatch(/Job 20\./);
       press("\r");
     });
-    expect(confirmations[0]!).toMatch(/job-name-20\?/);
+    expect(result).toMatchObject({ closed: true, keysAfterClose: [], overflow: [] });
+    expect(result.confirmations[0]).toMatch(/job-name-20\?/);
     expect(scheduler.pending()).toHaveLength(19);
     expect(scheduler.find("very-long-indistinguishable-job-name-20")).toBeUndefined();
   });

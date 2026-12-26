@@ -82,7 +82,7 @@ it("trace follows parent order, not timestamps, and marks compaction between req
   expect(JSON.stringify(spec)).not.toMatch(/private|first|last/);
 });
 
-it("the peak metric fits a dashboard without changing recorded request costs", () => {
+it("only the peak metric rounds the cost, not the plotted request", () => {
   const total = 0.123456789123456;
   const trace = readTrace([reply("usage", { ...usage, cost: { ...usage.cost, total } })]);
   const spec = buildTraceSpec(trace);
@@ -133,17 +133,20 @@ it("a long trace preserves actual spikes and cache drops within the dashboard li
         cost: { ...usage.cost, total: n === 15 ? 12 : 0.5 },
       }),
     );
-    if (n % 10 === 0) entries.push(compaction);
+    if (n % 10 === 0) entries.push({ ...compaction, id: `compact-${n}`, parentId: String(n) });
   }
   const spec = buildTraceSpec(readTrace(entries));
   if (!spec) expect.fail("Missing spec");
   expect(spec.subtitle).toMatch(/sampled.*last 12/);
   expect(spec.metrics.map((metric) => metric.value)).toStrictEqual([4000, 400, 12]);
+  expect(spec.panels).toHaveLength(4);
   for (const { x, marks, yAxis } of spec.panels) {
     expect(x.length).toBeLessThanOrEqual(240);
     expect(x[0]).toBe(1);
     expect(x.at(-1)).toBe(4000);
-    expect(marks.length).toBeLessThanOrEqual(32);
+    expect(marks).toHaveLength(13);
+    expect(marks[1]).toMatchObject({ type: "rule", x: 3890.5 });
+    expect(marks.at(-1)).toMatchObject({ type: "rule", x: 4000.5 });
     for (const rule of marks.slice(1)) {
       if (rule.type !== "rule") expect.fail("Expected rule content");
       expect(x).toContain(rule.x - 0.5);
@@ -232,7 +235,13 @@ it("/trace opens Trace and shares one snapshot across rows, chart and picker", a
   expect(rows[1]!.label).toMatch(/Compaction after #1/);
   expect(rows[1]!.value).toBe("~80k tokens before");
   expect(rows[2]!.label).toMatch(/#2/);
-  expect(page.chart).toStrictEqual(buildTraceSpec(readTrace(branch)));
+  expect(page.chart?.panels[0]).toMatchObject({
+    x: [1, 2],
+    marks: [
+      { type: "line", y: [100, 50] },
+      { type: "rule", x: 1.5 },
+    ],
+  });
   expect(JSON.stringify(page)).not.toMatch(/private/);
   if (!page.action) expect.fail("Missing page.action");
   expect(await page.action.run()).toBeUndefined();
@@ -285,6 +294,7 @@ it("events step through the same snapshot and never navigate just by opening det
   expect(state.dialogs[2]!.title).toMatch(/Compaction after #1/);
   expect(state.dialogs[2]!.title).toMatch(/Previous request #1 · prompt 100/);
   expect(state.dialogs[2]!.title).toMatch(/Next request #2 · prompt 50/);
+  expect(state.dialogs[3]!.title).toMatch(/Entry first/);
   expect(state.confirmations[0]!).toMatch(/Later entries stay in \/tree/);
   expect(state.moves).toStrictEqual([]);
 });
@@ -321,23 +331,32 @@ it("the picker never offers to move to a tool call or the current leaf", async (
   ]);
   state.choices.push("Next event", "Next event");
   await run("events 1");
-  for (const dialog of state.dialogs)
-    expect(dialog.options.includes("Move session here…")).toBeFalsy();
+  expect(state.dialogs[0]?.title).toMatch(/Entry tool-call/);
+  expect(state.dialogs[1]?.title).toMatch(/Entry stop-with-call/);
+  expect(state.dialogs[2]?.title).toMatch(/Entry leaf/);
+  for (const dialog of state.dialogs) expect(dialog.options).not.toContain("Move session here…");
   expect(state.moves).toStrictEqual([]);
 });
 
 it("a move requires explicit confirmation, an idle Pi and an unchanged branch", async () => {
-  const { state, run } = fakePi();
-  state.confirm = true;
-  state.idle = false;
+  const { state, ctx, run } = fakePi();
+  ctx.ui.confirm = async () => {
+    state.idle = false;
+    return true;
+  };
   state.choices.push("Move session here…");
   await run("events 1");
+  expect(state.moves).toStrictEqual([]);
   state.idle = true;
-  state.leaf = "changed";
+  ctx.ui.confirm = async () => {
+    state.leaf = "changed";
+    return true;
+  };
   state.choices.push("Move session here…");
   await run("events 1");
   expect(state.moves).toStrictEqual([]);
   state.leaf = "last";
+  ctx.ui.confirm = async () => true;
   state.choices.push("Next event", "Move session here…");
   await run("events 1");
   expect(state.moves).toStrictEqual([["compact", { summarize: false }]]);

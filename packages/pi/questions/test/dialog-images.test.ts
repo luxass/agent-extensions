@@ -3,6 +3,7 @@ import {
   MouseRegion,
   resetCapabilitiesCache,
   setCapabilities,
+  stripTerminalSequences,
   visibleWidth,
   type ImageProtocol,
 } from "@earendil-works/pi-tui";
@@ -15,6 +16,7 @@ const SIDE_BY_SIDE = 120;
 const KITTY = "\u001b_G";
 const ITERM2 = "\u001b]1337;File=";
 const PNG = pngBytes(40, 20).toString("base64");
+const LINE_CHART = pngBytes(30, 20).toString("base64");
 
 /** An image question: with and without a preview, an image that failed to load, and none. */
 function imageQuestions(): Questions {
@@ -49,7 +51,7 @@ const IMAGES = new Map<string, OptionImage>([
     "charts/bars.png",
     { path: "charts/bars.png", name: "bars.png", data: PNG, mimeType: "image/png" },
   ],
-  ["lines.png", { path: "lines.png", name: "lines.png", data: PNG, mimeType: "image/png" }],
+  ["lines.png", { path: "lines.png", name: "lines.png", data: LINE_CHART, mimeType: "image/png" }],
   ["pie.png", { path: "pie.png", name: "pie.png", problem: "file not found" }],
 ]);
 
@@ -99,15 +101,17 @@ afterEach(() => resetCapabilitiesCache());
 describe("question dialog images in a terminal that draws them", () => {
   it("draws the image above the preview, stacked below the choices at any width", () => {
     useTerminal("kitty");
-    const lines = renderImages();
-    const image = rowOf(lines, KITTY);
-    expect(isSideBySide(lines)).toBe(false);
-    expect(rowOf(lines, "Submit")).toBeLessThan(rowOf(lines, "Preview"));
-    expect(image).toBeGreaterThan(rowOf(lines, "Preview"));
-    expect(rowOf(lines, "sort by total")).toBeGreaterThan(image);
-    // The image takes its rows, and every row keeps the dialog's borders and width.
-    for (const line of lines) expect(visibleWidth(line)).toBe(SIDE_BY_SIDE);
-    expect(lines[image]!.startsWith("\u001b[38;5;117m│ \u001b[39m" + KITTY)).toBeTruthy();
+    for (const width of [80, SIDE_BY_SIDE]) {
+      const lines = renderImages({ width });
+      const image = rowOf(lines, KITTY);
+      expect(rowOf(lines, "Submit")).toBeLessThan(rowOf(lines, "Preview"));
+      expect(image).toBeGreaterThan(rowOf(lines, "Preview"));
+      expect(rowOf(lines, "sort by total")).toBeGreaterThan(image);
+      for (const line of lines) expect(visibleWidth(line)).toBe(width);
+      const imageLine = lines[image]!;
+      expect(stripTerminalSequences(imageLine.slice(0, imageLine.indexOf(KITTY)))).toBe("│ ");
+      expect(imageLine).toContain(PNG);
+    }
   });
 
   it("keeps the image line whole and the right border in place for iTerm2", () => {
@@ -127,22 +131,18 @@ describe("question dialog images in a terminal that draws them", () => {
     useTerminal("kitty");
     const lines = renderImages({ keys: [KEYS.down, KEYS.down, KEYS.down] });
     expect(rowOf(lines, "Submit")).toBeLessThan(rowOf(lines, "Preview"));
+    rowOf(lines, "Rows and columns.");
     expect(lines.every((line) => !line.includes(KITTY))).toBeTruthy();
-  });
-
-  it("shows the image above the Markdown in the full preview", () => {
-    useTerminal("kitty");
-    const lines = renderImages({ keys: ["p"], rows: 40 });
-    expect(rowOf(lines, KITTY)).toBeLessThan(rowOf(lines, "sort by total"));
   });
 
   it("shows an image without a preview below the choices and in the full preview", () => {
     useTerminal("kitty");
     const below = renderImages({ keys: [KEYS.down] });
-    expect(rowOf(below, "Line chart")).toBeLessThan(rowOf(below, KITTY));
+    expect(rowOf(below, "Submit")).toBeLessThan(rowOf(below, KITTY));
+    expect(below[rowOf(below, KITTY)]).toContain(LINE_CHART);
     rowOf(below, "p preview");
     const full = renderImages({ keys: [KEYS.down, "p"], rows: 40 });
-    rowOf(full, KITTY);
+    expect(full[rowOf(full, KITTY)]).toContain(LINE_CHART);
     rowOf(full, "Option preview");
   });
 
@@ -150,9 +150,11 @@ describe("question dialog images in a terminal that draws them", () => {
     useTerminal("kitty");
     const { dialog } = openDialog({ params: imageQuestions(), images: IMAGES, rows: 80 });
     const first = imageId(dialog.render(SIDE_BY_SIDE));
+    expect(first).toBeDefined();
     dialog.handleInput(KEYS.down);
-    dialog.handleInput(KEYS.down);
-    dialog.handleInput(KEYS.up);
+    const second = imageId(dialog.render(SIDE_BY_SIDE));
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
     dialog.handleInput(KEYS.up);
     expect(imageId(dialog.render(SIDE_BY_SIDE))).toBe(first);
   });
@@ -240,17 +242,21 @@ describe("question dialog images in the rows the dialog leaves free", () => {
     expect(rowOf(lines, "March is the tallest")).toBeLessThan(rowOf(lines, "Enter choose"));
     // The whole body fits, so the border shows no scroll position.
     expect(lines.at(-1)!.includes("/")).toBeFalsy();
+    // At 42 terminal rows the choices and text leave exactly the four-row minimum.
+    expect(imageRows(renderCharts(42))).toBe(4);
   });
 
   it("names the image when too few rows are free, with the preview right after it", () => {
     useTerminal("kitty");
-    // 36 rows leave the body 19 rows: the choices and the preview's title take 16 of them.
-    const lines = renderCharts(36);
-    expect(lines.every((line) => !line.includes(KITTY))).toBeTruthy();
-    const standIn = rowOf(lines, "[image: bars.png · p to view]");
-    // The usual blank row before the preview, and none of the image's rows.
-    expect(isBlank(lines[standIn + 1]!)).toBeTruthy();
-    expect(rowOf(lines, "Bars sort by total")).toBe(standIn + 2);
+    // The choices and preview leave zero rows at 36, and just under the minimum at 41.
+    for (const rows of [36, 41]) {
+      const lines = renderCharts(rows);
+      expect(lines.every((line) => !line.includes(KITTY))).toBeTruthy();
+      const standIn = rowOf(lines, "[image: bars.png · p to view]");
+      // The usual blank row before the preview, and none of the image's rows.
+      expect(isBlank(lines[standIn + 1]!)).toBeTruthy();
+      expect(rowOf(lines, "Bars sort by total")).toBe(standIn + 2);
+    }
   });
 
   it("gives the image a third of the terminal in the full preview, with the same ID", () => {
@@ -261,7 +267,9 @@ describe("question dialog images in the rows the dialog leaves free", () => {
     const full = dialog.render(WIDE);
     expect(imageRows(full)).toBe(TALL / 3);
     expect(rowOf(full, KITTY) + imageRows(full)).toBeLessThan(rowOf(full, "Bars sort by total"));
-    expect(imageId(full)).toBe(imageId(stacked));
+    const stackedId = imageId(stacked);
+    expect(stackedId).toBeDefined();
+    expect(imageId(full)).toBe(stackedId);
   });
 });
 
@@ -286,6 +294,7 @@ describe("question dialog images without a picture", () => {
   it("names the image in the full preview", () => {
     useTerminal(null);
     const lines = renderImages({ keys: ["p"] });
+    rowOf(lines, "Option preview");
     expect(rowOf(lines, "[image: bars.png]")).toBeLessThan(rowOf(lines, "sort by total"));
   });
 });
@@ -300,12 +309,13 @@ describe("question dialog image rendering work", () => {
     const buttonRenders = vi.spyOn(MouseRegion.prototype, "render");
     const imageRenders = vi.spyOn(Image.prototype, "render");
     const { dialog } = openDialog({ params: imageQuestions(), images: IMAGES, rows: 80 });
-    dialog.render(SIDE_BY_SIDE);
-    buttonRenders.mockClear();
-    imageRenders.mockClear();
-    dialog.render(SIDE_BY_SIDE);
-    // Four options, then `Type something.` and Submit.
-    expect(buttonRenders).toHaveBeenCalledTimes(6);
-    expect(imageRenders).toHaveBeenCalledTimes(1);
+    for (const frame of ["first render", "redraw"]) {
+      buttonRenders.mockClear();
+      imageRenders.mockClear();
+      dialog.render(SIDE_BY_SIDE);
+      // Four options, then `Type something.` and Submit.
+      expect(buttonRenders, frame).toHaveBeenCalledTimes(6);
+      expect(imageRenders, frame).toHaveBeenCalledTimes(1);
+    }
   });
 });

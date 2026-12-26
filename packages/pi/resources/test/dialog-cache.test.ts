@@ -1,34 +1,30 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 
-import { countingTheme, KEYS, openDialog, sampleResources } from "./fixtures.ts";
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
+import { KEYS, openDialog, sampleResources } from "./fixtures.ts";
 
 const WIDTH = 100;
 
-/** Styling calls made while running `step`. The fake theme counts them. */
-function countCalls(counter: ReturnType<typeof countingTheme>, step: () => void): number {
-  counter.reset();
-  step();
-  return counter.calls();
-}
-
 /**
- * Styling calls for pressing `keys` on a dialog with `toolCount` tools, rendering after each
- * key. The dialog first renders and presses `setup`, which the count leaves out.
+ * Measure each key separately against a redraw of the same view. Leave setup out of the count.
  */
-function callsFor(toolCount: number, setup: readonly string[], keys: readonly string[]): number {
+function callsFor(toolCount: number, setup: readonly string[], keys: readonly string[]) {
   const counter = countingTheme();
   const { dialog } = openDialog({ resources: sampleResources(toolCount), theme: counter.theme });
-  dialog.render(WIDTH);
+  let lines = dialog.render(WIDTH);
   for (const key of setup) {
     dialog.handleInput(key);
-    dialog.render(WIDTH);
+    lines = dialog.render(WIDTH);
   }
-  return countCalls(counter, () => {
-    for (const key of keys) {
-      dialog.handleInput(key);
-      dialog.render(WIDTH);
-    }
+  return keys.map((key) => {
+    const footer = lines.at(-1);
+    const before = counter.calls();
+    dialog.handleInput(key);
+    lines = dialog.render(WIDTH);
+    const calls = counter.calls() - before;
+    const redraw = counter.measure(() => dialog.render(WIDTH));
+    return { key, calls, redraw, moved: lines.at(-1) !== footer };
   });
 }
 
@@ -38,12 +34,14 @@ describe("resources dialog rendering work", () => {
   const LARGE = 150;
 
   it("scrolling restyles only the frame, however many tools there are", () => {
-    for (const setup of [[], ["e"], ["e", KEYS.pageDown]]) {
-      for (const keys of [[KEYS.down], [KEYS.pageDown, KEYS.up], [KEYS.end, KEYS.home]]) {
-        const label = `setup ${setup.join(" ")}, keys ${keys.join(" ")}`;
-        const large = callsFor(LARGE, setup, keys);
-        expect(large, label).toBe(callsFor(SMALL, setup, keys));
-        expect(large, `${label}: ${large} calls`).toBeLessThan(150 * keys.length);
+    const keys = [KEYS.down, KEYS.pageDown, KEYS.up, KEYS.end, KEYS.home];
+    for (const setup of [[], ["e"]]) {
+      const large = callsFor(LARGE, setup, keys);
+      expect(large).toStrictEqual(callsFor(SMALL, setup, keys));
+      for (const { key, calls, redraw, moved } of large) {
+        expect(moved, `scroll ${JSON.stringify(key)}`).toBe(true);
+        expect(calls, `scroll ${JSON.stringify(key)}`).toBe(redraw);
+        expect(calls).toBeLessThan(150);
       }
     }
   });
@@ -51,10 +49,13 @@ describe("resources dialog rendering work", () => {
   it("returning to a tab or expansion state reuses its lines", () => {
     // Every state was shown once during setup, so going back styles only the frame.
     const setup = ["e", "e", "3"];
-    for (const keys of [["1"], ["1", "e", "e"]]) {
-      const large = callsFor(LARGE, setup, keys);
-      expect(large, `keys ${keys.join(" ")}`).toBe(callsFor(SMALL, setup, keys));
-      expect(large, `keys ${keys.join(" ")}: ${large} calls`).toBeLessThan(150 * keys.length);
+    const keys = ["1", "e", "e"];
+    const large = callsFor(LARGE, setup, keys);
+    expect(large).toStrictEqual(callsFor(SMALL, setup, keys));
+    for (const { key, calls, redraw, moved } of large) {
+      expect(moved, `return with ${key}`).toBe(true);
+      expect(calls, `return with ${key}`).toBe(redraw);
+      expect(calls).toBeLessThan(150);
     }
   });
 
@@ -72,13 +73,14 @@ describe("resources dialog rendering work", () => {
     expect(dialog.render(WIDTH)).toStrictEqual(fresh(["e"], WIDTH));
     expect(dialog.render(70)).toStrictEqual(fresh(["e"], 70));
     dialog.handleInput("4");
-    expect(dialog.render(70)).toStrictEqual(fresh(["e", "4"], 70));
+    // A fresh tab must not inherit another tab's expansion state.
+    expect(dialog.render(70)).toStrictEqual(fresh(["4"], 70));
     dialog.handleInput("e");
-    expect(dialog.render(70)).toStrictEqual(fresh(["e", "4", "e"], 70));
+    expect(dialog.render(70)).toStrictEqual(fresh(["4", "e"], 70));
     dialog.handleInput("1");
-    expect(dialog.render(WIDTH)).toStrictEqual(fresh(["e", "4", "e", "1"], WIDTH));
+    expect(dialog.render(WIDTH)).toStrictEqual(fresh(["e"], WIDTH));
     dialog.handleInput("e");
-    expect(dialog.render(WIDTH)).toStrictEqual(fresh(["e", "4", "e", "1", "e"], WIDTH));
+    expect(dialog.render(WIDTH)).toStrictEqual(fresh([], WIDTH));
   });
 
   it("invalidate() restyles the lines with the current theme", () => {
@@ -89,11 +91,11 @@ describe("resources dialog rendering work", () => {
       bold: (text: string) => `<b>${text}</b>`,
     } as unknown as Theme;
     const { dialog } = openDialog({ theme });
-    dialog.render(WIDTH);
+    expect(dialog.render(WIDTH).join("\n")).toContain("<dark:text>tool_1</>");
     palette = "light";
     dialog.invalidate();
     const lines = dialog.render(WIDTH).join("\n");
-    expect(lines).toContain("tool_1");
-    expect(lines.includes("<dark:"), "a line kept the old theme").toBeFalsy();
+    expect(lines).toContain("<light:text>tool_1</>");
+    expect(lines).not.toContain("<dark:");
   });
 });

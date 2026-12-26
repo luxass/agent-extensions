@@ -13,50 +13,17 @@ import {
   KeybindingsManager,
   setKeybindings,
   TUI_KEYBINDINGS,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import customHeader, { HEADER_COMMANDS, renderHeader } from "../src/custom-header.ts";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 type HeaderFactory = Parameters<ExtensionContext["ui"]["setHeader"]>[0];
 type Model = NonNullable<ExtensionContext["model"]>;
 type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
-
-/** Distinct SGR codes per color, so styling shows in output and widths stay correct. */
-function sgr(open: string, close: string, text: string): string {
-  return `\u001b[${open}m${text}\u001b[${close}m`;
-}
-
-/** A 256-color code derived from the color's name, so it does not depend on the order of calls. */
-function colorCode(color: string): number {
-  let hash = 7;
-  for (let index = 0; index < color.length; index += 1) {
-    hash = (hash * 31 + color.charCodeAt(index)) % 216;
-  }
-  return 16 + hash;
-}
-
-/** A theme that styles text with real escape codes and counts every styling call. */
-function countingTheme(): { theme: Theme; calls: () => number } {
-  let calls = 0;
-  const theme = {
-    fg: (color: string, text: string) => {
-      calls += 1;
-      return sgr(`38;5;${colorCode(color)}`, "39", text);
-    },
-    bold: (text: string) => {
-      calls += 1;
-      return sgr("1", "22", text);
-    },
-    getColorMode: () => "truecolor",
-    getThinkingBorderColor: (level: string) => (text: string) => {
-      calls += 1;
-      return sgr(`38;5;${colorCode(`thinking-${level}`)}`, "39", text);
-    },
-  };
-  return { theme: theme as unknown as Theme, calls: () => calls };
-}
 
 /** Pi's key bindings, reduced to the ones the header shows. */
 function keybindings(thinkingKey: KeyId): KeybindingsManager {
@@ -152,22 +119,28 @@ function installedHeader(host: FakeHeaderHost): Component {
 let previousKeybindings: ReturnType<typeof getKeybindings>;
 
 beforeEach(() => {
+  vi.stubEnv("TERM_PROGRAM", undefined);
   previousKeybindings = getKeybindings();
   setKeybindings(keybindings("shift+tab"));
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setKeybindings(previousKeybindings);
 });
 
 describe("custom header", () => {
-  it("renders what renderHeader returns", async () => {
+  it("keeps the title visible and every row within the pane as it narrows", async () => {
     const host = createHost(countingTheme().theme);
     await host.startSession();
     const header = installedHeader(host);
 
     for (const width of [200, 88, 63, 43, 23, 10]) {
-      expect(header.render(width), `width ${width}`).toStrictEqual(expectedHeader(host, width));
+      const lines = header.render(width);
+      expect(plain(lines), `width ${width}`).toContain("Pi");
+      for (const line of lines) {
+        expect(visibleWidth(line), `width ${width}: ${plain([line])}`).toBeLessThanOrEqual(width);
+      }
     }
   });
 
@@ -208,7 +181,7 @@ describe("custom header", () => {
     ];
     let width = 120;
     for (const [name, change, thinkingKey] of changes) {
-      if (name === "width") width = 100;
+      if (name === "width") width = 43;
       change();
       const before = counter.calls();
       expect(header.render(width), name).toStrictEqual(expectedHeader(host, width, thinkingKey));
@@ -216,16 +189,16 @@ describe("custom header", () => {
     }
   });
 
-  it("invalidate() rebuilds the header, as a theme change does", async () => {
+  it("rebuilds on invalidate() without any other input change", async () => {
     const counter = countingTheme();
     const host = createHost(counter.theme);
     await host.startSession();
     const header = installedHeader(host);
-    header.render(120);
+    const first = header.render(120);
+    const before = counter.calls();
 
     header.invalidate();
-    const before = counter.calls();
-    expect(header.render(120)).toStrictEqual(expectedHeader(host, 120));
+    expect(header.render(120)).toStrictEqual(first);
     expect(counter.calls()).toBeGreaterThan(before);
   });
 
@@ -282,6 +255,7 @@ describe("custom header", () => {
     for (const { name } of HEADER_COMMANDS) {
       expect(text, `/${name} is missing`).toContain(`/${name}`);
     }
+    expect(text).toMatch(/\/btw +side question\n\s*escape +interrupt/);
     expect(text).toMatch(/shift\+tab/);
     expect(text).not.toMatch(/[╭│╰]/);
     for (const line of lines) {

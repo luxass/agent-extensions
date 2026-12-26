@@ -136,8 +136,10 @@ it("narrow calendar panels share the year instead of repeating it at every tick"
   };
   const figure = layoutChart({ panels: [panel, panel] });
   figure.toSVG();
+  expect(figure.meta).toHaveLength(2);
   for (const { x } of figure.meta) {
     expect(x.offset).toMatch(/2026/);
+    expect(x.labels).toContain("03");
     expect(x.labels.every((label) => !label.includes("2026"))).toBeTruthy();
   }
 });
@@ -157,14 +159,15 @@ it("dense time ticks rotate in narrow panels without hiding day boundaries", () 
 it("calendar limits retain missing days around a single observation", () => {
   for (const type of ["line", "area"] as const) {
     const ax = axes({
-      x: ["2026-03-01", "2026-03-02", "2026-03-03"],
+      // Both missing endpoints lie outside the one-day padding of a lone date.
+      x: ["2026-03-01", "2026-03-03", "2026-03-06"],
       marks: [{ type, y: [null, 50, null] }],
       xAxis: { format: "date" },
     });
     const [left, right] = ax.axis();
     expect(milliseconds(left)).toBeLessThanOrEqual(Date.UTC(2026, 2, 1));
-    expect(milliseconds(right)).toBeGreaterThanOrEqual(Date.UTC(2026, 2, 3));
-    expect(right - left).toBeLessThan(3);
+    expect(milliseconds(right)).toBeGreaterThanOrEqual(Date.UTC(2026, 2, 6));
+    expect(right - left).toBeLessThan(6);
   }
 });
 
@@ -205,5 +208,11 @@ it("histogram overlays require numeric x coordinates in either order", () => {
   ]) {
     expect(() => parseChart({ marks })).toThrow(/marks\[\d\]\.x: histograms require numeric/);
   }
-  expect(() => layoutChart(parseChart({ marks: [hist, { ...line, x: [12, 15] }] }))).not.toThrow();
+  const figure = layoutChart(parseChart({ marks: [hist, { ...line, x: [12, 15] }] }));
+  const { artists } = figure.axes[0]!;
+  const bins = artists.find((artist) => artist.kind === "bar");
+  const overlay = artists.find((artist) => artist.kind === "line");
+  if (!bins || !overlay) expect.fail("Expected histogram bars and a line overlay");
+  expect([...bins.h]).toStrictEqual([2, 1, 1]);
+  expect([...overlay.x]).toStrictEqual([12, 15]);
 });

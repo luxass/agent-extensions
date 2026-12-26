@@ -1,75 +1,44 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { deliverBrowseLink } from "../src/link-delivery.ts";
 
 const url = "https://github.com/org/project";
+const browse = { url, copy: false };
+const clipboardText = `[PR #17](${url}/pull/17)`;
 
-it("explicit copies, SSH and mosh never launch a browser", async () => {
-  const calls: string[] = [];
-  for (const env of [{}, { SSH_CONNECTION: "remote" }, { MOSH_IP: "remote" }]) {
-    await deliverBrowseLink(
-      { url, copy: !Object.keys(env).length },
-      {
-        env,
-        open() {
-          calls.push("opened");
-          return Promise.resolve(true);
-        },
-        copy(link) {
-          calls.push(link);
-          return Promise.resolve();
-        },
-      },
-    );
-  }
-  expect(calls).toStrictEqual([url, url, url]);
+it("explicit copies, SSH, mosh and Markdown bypass the browser", async () => {
+  const open = vi.fn(async () => true);
+  const copy = vi.fn(async (_text: string) => {});
+  const clipboard = { env: {}, open, copy };
+  await deliverBrowseLink({ url, copy: true }, clipboard);
+  await deliverBrowseLink(browse, { env: { SSH_CONNECTION: "remote" }, open, copy });
+  await deliverBrowseLink(browse, { env: { MOSH_IP: "remote" }, open, copy });
+  await deliverBrowseLink({ url: `${url}/pull/17`, copy: true, clipboardText }, clipboard);
+  expect(open, "Unexpected browser launch").not.toHaveBeenCalled();
+  expect(copy.mock.calls).toStrictEqual([[url], [url], [url], [clipboardText]]);
 });
 
 it("browser success leaves the clipboard alone and browser failure falls back to copying", async () => {
-  const copied: string[] = [];
   for (const opened of [true, false]) {
-    const result = await deliverBrowseLink(
-      { url, copy: false },
-      {
-        env: {},
-        open: (link) => Promise.resolve(link === url && opened),
-        copy(link) {
-          copied.push(link);
-          return Promise.resolve();
-        },
-      },
-    );
+    const open = vi.fn(async (_link: string) => opened);
+    const copy = vi.fn(async (_text: string) => {});
+    const result = await deliverBrowseLink(browse, { env: {}, open, copy });
+    expect(open).toHaveBeenCalledExactlyOnceWith(url);
     expect(result.failed).toBe(false);
-    expect(copied).toStrictEqual(opened ? [] : [url]);
+    expect(copy.mock.calls).toStrictEqual(opened ? [] : [[url]]);
   }
 });
 
-it("Markdown goes to the clipboard instead of the browser", async () => {
-  const clipboardText = `[PR #17](${url}/pull/17)`;
-  const copied: string[] = [];
-  await deliverBrowseLink(
-    { url: `${url}/pull/17`, copy: true, clipboardText },
-    {
-      env: {},
-      open: () => expect.fail("Unexpected browser launch"),
-      copy(text) {
-        copied.push(text);
-        return Promise.resolve();
-      },
-    },
-  );
-  expect(copied).toStrictEqual([clipboardText]);
-});
-
 it("the URL remains visible if neither destination works", async () => {
-  const result = await deliverBrowseLink(
-    { url, copy: false },
-    {
-      env: {},
-      open: () => Promise.reject(new Error("missing opener")),
-      copy: () => Promise.reject(new Error("clipboard unavailable")),
-    },
-  );
+  const copy = vi
+    .fn<(text: string) => Promise<void>>()
+    .mockRejectedValue(new Error("clipboard unavailable"));
+  const result = await deliverBrowseLink(browse, {
+    env: {},
+    open: () => Promise.reject(new Error("missing opener")),
+    copy,
+  });
+  expect(copy).toHaveBeenCalledExactlyOnceWith(url);
   expect(result.failed).toBe(true);
   expect(result.message).toContain(url);
 });

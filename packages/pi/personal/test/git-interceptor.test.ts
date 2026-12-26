@@ -17,42 +17,36 @@ function intercept(command: string, toolName = "bash") {
 
 const editor = "GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no ";
 
-for (const command of [
-  "git status",
+it.each([
   "git config --get commit.gpgsign",
   "git -C 'my repo' log --grep='--no-verify'",
   "git log -n 1",
   "git show HEAD -- --no-verify",
-  "ls .git",
   "git branch --list",
   "ag -- '--no-gpg-sign' docs",
   "git commit-graph verify",
   "echo 'git commit --no-verify'",
   "rg -- '--no-verify' git-interceptor.ts",
-  "rg -- '--no-gpg-sign' README.md",
+  "rg 'git commit --no-gpg-sign' README.md",
   "rg 'commit.gpgsign false' docs",
-  "echo example # git commit --no-verify",
-  "echo 'git commit'; git status",
-]) {
-  it(`leaves ${command} unchanged`, () => {
-    expect(intercept(command)).toStrictEqual({ command, result: undefined });
-  });
-}
+  "git status # git commit --no-verify",
+])("leaves %s unchanged", (command) => {
+  expect(intercept(command)).toStrictEqual({ command, result: undefined });
+});
 
-it("does not interpret other tools as shell commands", () => {
+it("ignores a custom tool with a command argument", () => {
   const command = "git commit --no-verify";
 
-  expect(intercept(command, "read")).toStrictEqual({ command, result: undefined });
+  expect(intercept(command, "explain_command")).toStrictEqual({ command, result: undefined });
 });
 
 it("sets editor defaults for the Git process, not its neighbors", () => {
   const command = "git status && git -C 'my repo' rebase --continue; node check.js";
 
-  const result = intercept(command);
-
-  expect(result.command).toBe(
-    `git status && ${editor}git -C 'my repo' rebase --continue; node check.js`,
-  );
+  expect(intercept(command)).toStrictEqual({
+    command: `git status && ${editor}git -C 'my repo' rebase --continue; node check.js`,
+    result: undefined,
+  });
 });
 
 it("respects both command boundaries and quoted shell punctuation", () => {
@@ -95,30 +89,27 @@ it("keeps editor defaults inside shell conditionals", () => {
 it("does not rewrite a heredoc body as a shell command", () => {
   const command = "cat <<'EOF'\ngit rebase --continue\nEOF";
 
-  expect(intercept(command).command).toBe(command);
+  expect(intercept(command)).toStrictEqual({ command, result: undefined });
 });
 
-for (const command of [
+it.each([
   "git commit --no-verify",
   "git commit -n -m example",
   "git commit --no-verify>output",
   "git commit --no-verify && git status",
-  "git -C app commit -m ok --no-verify",
+  "git -C app commit -m ok -n",
   "git commit -m '--no-verify' --no-verify",
   "git status && env CI=1 /usr/bin/git push --no-verify",
   "git commit \\\n  '--no-verify'",
   "bash -c 'git commit --no-verify'",
   'echo "$(git commit --no-verify)"',
-]) {
-  it(`protects hooks in ${command}`, () => {
-    const { result } = intercept(command);
+])("protects hooks in %j", (command) => {
+  const { result } = intercept(command);
+  expect(result?.block).toBe(true);
+  expect(result?.reason).toMatch(/hooks/i);
+});
 
-    expect(result?.block).toBe(true);
-    expect(result?.reason).toMatch(/hooks/i);
-  });
-}
-
-for (const command of [
+it.each([
   "git commit --no-gpg-sign",
   "git -c 'commit.gpgSign=false' commit -m example",
   "git -C app -c commit.gpgsign=off rebase --continue",
@@ -128,13 +119,11 @@ for (const command of [
   "git config --unset-all commit.gpgsign",
   `GIT_CONFIG_PARAMETERS="'commit.gpgsign'='false'" git commit`,
   "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false git commit",
-  "export GIT_CONFIG_KEY_1='commit.gpgsign'; export GIT_CONFIG_VALUE_1=off; git commit",
-  "git status | git commit --no-gpg-sign",
-]) {
-  it(`preserves signing in ${command}`, () => {
-    const { result } = intercept(command);
-
-    expect(result?.block).toBe(true);
-    expect(result?.reason).toMatch(/signing/i);
-  });
-}
+  "export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=auto; " +
+    "export GIT_CONFIG_KEY_1='commit.gpgsign'; export GIT_CONFIG_VALUE_1=off; git commit",
+  "echo message | git commit -F - --no-gpg-sign",
+])("preserves signing in %s", (command) => {
+  const { result } = intercept(command);
+  expect(result?.block).toBe(true);
+  expect(result?.reason).toMatch(/signing/i);
+});

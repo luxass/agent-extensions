@@ -1,9 +1,10 @@
 import { buildSessionContext, convertToLlm } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 
-import { assistant, compactionHost, timestamp, user } from "./compaction-host.ts";
+import { compactionHost } from "./compaction-host.ts";
+import { assistant, sessionEntry, user } from "./session-entries.ts";
 
-it("changing the thinking level invalidates the captured prompt and in-flight summary", async () => {
+it("changing the thinking level cancels an in-flight summary and ignores its late reply", async () => {
   const host = compactionHost();
   expect(host.turn()).toBeUndefined();
   await host.emit("thinking_level_select", { previousLevel: "low", level: "high" });
@@ -21,10 +22,9 @@ it("five consecutive checkpoints carry identifiers into Pi's next model input", 
     host.branch.push(user(code, previous), assistant(response, code, 424999));
     host.usage.tokens = 425000;
     const pending = host.turn();
-    const request = host.requests.at(-1);
-    if (!request) expect.fail("Missing request");
     codes.push(code);
-    expect(host.requests.length).toBe(codes.length);
+    expect(host.requests).toHaveLength(codes.length);
+    const request = host.requests.at(-1)!;
     for (const expected of codes) expect(request.prompt).toContain(expected);
 
     // Control the summary so this isolates reconstruction, not model recall.
@@ -35,10 +35,8 @@ it("five consecutive checkpoints carry identifiers into Pi's next model input", 
     previous = `saved-${code}`;
     host.branch.push({
       ...draft,
-      id: previous,
-      parentId: response,
-      timestamp,
-      firstKeptEntryId: response,
+      ...sessionEntry(previous, response),
+      firstKeptEntryId: draft.firstKeptEntryId!,
       tokensBefore: host.usage.tokens,
       fromHook: true,
     });

@@ -2,8 +2,9 @@ import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import { analyze, type Analysis } from "../src/analysis.ts";
-import { countingTheme, KEYS, openDialog, sampleSession } from "./fixtures.ts";
+import { KEYS, openDialog, sampleSession } from "./fixtures.ts";
 
 vi.stubEnv("TZ", "UTC");
 afterAll(() => {
@@ -17,18 +18,11 @@ function analysisOf(prompts: number, requestsPerPrompt: number): Analysis {
   return analyze(entries, branchIds);
 }
 
-/** Styling calls made while running `step`. The fake theme counts them. */
-function countCalls(counter: ReturnType<typeof countingTheme>, step: () => void): number {
-  counter.reset();
-  step();
-  return counter.calls();
-}
-
 /** Theme calls for opening the dialog, pressing `keys`, and rendering after each one. */
 function callsToShow(analysis: Analysis, keys: readonly string[]): number {
   const counter = countingTheme();
   const { dialog } = openDialog({ analysis, theme: counter.theme });
-  return countCalls(counter, () => {
+  return counter.measure(() => {
     dialog.render(WIDTH);
     for (const key of keys) {
       dialog.handleInput(key);
@@ -58,22 +52,28 @@ describe("cost dialog rendering work", () => {
     const counter = countingTheme();
     const { dialog } = openDialog({ analysis: large, theme: counter.theme });
     dialog.handleInput("5");
-    dialog.render(WIDTH);
+    const initial = dialog.render(WIDTH);
+    const first = counter.calls();
+    const rerender = counter.measure(() => dialog.render(WIDTH));
+    expect(rerender).toBeLessThan(first);
 
-    const rerender = countCalls(counter, () => dialog.render(WIDTH));
-    const moveDown = countCalls(counter, () => {
+    const moveDown = counter.measure(() => {
       dialog.handleInput(KEYS.down);
-      dialog.render(WIDTH);
+      expect(dialog.render(WIDTH)).not.toStrictEqual(initial);
     });
     // Moving within the page restyles only the frame and the highlighted row.
     expect(moveDown).toBe(rerender);
 
-    // Going back to rows already shown formats nothing new either.
-    dialog.handleInput(KEYS.pageDown);
-    dialog.render(WIDTH);
-    const pageBack = countCalls(counter, () => {
-      dialog.handleInput(KEYS.pageUp);
+    // Page from the first row so Page Up must restore the exact initial view.
+    dialog.handleInput(KEYS.up);
+    const pageDown = counter.measure(() => {
+      dialog.handleInput(KEYS.pageDown);
       dialog.render(WIDTH);
+    });
+    expect(pageDown).toBeGreaterThan(rerender);
+    const pageBack = counter.measure(() => {
+      dialog.handleInput(KEYS.pageUp);
+      expect(dialog.render(WIDTH)).toStrictEqual(initial);
     });
     expect(pageBack).toBe(rerender);
   });
@@ -82,35 +82,36 @@ describe("cost dialog rendering work", () => {
     const counter = countingTheme();
     const { dialog } = openDialog({ analysis: large, theme: counter.theme });
     const tabs = ["1", "2", "3", "4", "5"];
+    const rerenders = new Map<string, number>();
     for (const tab of tabs) {
       dialog.handleInput(tab);
-      dialog.render(WIDTH);
+      const first = counter.measure(() => dialog.render(WIDTH));
+      const rerender = counter.measure(() => dialog.render(WIDTH));
+      expect(rerender, `tab ${tab}`).toBeLessThan(first);
+      rerenders.set(tab, rerender);
     }
-    for (const [index, tab] of tabs.entries()) {
-      dialog.handleInput(tab);
-      const rerender = countCalls(counter, () => dialog.render(WIDTH));
-      dialog.handleInput(tabs[(index + 1) % tabs.length]!);
-      dialog.render(WIDTH);
-      // Coming back to a tab styles only the frame, as a plain re-render does.
-      const comeBack = countCalls(counter, () => {
+    // Compare each return with a redraw that never left the tab, not another switch.
+    for (const tab of tabs) {
+      const comeBack = counter.measure(() => {
         dialog.handleInput(tab);
         dialog.render(WIDTH);
       });
-      expect(comeBack, `tab ${tab}`).toBe(rerender);
-      // The frame takes about a hundred calls. Rebuilding a list would add thousands.
-      expect(rerender, `tab ${tab} took ${rerender} calls`).toBeLessThan(300);
+      expect(comeBack, `tab ${tab}`).toBe(rerenders.get(tab));
     }
   });
 
   it("loads the analysis once per open, and again only on b, r, or refresh", () => {
     const { dialog, loads } = openDialog();
+    expect(loads()).toBe(1);
     for (const key of ["2", "3", KEYS.down, KEYS.enter, KEYS.escape, "5", "s", KEYS.end]) {
       dialog.handleInput(key);
       dialog.render(WIDTH);
     }
     expect(loads()).toBe(1);
     dialog.handleInput("b");
+    expect(loads()).toBe(2);
     dialog.handleInput("r");
+    expect(loads()).toBe(3);
     dialog.refresh();
     expect(loads()).toBe(4);
   });
@@ -129,7 +130,7 @@ describe("cost dialog rendering work", () => {
     const counter = countingTheme();
     const { dialog } = openDialog({ analysis: huge, theme: counter.theme });
     dialog.handleInput("5");
-    const calls = countCalls(counter, () => {
+    const calls = counter.measure(() => {
       dialog.render(WIDTH);
       dialog.handleInput(KEYS.end);
       dialog.render(WIDTH);
@@ -143,14 +144,19 @@ describe("cost dialog rendering work", () => {
 /** A fresh dialog's output after `keys`, for comparing with a dialog that reused its cache. */
 function freshRender(keys: readonly string[], width: number, theme?: Theme): string[] {
   const { dialog } = openDialog({ theme });
-  for (const key of keys) dialog.handleInput(key);
-  return dialog.render(width);
+  let lines = dialog.render(width);
+  for (const key of keys) {
+    dialog.handleInput(key);
+    lines = dialog.render(width);
+  }
+  return lines;
 }
 
 describe("cost dialog screen cache", () => {
   it("rebuilds screens when the width changes", () => {
     const keys = ["5", KEYS.down, KEYS.down];
     const { dialog } = openDialog();
+    dialog.render(WIDTH);
     for (const key of keys) dialog.handleInput(key);
     const wide = dialog.render(WIDTH);
 
@@ -163,8 +169,9 @@ describe("cost dialog screen cache", () => {
 
   it("rebuilds screens when the width changes between a key and the render", () => {
     const { dialog } = openDialog();
-    dialog.handleInput("3");
     dialog.render(WIDTH);
+    // Down builds the Turns screen at the last width before its first render.
+    dialog.handleInput("3");
     dialog.handleInput(KEYS.down);
     expect(dialog.render(64)).toStrictEqual(freshRender(["3", KEYS.down], 64));
   });

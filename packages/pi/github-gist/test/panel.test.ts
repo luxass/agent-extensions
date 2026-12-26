@@ -1,7 +1,9 @@
+import { setImmediate } from "node:timers/promises";
+
 import { afterEach, expect, it, vi } from "vitest";
 
 import { parseGistSummary } from "../src/gists.ts";
-import { apiGist, fakeGh, pathOf } from "./fixtures.ts";
+import { apiGist, fakeGh } from "./fixtures.ts";
 import { mountGistViewer } from "./viewer-fixture.ts";
 
 afterEach(() => {
@@ -22,8 +24,8 @@ it("the panel fetches only the settled selection and reuses cached previews", as
   expect(gh.calls).toHaveLength(0);
   render();
   vi.advanceTimersByTime(40);
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(gh.calls.map(pathOf)).toStrictEqual(["/gists/last"]);
+  await setImmediate();
+  expect(gh.calls.map((call) => call.path)).toStrictEqual(["/gists/last"]);
   explorer.select("first");
   render();
   explorer.select("last");

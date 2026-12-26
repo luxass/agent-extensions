@@ -22,5 +22,6 @@ it("handles missing and future timestamps and switches to months at 30 days", ()
   expect(relativeAge(Number.NaN, now)).toBe("");
   expect(relativeAge(0, now)).toBe("");
   expect(relativeAge(now + 1000, now)).toBe("now");
+  expect(relativeAge(now - 29 * 86_400_000, now)).toBe("29d");
   expect(relativeAge(now - 30 * 86_400_000, now)).toBe("1mo");
 });
