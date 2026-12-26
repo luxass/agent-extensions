@@ -30,7 +30,7 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/current-session-search.test.ts test/display-and-reveal.test.ts test/expand-tool-output.test.ts test/finder-overlay.test.ts test/finder-render.test.ts test/group-headers.test.ts test/index-searcher.test.ts test/index-worker.test.ts test/match-text.test.ts test/query.test.ts test/reveal-work.test.ts test/searchable-text.test.ts test/tool-output-match.test.ts && vitest run test/session-index.test.ts"
+    "test": "node --test test/current-session-search.test.ts test/display-and-reveal.test.ts test/expand-tool-output.test.ts test/finder-overlay.test.ts test/finder-render.test.ts test/group-headers.test.ts test/reveal-work.test.ts test/tool-output-match.test.ts && vitest run test/index-searcher.test.ts test/index-worker.test.ts test/match-text.test.ts test/query.test.ts test/searchable-text.test.ts test/session-index.test.ts"
   },
   "dependencies": {
     "@luxass/message-browser": "workspace:^"
