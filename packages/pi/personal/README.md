@@ -32,8 +32,12 @@ Use `/fast off` to stop or `/fast` to toggle. Other providers and models keep th
 Fast mode starts off unless you pass `--fast`, for example `pi --model crow/gpt-6.3-astra --fast`.
 The command does not change the model or the thinking level.
 
-Use `/fast status` to see the service tier the provider last reported. The footer also shows this tier.
-A priority request does not guarantee priority service. The provider can report `default` or omit the tier.
+The footer shows `⚡ Fast` when Pi requests priority. It does not confirm how the provider processed the request.
+Use `/fast status` to see the tier the provider last reported.
+
+For longer responses, the footer estimates output speed in tokens per second, for example `~60 tok/s`.
+When the provider reports token counts, Pi replaces the estimate with the average over the output stream.
+The average excludes reasoning tokens and the wait for the first output.
 
 ## Relay providers
 
