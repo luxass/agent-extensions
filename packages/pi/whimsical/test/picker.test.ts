@@ -50,17 +50,17 @@ it("turning off Star Wars excludes both standalone lines and the paired exchange
   expect(messages.some((message) => stories.flat().includes(message))).toBeTruthy();
 });
 
-function thirdTurn(contextWindow: number) {
-  const pick = createPicker({ ...defaults, milestones: false }, () => 0);
-  pick({ date });
-  pick({ date });
-  return pick({ date, tokens: 90_000, contextWindow });
-}
-
 it("context bands use the current window rather than a fixed token count", () => {
-  expect(contextMessages[0]!).toContain(thirdTurn(1_000_000));
-  expect(contextMessages[4]!).toContain(thirdTurn(100_000));
-  expect(contextMessages[4]!).toContain(thirdTurn(80_000));
+  for (const [contextWindow, band] of [
+    [1_000_000, 0],
+    [100_000, 4],
+    [80_000, 4],
+  ] as const) {
+    const pick = createPicker({ ...defaults, milestones: false }, () => 0);
+    pick({ date });
+    pick({ date });
+    expect(contextMessages[band]!).toContain(pick({ date, tokens: 90_000, contextWindow }));
+  }
 });
 
 it("disabling context messages still allows absolute milestones", () => {
