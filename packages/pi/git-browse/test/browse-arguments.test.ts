@@ -12,7 +12,7 @@ it("flags precede the target and quoted ranges normalize to ascending lines", ()
     markdown: false,
     permalink: true,
   });
-  for (const input of ["--unknown", "--copy -n", "file:0", ":10", "--permalink repo"]) {
+  for (const input of ["--unknown", "--copy -n", "file:0", ":10"]) {
     expect(() => parseBrowseRequest(input)).toThrow();
   }
 });

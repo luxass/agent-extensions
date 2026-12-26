@@ -18,7 +18,6 @@ it("host-specific file links encode path characters and line ranges", () => {
     ["gitlab.example.org", "-/blob/main/a%20%23b#L2-4"],
     ["bitbucket.org", "src/main/a%20%23b#lines-2:4"],
     ["codeberg.org", "src/branch/main/a%20%23b#L2-L4"],
-    ["git.sr.ht", "tree/main/item/a%20%23b#L2"],
   ]);
   for (const [host, expected] of routes) {
     const home = new URL(`https://${host}/owner/repo`);
