@@ -12,8 +12,13 @@ describe("transcriber reuse", () => {
     host = createFakeHost();
   });
 
-  it("two dictations load the model once", async () => {
-    await dictate(host);
+  it("loads the model on the first recording and reuses it for the next dictation", async () => {
+    expect(host.transcribers.loaded).toHaveLength(0);
+    await host.command("record");
+    expect(host.transcribers.loaded).toStrictEqual([
+      { type: "local", model: "/models/small.gguf" },
+    ]);
+    await host.command("record");
     await dictate(host);
     await flush();
 
@@ -23,16 +28,6 @@ describe("transcriber reuse", () => {
       "text from /models/small.gguf",
     ]);
     expect(host.transcribers.disposed).toStrictEqual([]);
-  });
-
-  it("starts loading the model when recording starts, not before", async () => {
-    expect(host.transcribers.loaded).toHaveLength(0);
-
-    await host.command("record");
-
-    expect(host.transcribers.loaded).toStrictEqual([
-      { type: "local", model: "/models/small.gguf" },
-    ]);
   });
 
   it("switching profiles disposes the old model and loads the new one", async () => {
@@ -47,12 +42,15 @@ describe("transcriber reuse", () => {
 
     await dictate(host);
     await dictate(host);
-
     expect(host.transcribers.loaded.map(({ model }) => model)).toStrictEqual([
       "/models/small.gguf",
       "/models/large.gguf",
     ]);
-    expect(host.copied.at(-1)).toBe("text from /models/large.gguf");
+    expect(host.copied).toStrictEqual([
+      "text from /models/small.gguf",
+      "text from /models/large.gguf",
+      "text from /models/large.gguf",
+    ]);
   });
 
   it("selecting the same profile keeps the loaded model", async () => {
@@ -61,6 +59,7 @@ describe("transcriber reuse", () => {
     await dictate(host);
     await flush();
 
+    expect(host.copied).toHaveLength(2);
     expect(host.transcribers.loaded).toHaveLength(1);
     expect(host.transcribers.disposed).toStrictEqual([]);
   });
@@ -141,13 +140,13 @@ describe("transcriber reuse", () => {
     ]);
   });
 
-  it("an empty recording is rejected as before", async () => {
+  it("reports empty audio without copying a transcript", async () => {
     host.recorder.empty = true;
-
     await dictate(host);
     expect(host.toasts.at(-1)).toStrictEqual({
       message: "Voice error: Recording is empty",
       variant: "error",
     });
+    expect(host.copied).toStrictEqual([]);
   });
 });
