@@ -1,7 +1,9 @@
 import {
+  createEventBus,
   initTheme,
   type ExtensionAPI,
   type ExtensionCommandContext,
+  type RegisteredCommand,
   type SessionEntry,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
@@ -11,17 +13,11 @@ import {
   visibleWidth,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import registerPins from "../src/index.ts";
 import { PinList } from "../src/pin-list.ts";
-import {
-  pinAge,
-  pinTitle,
-  pinMessages,
-  resolvePinMessage,
-  type PinChange,
-} from "../src/pin-messages.ts";
+import { pinAge, pinTitle, pinMessages, resolvePinMessage } from "../src/pin-messages.ts";
 import { createPinOverlay } from "../src/pin-overlay.ts";
 
 const timestamp = "2026-01-01T10:00:00Z";
@@ -235,24 +231,22 @@ it("direct preview scrolls, ignores the old navigation key and returns to the sa
 
 it("direct commands append metadata only and count conversation messages on the current branch", async () => {
   const history: SessionEntry[] = [user("1234", "first"), user("abcd", "second")];
-  const handlers = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]>();
-  const changes: PinChange[] = [];
+  const handlers = new Map<string, RegisteredCommand["handler"]>();
+  const appendEntry = vi.fn((_type: string, data?: unknown) => {
+    history.push(change(data));
+  });
   const api: Pick<
     ExtensionAPI,
     "registerCommand" | "registerShortcut" | "on" | "appendEntry" | "events"
   > = {
-    events: { on: () => () => {}, emit() {} },
+    events: createEventBus(),
+    appendEntry,
     registerCommand(name, command) {
       handlers.set(name, command.handler);
     },
     registerShortcut() {},
     on() {
       return () => {};
-    },
-    appendEntry(type, data) {
-      expect(type).toBe("pi-pin");
-      changes.push(data as PinChange);
-      history.push(change(data));
     },
   };
   registerPins(api as ExtensionAPI);
@@ -263,8 +257,8 @@ it("direct commands append metadata only and count conversation messages on the 
   await handlers.get("pin")?.("1 Plan", ctx);
   await handlers.get("pin")?.("id:1234 Plan", ctx);
   await handlers.get("unpin")?.("1234", ctx);
-  expect(changes).toStrictEqual([
-    { targetId: "1234", pinned: true, label: "Plan" },
-    { targetId: "1234", pinned: false, label: undefined },
+  expect(appendEntry.mock.calls).toStrictEqual([
+    ["pi-pin", { targetId: "1234", pinned: true, label: "Plan" }],
+    ["pi-pin", { targetId: "1234", pinned: false, label: undefined }],
   ]);
 });

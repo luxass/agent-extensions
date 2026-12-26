@@ -1,20 +1,16 @@
-import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import {
+  createEventBus,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 
 import { requestSessionPins } from "../../session-search/src/pin-integration.ts";
 import registerPins from "../src/index.ts";
 
 it("search discovers pins only for the active session and stale pickers cannot write", () => {
-  const subscriptions = new Map<string, (data: unknown) => void>();
-  const events: ExtensionAPI["events"] = {
-    on(channel, handler) {
-      subscriptions.set(channel, handler);
-      return () => subscriptions.delete(channel);
-    },
-    emit(channel, data) {
-      subscriptions.get(channel)?.(data);
-    },
-  };
+  const events = createEventBus();
   expect(requestSessionPins(events, "current")).toBeUndefined();
   const history: SessionEntry[] = [
     {
