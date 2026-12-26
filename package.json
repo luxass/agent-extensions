@@ -11,7 +11,7 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json && tsc -p scripts/covers/tsconfig.json --noEmit && pnpm -r --no-bail exec tsc -p tsconfig.json",
-    "test": "node --test \"packages/*/*/test/**/*.test.ts\"",
+    "test": "pnpm -r run test",
     "check": "pnpm build && pnpm lint && pnpm fmt:check && pnpm typecheck && pnpm test",
     "changeset": "changeset",
     "release:version": "changeset version && pnpm install --lockfile-only"
@@ -28,7 +28,9 @@
     "react": "catalog:covers",
     "satori": "catalog:covers",
     "typebox": "catalog:schema",
-    "typescript": "catalog:compiler"
+    "typescript": "catalog:compiler",
+    "vite": "catalog:testing",
+    "vitest": "catalog:testing"
   },
   "packageManager": "pnpm@12.22.0"
 }
