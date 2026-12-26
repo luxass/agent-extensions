@@ -35,6 +35,8 @@ type MeasuredLegend = {
   pad: number;
   columns: number;
 };
+/** A label beside a slice of a pie: its anchor in data units, its alignment and its size in px. */
+type PieLabel = { x: number; y: number; ha: string; width: number; height: number };
 /** Pixels that a layout lacks: for the whole image, and for the plots of one column or row. */
 type MissingRoom = { width: number; height: number; columns: number[]; rows: number[] };
 
@@ -164,6 +166,104 @@ function placeMeasuredLegends(
   }
 }
 
+// mpl draws a pie with radius 1 inside these limits on both axes.
+const pieLimit = 1.25;
+// A pie keeps at least this radius in px when its labels need the room. The image grows instead.
+const minPieRadius = 56;
+// The px between a label and the edge of the plot.
+const pieLabelPad = 4;
+
+/**
+ * The data limits that hold a pie and its labels when one data unit is `scale` px.
+ * mpl leaves text beside a plot out of the plot's size, so its layout cannot keep labels
+ * inside the image or away from the next panel. Inside the limits they are part of the plot.
+ */
+function pieLimits(labels: PieLabel[], scale: number, pad = pieLabelPad) {
+  let [left, right, bottom, top] = [-pieLimit, pieLimit, -pieLimit, pieLimit];
+  for (const label of labels) {
+    const width = (label.width + pad) / scale;
+    const height = (label.height + pad) / scale;
+    // mpl aligns a label on the side that faces the pie and centers it on its line.
+    const from = label.ha === "left" ? 0 : label.ha === "right" ? -width : -width / 2;
+    left = Math.min(left, label.x + from);
+    right = Math.max(right, label.x + from + width);
+    bottom = Math.min(bottom, label.y - height / 2);
+    top = Math.max(top, label.y + height / 2);
+  }
+  return {
+    left,
+    right,
+    bottom,
+    top,
+    width: (right - left) * scale,
+    height: (top - bottom) * scale,
+  };
+}
+
+/** The largest scale, in px per data unit, at which a pie and its labels fit the given px. */
+function pieScale(labels: PieLabel[], width: number, height: number) {
+  const fits = (scale: number) => {
+    const limits = pieLimits(labels, scale);
+    return limits.width <= width && limits.height <= height;
+  };
+  let high = Math.min(width, height) / (2 * pieLimit);
+  if (fits(high)) return high;
+  let low = minPieRadius;
+  // missingRoom asks for the room that a pie at its smallest radius lacks.
+  if (high <= low || !fits(low)) return Math.min(low, high);
+  // Labels keep their size, so a smaller pie leaves them more room. Halve the range to 0.01 px.
+  while (high - low > 0.01) {
+    const middle = (low + high) / 2;
+    if (fits(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * Set the limits of each pie so that its plot holds the labels and fills its share of the image.
+ * A plot that is smaller than its share lets tight_layout move the next panel into the rest,
+ * and that panel then stays there when the pie changes.
+ */
+function fitPieLabels(
+  figure: Figure,
+  axes: Axes[],
+  pies: (PieLabel[] | undefined)[],
+  layout: Record<string, unknown>,
+) {
+  const width = figure.widthIn * figure.dpi;
+  const height = figure.heightIn * figure.dpi;
+  // New limits change what tight_layout measures, and with it the share of each plot.
+  for (let round = 0; round < 8; round++) {
+    let changed = false;
+    for (const [index, labels] of pies.entries()) {
+      if (!labels) continue;
+      const ax = axes[index]!;
+      const [x0, y0, x1, y1] = ax.position;
+      const share = { width: (x1 - x0) * width, height: (y1 - y0) * height };
+      const scale = pieScale(labels, share.width, share.height);
+      const limits = pieLimits(labels, scale);
+      // Center the pie and its labels in the room that they do not need.
+      const beside = Math.max(0, share.width - limits.width) / 2 / scale;
+      const above = Math.max(0, share.height - limits.height) / 2 / scale;
+      const next = [
+        limits.left - beside,
+        limits.right + beside,
+        limits.bottom - above,
+        limits.top + above,
+      ];
+      // Ignore changes below about a pixel.
+      const now = ax.axis();
+      if (next.every((limit, i) => Math.abs(limit - now[i]!) * scale < 1)) continue;
+      ax.set_xlim(next[0], next[1]);
+      ax.set_ylim(next[2], next[3]);
+      changed = true;
+    }
+    if (!changed) return;
+    figure.tight_layout(layout);
+  }
+}
+
 // tight_layout gives every gap between two columns or rows the size of the largest one.
 // The space before the first and after the last becomes a margin of the image.
 function legendSpace(before: number[], after: number[]) {
@@ -186,6 +286,7 @@ function missingRoom(
   figure: Figure,
   axes: Axes[],
   panels: PreparedPanel[],
+  pies: (PieLabel[] | undefined)[],
   cols: number,
   header: number,
 ): MissingRoom | undefined {
@@ -209,8 +310,16 @@ function missingRoom(
     if (next) beside = Math.max(beside, tight.x1 - next.tight.x0);
     const under = measured[index + cols];
     if (under) below = Math.max(below, tight.y1 - under.tight.y0);
-    if (legend.kind !== "some") continue;
     const { box } = frame;
+    const labels = pies[index];
+    if (labels) {
+      // A pie at its smallest radius cannot make room for its labels. Its plot must grow.
+      const scale = (box.x1 - box.x0) / (frame.xlim[1] - frame.xlim[0]);
+      const limits = pieLimits(labels, scale, 0);
+      columns[col] = Math.max(columns[col]!, limits.width - (box.x1 - box.x0));
+      plotRows[row] = Math.max(plotRows[row]!, limits.height - (box.yBot - box.yTop));
+    }
+    if (legend.kind !== "some") continue;
     const side = legendPosition(panels[index]!);
     const wider = legend.value.x1 - legend.value.x0 - (box.x1 - box.x0);
     const taller = legend.value.bottom - legend.value.top - (box.yBot - box.yTop);
@@ -275,7 +384,13 @@ function layoutBars(panel: PreparedPanel) {
   });
 }
 
-function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: number) {
+/** Draw the marks of one panel. Returns the labels beside the slices of a pie. */
+function drawPanel(
+  ax: Axes,
+  panel: PreparedPanel,
+  palette: Palette,
+  width: number,
+): PieLabel[] | undefined {
   const { horizontal } = panel;
   const annotations: Annotation[] = [];
   calendarAxis(ax, panel, width);
@@ -293,7 +408,14 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
           distance: 0.6 + radius * 0.4,
           textprops: { color: palette["figure.facecolor"], fontweight: "bold" },
         });
-      return;
+      const face = resolveFace(
+        palette["font.family"].map((name) => [name]),
+        400,
+      );
+      return pie.texts.map(({ x, y, ha, text, sizePt }) => {
+        const { width, height } = measure(text, sizePt, dpi, face);
+        return { x, y, ha, width, height };
+      });
     }
     if (mark.type === "heatmap") {
       ax.grid(false);
@@ -301,7 +423,7 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
       ax.fig.colorbar(heat);
       if (mark.x) categoryTicks(ax, mark.x, false, width);
       if (mark.y) categoryTicks(ax, mark.y, true, width);
-      return;
+      return undefined;
     }
     const color = markColor(mark.color, palette["axes.prop_cycle"], index);
     if (mark.type === "text") {
@@ -353,6 +475,7 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
     ax.legend({ loc: "upper left", bbox_to_anchor: [1, 1], fontsize: legendFontSize });
   else if (position !== "none" && !measuredLegendSides.has(position))
     ax.legend({ loc: position, fontsize: legendFontSize });
+  return undefined;
 }
 
 /** The height that the lines after the first add to text above the plots. */
@@ -514,18 +637,21 @@ export function layoutChart(
         gridspec_kw: { width_ratios: widths, height_ratios: heightRatios },
       })
       .flat();
-    for (const [index, ax] of axes.entries()) {
+    const pies = axes.map((ax, index) => {
       const panel = panels[index];
-      if (!panel) ax.set_axis_off();
-      else drawPanel(ax, panel, palette, widths[index % cols]! - 90);
-    }
+      if (panel) return drawPanel(ax, panel, palette, widths[index % cols]! - 90);
+      ax.set_axis_off();
+      return undefined;
+    });
     const layout = {
       rect: [0.01, 0, 0.99, 1 - header / height],
       pad,
       w_pad: embedded?.gap ?? 2.4,
       h_pad: embedded?.gap ?? 2.4,
     };
-    return { figure, axes, layout, fitted: tightLayout(figure, layout) };
+    const fitted = tightLayout(figure, layout);
+    fitPieLabels(figure, axes, pies, layout);
+    return { figure, axes, pies, layout, fitted };
   }
 
   let room: MissingRoom = {
@@ -546,14 +672,14 @@ export function layoutChart(
     }
     // When the image cannot grow further, finish with the largest size within the limit.
     const last = !grown || attempt === 5;
-    const { figure, axes, layout, fitted } = grown ?? draw(allowed)!;
+    const { figure, axes, pies, layout, fitted } = grown ?? draw(allowed)!;
+    const measured = () => missingRoom(figure, axes, panels, pies, cols, header);
     const lacking = () => {
-      const missing = missingRoom(figure, axes, panels, cols, header);
-      if (!missing) return undefined;
+      if (!measured()) return undefined;
       // tight_layout measures the ticks before it resizes the plots. A second pass corrects
       // the result when the new size changed the ticks.
       figure.tight_layout(layout);
-      return missingRoom(figure, axes, panels, cols, header);
+      return measured();
     };
     const pending = panels.flatMap((panel, index): MeasuredLegend[] => {
       const labels = legends[index]!;
@@ -568,6 +694,8 @@ export function layoutChart(
       const offsetHeight = (text: string) =>
         measure(text, ytick.labelSizePt, dpi, legendFace).height + (offsetTextPadPt * dpi) / 72;
       placeMeasuredLegends(figure, pending, layout, offsetHeight, palette["axes.titlepad"]);
+      // The legends changed the share of each plot.
+      fitPieLabels(figure, axes, pies, layout);
       missing = lacking();
     }
     if (!missing || last) return figure;
