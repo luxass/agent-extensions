@@ -20,7 +20,9 @@ Run package installation commands through Socket Firewall, for example `sfw pnpm
 
 Use Vitest’s `it` and `it.each` for test cases and `expect` for assertions. Follow [Tests](CONTRIBUTING.md#tests) for package setup, fake timers, and snapshot updates. The [dependency policy](#dependencies) also applies to test dependencies.
 
-Prefer unit tests and focused UI fakes. For Pi commands, extension hooks, or tool calls that need a real session, use [@luxass/pi-test-utils](packages/shared/pi-test-utils/README.md). Script model replies instead of using live providers. The maintainer tests terminal behavior and live models in Pi and OpenCode.
+Prefer unit tests and focused UI fakes. For Pi commands, extension hooks, or tool calls that need a real session, use [@luxass/pi-test-utils](packages/shared/pi-test-utils/README.md). Script model replies instead of using live providers.
+
+For Pi keyboard input, layout, streaming, or other behavior that needs a real terminal, use the [local provider and Rex workflow](scripts/pi-live/README.md) as needed. Drive only the new pane and close it after checking the result. Keep handlers, fixtures, and captures under the ignored `.pi-live/` directory. Ask before contacting a real provider. Leave OpenCode terminal checks to the maintainer.
 
 Run the root lint, formatting, typecheck, and test commands documented in [Checks and fixes](CONTRIBUTING.md#checks-and-fixes). Keep lint, formatting, and tests as single root runs. Keep recursive package typechecking in the existing root command.
 
