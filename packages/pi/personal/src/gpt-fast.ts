@@ -132,7 +132,13 @@ export default function gptFastMode(pi: ExtensionAPI): void {
       return;
     if (!supportsFastMode(current)) return;
     if (data.type === "response.created" && stream) resetStream(ctx);
-    if (data.type === "response.completed" && "response" in data) {
+    // Pi forwards raw events before the Codex adapter normalizes the final response.
+    if (
+      (data.type === "response.completed" ||
+        data.type === "response.incomplete" ||
+        data.type === "response.done") &&
+      "response" in data
+    ) {
       lastTier = reportedTier(data.response);
       showRate(ctx, visibleTokens(data.response));
       stream = undefined;
