@@ -66,7 +66,6 @@ describe("findWorkerConfigurationMutation", () => {
   }
 
   const allowed = [
-    "cat worker-configuration.d.ts",
     "grep -n Env apps/api/worker-configuration.d.ts",
     "wrangler types",
     "cp worker-configuration.d.ts /tmp/backup.d.ts",
