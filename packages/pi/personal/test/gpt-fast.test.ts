@@ -36,13 +36,7 @@ function setup(model = openai, flag = false) {
     ctx,
     emit,
     request: (body: unknown = payload) => emit("before_provider_request", { payload: body }),
-    complete: (tier?: string) =>
-      emit("provider_stream_event", {
-        provider: model.provider,
-        api: model.api,
-        model: model.id,
-        data: { type: "response.completed", response: { service_tier: tier } },
-      }),
+    stream: (data: unknown) => emit("provider_stream_event", { ...model, model: model.id, data }),
   };
 }
 
@@ -65,11 +59,11 @@ it.each([openai, crow])(
 );
 
 it.each(["priority", "default", undefined])("shows the reported tier: %s", async (tier) => {
-  const { ctx, emit, complete, request } = setup(crow, true);
+  const { ctx, emit, stream, request } = setup(crow, true);
   expect(request()).toMatchObject({ service_tier: "priority" });
-  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "fast requested");
-  complete(tier);
-  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", `fast: ${tier ?? "unreported"}`);
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast");
+  stream({ type: "response.completed", response: { service_tier: tier } });
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast");
   await emit("fast", "status");
   expect(ctx.ui.notify).toHaveBeenLastCalledWith(
     expect.stringContaining(tier ?? "did not report"),
@@ -78,17 +72,60 @@ it.each(["priority", "default", undefined])("shows the reported tier: %s", async
   expect(request()).toMatchObject({ service_tier: "priority" });
 });
 
+it("estimates streaming speed, then uses output tokens minus reasoning over the visible stream", () => {
+  using now = vi.spyOn(performance, "now").mockReturnValue(0);
+  const { ctx, stream, request } = setup(openai, true);
+  request();
+  const chunk = { type: "response.output_text.delta", delta: "a".repeat(80) };
+  stream(chunk);
+  now.mockReturnValue(100);
+  stream(chunk);
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast");
+  now.mockReturnValue(1000);
+  stream(chunk);
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast · ~60 tok/s");
+
+  now.mockReturnValue(1400);
+  stream({
+    type: "response.completed",
+    response: {
+      service_tier: "default",
+      usage: { output_tokens: 96, output_tokens_details: { reasoning_tokens: 20 } },
+    },
+  });
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast · 76 tok/s");
+  request();
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast");
+});
+
+it("keeps the estimate if usage is missing and clears it on a retry", () => {
+  using now = vi.spyOn(performance, "now").mockReturnValue(0);
+  const { ctx, stream } = setup(crow, true);
+  const chunk = { type: "response.function_call_arguments.delta", delta: "a".repeat(40) };
+  stream(chunk);
+  now.mockReturnValue(500);
+  stream(chunk);
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast · ~40 tok/s");
+  stream({ type: "response.created" });
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast");
+  stream(chunk);
+  now.mockReturnValue(1500);
+  stream(chunk);
+  stream({ type: "response.completed", response: {} });
+  expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", "⚡ Fast · ~20 tok/s");
+});
+
 it.each([
   { ...openai, provider: "other" },
   { ...openai, api: "openai-completions" },
   { ...crow, id: "not-gpt" },
 ])("pauses on unsupported models and ignores late reports: $provider/$id", (other) => {
-  const { ctx, emit, request, complete } = setup(openai, true);
+  const { ctx, emit, request, stream } = setup(openai, true);
   ctx.model = other;
   emit("model_select");
   expect(request({ ...payload, model: other.id })).toBeUndefined();
   expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("gpt-fast", undefined);
   ctx.ui.setStatus.mockClear();
-  complete("priority");
+  stream({ type: "response.completed", response: { service_tier: "priority" } });
   expect(ctx.ui.setStatus).not.toHaveBeenCalled();
 });
