@@ -8,14 +8,13 @@ import type {
   RegisteredCommand,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { analyze, tokenCount } from "../../cost-explorer/src/analysis.ts";
 import { sampleSession } from "../../cost-explorer/test/fixtures.ts";
 import { collectInsights } from "../src/insights-data.ts";
 import { buildInsightsSpec, historyTabs, registerInsights } from "../src/insights.ts";
 
-const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agentDir: string;
 const cwd = "/private/work/app";
 const now = new Date(2026, 2, 10, 12);
@@ -24,12 +23,11 @@ const old = "2020-01-01T00:00:00.000Z";
 
 beforeEach(async () => {
   agentDir = await mkdtemp(join(tmpdir(), "pi-insights-"));
-  process.env.PI_CODING_AGENT_DIR = agentDir;
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 });
 
 afterEach(async () => {
-  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  vi.unstubAllEnvs();
   await rm(agentDir, { recursive: true, force: true });
 });
 
@@ -68,10 +66,10 @@ function context(entries: SessionEntry[] = [], file?: string, recordedCwd = cwd)
   } as unknown as ExtensionCommandContext;
 }
 
-async function save(name: string, project: string, entries: unknown[], timestamp = old) {
+async function save(name: string, project: string, entries: unknown[]) {
   const path = join(agentDir, "sessions", name);
   await mkdir(dirname(path), { recursive: true });
-  const header = { type: "session", id: name, version: 3, cwd: project, timestamp };
+  const header = { type: "session", id: name, version: 3, cwd: project, timestamp: old };
   await writeFile(path, [header, ...entries].map((entry) => JSON.stringify(entry)).join("\n"));
   return path;
 }
@@ -144,13 +142,11 @@ it("uses memory instead of the active file and counts forked and copied entries 
   const shared = usage("shared", start, 8);
   const active = join(agentDir, "custom", "active.jsonl");
   await mkdir(dirname(active));
-  const stale =
-    JSON.stringify({ type: "session", cwd }) + "\n" + JSON.stringify(usage("stale", start, 90));
+  const header = JSON.stringify({ type: "session", cwd });
+  const stale = `${header}\n${JSON.stringify(usage("stale", start, 90))}`;
+  const sibling = `${header}\n${JSON.stringify(usage("sibling"))}`;
   await writeFile(active, stale);
-  await writeFile(
-    join(dirname(active), "sibling.jsonl"),
-    JSON.stringify({ type: "session", cwd }) + "\n" + JSON.stringify(usage("sibling")),
-  );
+  await writeFile(join(dirname(active), "sibling.jsonl"), sibling);
   const ctx = context([{ ...shared, parentId: "new-parent" }, usage("unsaved")], active);
   await save("--other--/parent.jsonl", "/another/app", [shared, usage("shared", start + 1, 2)]);
   await save("--other--/copy.jsonl", "/another/app", [shared]);
@@ -266,11 +262,9 @@ it("skips broken records, non-session files and unreadable directories without l
 });
 
 it("history tabs share one scan until refresh and keep skipped data out of the totals", async () => {
+  const live = usage("live", Date.now(), 1097.41);
   const ctx = context([
-    {
-      ...usage("live", Date.now(), 1097.41),
-      usage: { ...usage("live", Date.now(), 1097.41).usage, cacheRead: 1_970_200_000 },
-    },
+    { ...live, usage: { ...live.usage, cacheRead: 1_970_200_000 } },
     usage("", Date.now()),
   ]);
   const tabs = historyTabs(ctx, { days: 7, projectOnly: false });
