@@ -12,7 +12,9 @@ pi install npm:@luxass/pi-btw
 
 Run `/btw` to open the side thread, or `/btw <text>` to open it and ask right away. If a thread already exists, `/btw` asks whether to continue it or start fresh.
 
-In the popover, **Enter** asks, **Esc** stops a running answer or closes the popover, and **↑↓** / **PgUp PgDn** scroll. In fullscreen mode, you can also scroll with the mouse wheel or trackpad, click the scrollbar on the right edge, or drag its thumb. Wheel speed follows Pi's `fullscreenWheelScrollLines` setting. Regular mode keeps terminal-owned mouse scrolling, so use the keyboard inside the popover.
+Press **Shift+Enter** or **Ctrl+J** to start a new line and **Enter** to ask. **Esc** stops a running answer or closes the popover. **↑↓** move between lines in a multiline draft. Otherwise, they scroll the conversation. **PgUp** and **PgDn** always scroll the conversation.
+
+In fullscreen mode, you can also scroll with the mouse wheel or trackpad, click the scrollbar on the right edge, or drag its thumb. Wheel speed follows Pi's `fullscreenWheelScrollLines` setting. Regular mode keeps terminal-owned mouse scrolling, so use the keyboard inside the popover.
 
 Scrolling up holds your place while an answer streams. Scroll back to the bottom to follow new output again. Closing a non-empty thread asks whether to keep it or inject a summary into the main chat.
 
