@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-
 import type { TuiMouseEvent } from "@earendil-works/pi-tui";
+import { describe, expect, it } from "vitest";
 
 import { imageLineWidth, Viewport } from "../src/viewport.ts";
 
@@ -40,32 +38,32 @@ function view(lines: string[], height: number, top: number): string[] {
 }
 
 describe("Viewport images", () => {
-  test("keeps an image that fits", () => {
+  it("keeps an image that fits", () => {
     const lines = ["a", kittyLine(3), "", "", "b"];
-    assert.deepEqual(view(lines, 4, 0), lines.slice(0, 4));
+    expect(view(lines, 4, 0)).toStrictEqual(lines.slice(0, 4));
     const iterm2 = ["a", "", "", iterm2Line(3), "b"];
-    assert.deepEqual(view(iterm2, 4, 1), iterm2.slice(1));
+    expect(view(iterm2, 4, 1)).toStrictEqual(iterm2.slice(1));
   });
 
-  test("names a Kitty image cut at the top, then shows the lines after it", () => {
-    assert.deepEqual(view(["a", kittyLine(3), "", "", "b"], 2, 2), ["[cut]", "b"]);
+  it("names a Kitty image cut at the top, then shows the lines after it", () => {
+    expect(view(["a", kittyLine(3), "", "", "b"], 2, 2)).toStrictEqual(["[cut]", "b"]);
   });
 
-  test("names a Kitty image cut at the bottom in place of all its rows", () => {
-    assert.deepEqual(view(["a", kittyLine(3), "", "", "b", "c"], 3, 0), ["a", "[cut]", "b"]);
+  it("names a Kitty image cut at the bottom in place of all its rows", () => {
+    expect(view(["a", kittyLine(3), "", "", "b", "c"], 3, 0)).toStrictEqual(["a", "[cut]", "b"]);
   });
 
-  test("names an iTerm2 image cut at the bottom or the top in place of all its rows", () => {
+  it("names an iTerm2 image cut at the bottom or the top in place of all its rows", () => {
     const lines = ["a", "", "", iterm2Line(3), "b"];
-    assert.deepEqual(view(lines, 2, 0), ["a", "[cut]"]);
-    assert.deepEqual(view(lines, 2, 2), ["[cut]", "b"]);
+    expect(view(lines, 2, 0)).toStrictEqual(["a", "[cut]"]);
+    expect(view(lines, 2, 2)).toStrictEqual(["[cut]", "b"]);
   });
 
-  test("pads only after the last line once a cut image leaves nothing to show", () => {
-    assert.deepEqual(view(["a", "b", kittyLine(3), "", ""], 3, 1), ["b", "[cut]", ""]);
+  it("pads only after the last line once a cut image leaves nothing to show", () => {
+    expect(view(["a", "b", kittyLine(3), "", ""], 3, 1)).toStrictEqual(["b", "[cut]", ""]);
   });
 
-  test("routes a click below a cut image to the line shown there", () => {
+  it("routes a click below a cut image to the line shown there", () => {
     const clicked: number[] = [];
     const lines = ["a", kittyLine(3), "", "", "b"];
     const content = {
@@ -80,15 +78,15 @@ describe("Viewport images", () => {
     viewport.maxHeight = 3;
     viewport.render(10);
     viewport.handleMouse({ ...CLICK, y: 2 });
-    assert.deepEqual(clicked, [4]);
+    expect(clicked).toStrictEqual([4]);
   });
 });
 
 describe("imageLineWidth", () => {
-  test("measures where the cursor ends after an image line", () => {
-    assert.equal(imageLineWidth("plain text"), undefined);
+  it("measures where the cursor ends after an image line", () => {
+    expect(imageLineWidth("plain text")).toBeUndefined();
     // Kitty keeps the cursor in place. iTerm2 moves it past the image.
-    assert.equal(imageLineWidth(`ab${kittyLine(3)}`), 2);
-    assert.equal(imageLineWidth(`ab${iterm2Line(3)}`), 6);
+    expect(imageLineWidth(`ab${kittyLine(3)}`)).toBe(2);
+    expect(imageLineWidth(`ab${iterm2Line(3)}`)).toBe(6);
   });
 });

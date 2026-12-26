@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
-
 import { Markdown, MouseRegion } from "@earendil-works/pi-tui";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { KEYS, openDialog } from "./fixtures.ts";
 
@@ -10,13 +8,15 @@ const STACKED = 80;
 
 describe("question dialog rendering work", () => {
   // Every choice row is a MouseRegion, and previews are Markdown, so these count their renders.
-  let buttonRenders: ReturnType<typeof mock.method>;
-  let previewRenders: ReturnType<typeof mock.method>;
+  let buttonRenders: MockInstance;
+  let previewRenders: MockInstance;
   beforeEach(() => {
-    buttonRenders = mock.method(MouseRegion.prototype, "render");
-    previewRenders = mock.method(Markdown.prototype, "render");
+    buttonRenders = vi.spyOn(MouseRegion.prototype, "render");
+    previewRenders = vi.spyOn(Markdown.prototype, "render");
   });
-  afterEach(() => mock.restoreAll());
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   /** Button and preview renders for one frame after `keys`, rendered at `width`. */
   function rendersPerFrame(keys: readonly string[], width: number, rows = 40) {
@@ -26,12 +26,12 @@ describe("question dialog rendering work", () => {
       dialog.handleInput(key);
       dialog.render(width);
     }
-    buttonRenders.mock.resetCalls();
-    previewRenders.mock.resetCalls();
+    buttonRenders.mockClear();
+    previewRenders.mockClear();
     dialog.render(width);
     return {
-      buttons: buttonRenders.mock.callCount(),
-      previews: previewRenders.mock.callCount(),
+      buttons: buttonRenders.mock.calls.length,
+      previews: previewRenders.mock.calls.length,
     };
   }
 
@@ -45,15 +45,15 @@ describe("question dialog rendering work", () => {
     ["the Next row", [KEYS.up], SIDE_BY_SIDE, 16, 0],
   ];
   for (const [name, keys, width, rows, previews] of cases) {
-    test(`renders each button and the preview once per frame with ${name}`, () => {
+    it(`renders each button and the preview once per frame with ${name}`, () => {
       const counts = rendersPerFrame(keys, width, rows);
-      assert.equal(counts.buttons, 5);
-      assert.equal(counts.previews, previews);
+      expect(counts.buttons).toBe(5);
+      expect(counts.previews).toBe(previews);
     });
   }
 
-  test("renders each review button once per frame", () => {
+  it("renders each review button once per frame", () => {
     const counts = rendersPerFrame(["1", KEYS.tab, KEYS.down], SIDE_BY_SIDE, 16);
-    assert.equal(counts.buttons, 2);
+    expect(counts.buttons).toBe(2);
   });
 });

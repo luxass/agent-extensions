@@ -1,14 +1,12 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it } from "vitest";
 
 import { click, KEYS, openDialog } from "./fixtures.ts";
 
 /**
  * The dialog's rendered lines after a sequence of keys. Snapshots of these lock in the exact
  * output, styling included, so changes to how the dialog builds its body cannot change what it
- * shows. Update them with `node --test --test-update-snapshots` only for intended changes.
+ * shows. For intentional changes, run `pnpm test dialog-render.test.ts --update` in this package.
  */
 function renderAfter(keys: readonly string[], width: number, rows = 40): string[] {
   const { dialog } = openDialog({ rows });
@@ -18,7 +16,7 @@ function renderAfter(keys: readonly string[], width: number, rows = 40): string[
     lines = dialog.render(width);
   }
   for (const line of lines) {
-    assert.equal(visibleWidth(line), width, `line is not ${width} wide: ${JSON.stringify(line)}`);
+    expect(visibleWidth(line), `line is not ${width} wide: ${JSON.stringify(line)}`).toBe(width);
   }
   return lines;
 }
@@ -48,8 +46,8 @@ const STATES: [name: string, keys: string[], width: number, rows?: number][] = [
 
 describe("question dialog output", () => {
   for (const [name, keys, width, rows] of STATES) {
-    test(`renders ${name}`, (t) => {
-      t.assert.snapshot(renderAfter(keys, width, rows));
+    it(`renders ${name}`, () => {
+      expect(renderAfter(keys, width, rows)).toMatchSnapshot();
     });
   }
 });
@@ -57,23 +55,23 @@ describe("question dialog output", () => {
 /** The screen row of the first line that contains `text`. */
 function rowOf(lines: readonly string[], text: string): number {
   const row = lines.findIndex((line) => line.includes(text));
-  assert.notEqual(row, -1, `no line contains ${text}`);
+  expect(row, `no line contains ${text}`).not.toBe(-1);
   return row;
 }
 
 describe("question dialog mouse", () => {
   for (const width of [SIDE_BY_SIDE, STACKED]) {
-    test(`clicking an option chooses it at width ${width}`, () => {
+    it(`clicking an option chooses it at width ${width}`, () => {
       const { dialog } = openDialog();
       const lines = dialog.render(width);
       click(dialog, 6, rowOf(lines, "2  Embedded key-value store"), width);
       // A single-choice answer moves to the next tab. Go back to see the mark.
       dialog.handleInput(KEYS.left);
-      assert.ok(rowOf(dialog.render(width), "● 2  Embedded key-value store") > 0);
+      expect(rowOf(dialog.render(width), "● 2  Embedded key-value store")).toBeGreaterThan(0);
     });
   }
 
-  test("clicking Next and a review button reaches the result", () => {
+  it("clicking Next and a review button reaches the result", () => {
     const { dialog, result } = openDialog();
     let lines = dialog.render(SIDE_BY_SIDE);
     click(dialog, 6, rowOf(lines, "1  SQLite on disk"), SIDE_BY_SIDE);
@@ -81,7 +79,7 @@ describe("question dialog mouse", () => {
     click(dialog, 6, rowOf(lines, "Next"), SIDE_BY_SIDE);
     lines = dialog.render(SIDE_BY_SIDE);
     click(dialog, 6, rowOf(lines, "Submit answers"), SIDE_BY_SIDE);
-    assert.equal(result()?.cancelled, false);
-    assert.deepEqual(result()?.answers[0]?.selected, ["SQLite on disk"]);
+    expect(result()?.cancelled).toBe(false);
+    expect(result()?.answers[0]?.selected).toStrictEqual(["SQLite on disk"]);
   });
 });
