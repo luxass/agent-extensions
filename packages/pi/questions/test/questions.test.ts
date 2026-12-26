@@ -18,7 +18,7 @@ import {
   type Question,
   type Questions,
 } from "../src/questions.ts";
-import { pngBytes, writePng } from "./fixtures.ts";
+import { pngBytes } from "./fixtures.ts";
 
 function question(overrides: Partial<Question> = {}): Question {
   return {
@@ -143,68 +143,60 @@ describe("loadOptionImages", () => {
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "pi-questions-images-"));
     await mkdir(join(directory, "charts"));
-    await writePng(join(directory, "charts", "bars.png"));
+    await writeFile(join(directory, "charts", "bars.png"), pngBytes(40, 20));
     // Image type comes from the file's bytes, not its extension.
     await writeFile(join(directory, "bars.jpg"), pngBytes(4, 4));
     await writeFile(join(directory, "notes.png"), "Not an image.");
     // A PNG signature with a cut-off header.
     await writeFile(join(directory, "broken.png"), pngBytes(4, 4).subarray(0, 12));
     // Sparse, so the test does not write 5 MB.
-    await writePng(join(directory, "huge.png"));
+    await writeFile(join(directory, "huge.png"), pngBytes(40, 20));
     await truncate(join(directory, "huge.png"), MAX_IMAGE_BYTES + 1);
   });
   afterAll(() => rm(directory, { recursive: true, force: true }));
 
-  /** Two questions share a path and get one entry in the image map. */
-  async function load(path: string) {
+  function load(path: string) {
     const options = [
       { label: "Chart", description: "Bars.", image: path },
       { label: "Text", description: "No image." },
     ];
-    const images = await loadOptionImages(
+    return loadOptionImages(
       { questions: [question({ options }), question({ options })] },
       directory,
     );
-    expect(images.size).toBe(1);
-    return images.get(path)!;
   }
 
-  it("resolves a relative path against the working directory", async () => {
-    const image = await load("charts/bars.png");
-    expect(image.name).toBe("bars.png");
-    if (!("data" in image)) expect.fail("Expected image data");
-    expect(image.mimeType).toBe("image/png");
-    expect(Buffer.from(image.data, "base64")).toStrictEqual(pngBytes(40, 20));
+  it("resolves a shared relative path to one entry in the image map", async () => {
+    const path = "charts/bars.png";
+    const images = await load(path);
+    expect(images.size).toBe(1);
+    expect(images.get(path)).toStrictEqual({
+      path,
+      name: "bars.png",
+      mimeType: "image/png",
+      data: pngBytes(40, 20).toString("base64"),
+    });
   });
 
-  it("reads an absolute path as is", async () => {
-    const image = await load(join(directory, "charts", "bars.png"));
-    if (!("data" in image)) expect.fail("Expected image data");
+  it("reads an absolute path and detects the image type from the bytes", async () => {
+    const path = join(directory, "bars.jpg");
+    expect((await load(path)).get(path)).toMatchObject({
+      mimeType: "image/png",
+      data: pngBytes(4, 4).toString("base64"),
+    });
   });
 
-  it("detects the type from the file's bytes", async () => {
-    const image = await load("bars.jpg");
-    if (!("mimeType" in image)) expect.fail("Expected an image MIME type");
-    expect(image.mimeType).toBe("image/png");
-  });
-
-  const problems: [name: string, path: string, problem: string][] = [
+  it.each([
     ["a missing file", "missing.png", "file not found"],
     ["a path through a file", "notes.png/chart.png", "file not found"],
     ["a directory", "charts", "not a regular file"],
     ["a file over 5 MB", "huge.png", "larger than 5 MB"],
     ["a file of another type", "notes.png", "not a PNG, JPEG, GIF, or WebP image"],
     ["a truncated image", "broken.png", "unreadable image data"],
-  ];
-  for (const [name, path, problem] of problems) {
-    it(`explains why it cannot show ${name}`, async () => {
-      expect(await load(path)).toStrictEqual({
-        path,
-        name: path.split("/").at(-1),
-        problem,
-      });
-    });
-  }
+  ])("explains why it cannot show %s", async (_name, path, problem) => {
+    const images = await load(path);
+    expect(images.get(path)).toStrictEqual({ path, name: path.split("/").at(-1), problem });
+  });
 
   it("reads nothing without images", async () => {
     expect((await loadOptionImages({ questions: [question()] }, directory)).size).toBe(0);
