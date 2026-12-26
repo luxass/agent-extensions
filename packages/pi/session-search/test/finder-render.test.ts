@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
@@ -176,11 +176,10 @@ function settle(): Promise<void> {
 
 /** The picker's lines after `keys`, rendering after each key as Pi does. */
 async function renderAfter(
-  setup: OpenFinderSetup,
+  overlay: FinderOverlay,
   keys: readonly string[],
   width = 100,
 ): Promise<string[]> {
-  const { overlay } = openFinder(setup);
   await settle();
   let lines = overlay.render(width);
   for (const key of keys) {
@@ -215,7 +214,6 @@ const STATES: Array<[name: string, setup: OpenFinderSetup, keys: string[], width
   ["/find moved down", { query: "index" }, [KEYS.down, KEYS.down, KEYS.down]],
   ["/find paged down", { query: "index" }, [KEYS.pageDown, KEYS.down]],
   ["/find moved back up", { query: "index" }, [KEYS.pageDown, KEYS.up, KEYS.up]],
-  ["/find preview scrolled", { query: "index" }, [KEYS.down, KEYS.ctrlD]],
   ["/find user role", { query: "index" }, [KEYS.tab]],
   ["/find narrow", { query: "index" }, [KEYS.down], 60],
   ["/find wide and tall", { query: "index", rows: 50 }, [KEYS.down], 160],
@@ -229,7 +227,8 @@ const STATES: Array<[name: string, setup: OpenFinderSetup, keys: string[], width
 
 describe("finder output", () => {
   beforeAll(() => {
-    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    // The typing frame shows the new input before its debounced search runs.
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
   });
   afterAll(() => {
     vi.useRealTimers();
@@ -237,13 +236,30 @@ describe("finder output", () => {
 
   for (const [name, setup, keys, width] of STATES) {
     it(`renders ${name}`, async () => {
-      expect(await renderAfter(setup, keys, width)).toMatchSnapshot();
+      expect(await renderAfter(openFinder(setup).overlay, keys, width)).toMatchSnapshot();
     });
   }
+
+  it("renders /find preview scrolled", async () => {
+    const { overlay } = openFinder({ query: "index" });
+    // The shell preview fits on screen. Scroll the long answer first.
+    overlay.render(60);
+    for (let step = 0; step < 4; step += 1) {
+      overlay.handleInput(KEYS.down);
+    }
+    expect(overlay.render(60).join("\n")).toContain("Answer 36.");
+    overlay.handleInput(KEYS.ctrlD);
+    const scrolled = overlay.render(60).join("\n");
+    expect(scrolled).toContain("Wrapped line");
+    expect(scrolled).not.toContain("Answer 36.");
+
+    // Return to the short shell output captured by the snapshot.
+    expect(await renderAfter(overlay, [KEYS.up, KEYS.up, KEYS.up, KEYS.ctrlD])).toMatchSnapshot();
+  });
 });
 
 /** Styling calls for pressing Down and rendering, in a picker on a terminal of `rows` rows. */
-function callsToMoveDown(rows: number): number {
+function measureMoveDown(rows: number) {
   const counter = countingTheme();
   const { overlay } = openFinder({ query: "index", theme: counter.theme, rows });
   overlay.render(100);
@@ -253,8 +269,9 @@ function callsToMoveDown(rows: number): number {
     overlay.handleInput(KEYS.down);
     overlay.render(100);
   });
+  const selected = overlay.render(100).find((line) => line.includes("▸"));
   overlay.dispose();
-  return calls;
+  return { calls, selected };
 }
 
 describe("finder rendering work", () => {
@@ -276,7 +293,11 @@ describe("finder rendering work", () => {
   it("formats only the rows a selection move changes, whatever the list height", () => {
     // A 50-row terminal shows twice the list rows of a 30-row one. Formatting every
     // visible row again would cost two to four styling calls per extra row.
-    expect(callsToMoveDown(50)).toBe(callsToMoveDown(30));
+    const tall = measureMoveDown(50);
+    const short = measureMoveDown(30);
+    expect(tall.selected).toContain("src/file37.ts");
+    expect(short.selected).toContain("src/file37.ts");
+    expect(tall.calls).toBe(short.calls);
   });
 
   it("keeps list rows while typing until the results change", () => {
@@ -284,14 +305,18 @@ describe("finder rendering work", () => {
     const tall = openFinder({ query: "index", theme: counter.theme, rows: 50 });
     tall.overlay.render(100);
     const typingTall = counter.measure(() => {
-      tall.overlay.handleInput(" ");
-      tall.overlay.render(100);
+      tall.overlay.handleInput("z");
+      const frame = tall.overlay.render(100).join("\n");
+      expect(frame).toContain("> indexz");
+      expect(frame).toContain("48 matches");
     });
     const short = openFinder({ query: "index", theme: counter.theme, rows: 30 });
     short.overlay.render(100);
     const typingShort = counter.measure(() => {
-      short.overlay.handleInput(" ");
-      short.overlay.render(100);
+      short.overlay.handleInput("z");
+      const frame = short.overlay.render(100).join("\n");
+      expect(frame).toContain("> indexz");
+      expect(frame).toContain("48 matches");
     });
     expect(typingTall).toBe(typingShort);
     tall.overlay.dispose();
@@ -302,7 +327,9 @@ describe("finder rendering work", () => {
     const counter = countingTheme();
     const { overlay } = openFinder({ query: "index", theme: counter.theme });
     const first = counter.measure(() => overlay.render(100));
+    expect(first).toBeGreaterThan(0);
     const narrow = overlay.render(80);
+    expect(narrow.join("\n")).toContain("table 39");
     for (const line of narrow) {
       expect(visibleWidth(line)).toBe(80);
     }
@@ -314,21 +341,24 @@ describe("finder rendering work", () => {
 
   it("redraws when focus moves away from the input", () => {
     const { overlay } = openFinder({ query: "index" });
-    const focused = overlay.render(100);
+    expect(overlay.render(100).join("\n")).toContain(CURSOR_MARKER);
     overlay.focused = false;
-    expect(overlay.render(100)).not.toStrictEqual(focused);
+    const blurred = overlay.render(100).join("\n");
+    expect(blurred).toContain("> index");
+    expect(blurred).not.toContain(CURSOR_MARKER);
     overlay.dispose();
   });
 
   it("updates ages as time passes without other changes", () => {
     const { overlay } = openFinder({ query: "index" });
-    // The newest message is a minute old; its age is the last text before the dim style ends.
-    const before = overlay.render(100).join("\n");
-    expect(before).toContain(" 1m\u001b[39m");
+    const selected = () =>
+      overlay
+        .render(100)
+        .map(stripTerminalSequences)
+        .find((line) => line.includes("▸"));
+    expect(selected()).toMatch(/table 39.*\b1m\b/u);
     vi.setSystemTime(NOW + 5 * MINUTE);
-    const later = overlay.render(100).join("\n");
-    expect(later.includes(" 1m\u001b[39m")).toBeFalsy();
-    expect(later).toContain(" 6m\u001b[39m");
+    expect(selected()).toMatch(/table 39.*\b6m\b/u);
     vi.setSystemTime(NOW);
     overlay.dispose();
   });

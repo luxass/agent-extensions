@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SearchHit } from "../src/hits.ts";
+import { type SearchHit, windowAroundMatch } from "../src/hits.ts";
 import {
   buildRevealTarget,
   REVEAL_STATUS_MS,
@@ -39,23 +39,23 @@ const call = assistantEntry("a1", null, "Running the tests.", [
   { name: "bash", arguments: { command: "pnpm test" } },
 ]);
 const result = toolResultEntry("r1", "a1", "bash", OUTPUT_LINES.join("\n"));
-const hit: SearchHit = {
-  sessionFile: "/tmp/s.jsonl",
-  sessionId: "s",
-  cwd: "/home/me",
-  entryId: "r1",
-  part: 0,
-  kind: "toolResult",
-  toolName: "bash",
-  timestamp: 0,
-  onActiveBranch: true,
-  text: OUTPUT_LINES.join("\n"),
-  clippedStart: false,
-  clippedEnd: false,
-  fuzzy: false,
-};
 
-const target = buildRevealTarget([call, result], hit, QUERY)!;
+function toolMatch() {
+  const hit: SearchHit = {
+    sessionFile: "/tmp/s.jsonl",
+    sessionId: "s",
+    cwd: "/home/me",
+    entryId: "r1",
+    part: 0,
+    kind: "toolResult",
+    toolName: "bash",
+    timestamp: 0,
+    onActiveBranch: true,
+    ...windowAroundMatch(OUTPUT_LINES.join("\n"), termPatterns(parseQuery(QUERY))),
+    fuzzy: false,
+  };
+  return { hit, target: buildRevealTarget([call, result], hit, QUERY)! };
+}
 
 const MESSAGE_ROWS = ["Running the tests.", ""];
 const TOOL_HEADER_ROWS = ["", "$ pnpm test", ""];
@@ -76,30 +76,27 @@ async function revealOutput(output: string[]) {
     expanded: [...TOOL_HEADER_ROWS, ...output],
   });
   const notices: string[] = [];
-  const statuses: { text: string | undefined; at: number }[] = [];
+  const statuses: { key: string; text: string | undefined; at: number }[] = [];
   const ui: RevealUi = {
     notify: (message) => notices.push(message),
-    setStatus: (_key, text) => statuses.push({ text, at: Date.now() }),
+    setStatus: (key, text) => statuses.push({ key, text, at: Date.now() }),
   };
-  const pending = revealTargetAndReport(ui, transcript.tui, target, false);
+  const pending = revealTargetAndReport(ui, transcript.tui, toolMatch().target, false);
   await vi.runAllTimersAsync();
   await pending;
   return { row: transcript.scrolledTo(), notices, statuses };
 }
 
-describe("the needle for a multi-term match", () => {
-  it("comes from the line where the terms match, not the first 'a' in the text", () => {
-    const text = OUTPUT_LINES.join("\n");
-    const at = bestMatchIndex(text, termPatterns(parseQuery(QUERY)));
-    expect(text.slice(at)).toMatch(/^re-indexes a file that shrank/);
-  });
-
-  it("matches the first match for a single term", () => {
+describe("locating a match in tool output", () => {
+  it("prefers the first occurrence of a single term", () => {
     const text = "one needle\ntwo needle";
     expect(bestMatchIndex(text, termPatterns(parseQuery("needle")))).toBe(4);
   });
 
-  it("marks the match needle as pinpointing it, and the message start as not", () => {
+  it("pinpoints the multi-term match and uses the omitted first line only as a fallback", () => {
+    const { hit, target } = toolMatch();
+    expect(hit.clippedStart, "the preview omits the message start").toBe(true);
+    expect(hit.text).toContain(MATCHED_LINE);
     expect(target.identity).toStrictEqual({ toolCallId: "call-a1-0" });
     expect(target.needles.map((needle) => [needle.text, needle.pinpoints])).toStrictEqual([
       ["re-indexes a file that shrank (8.130724ms)", true],
@@ -122,10 +119,11 @@ describe("opening a match deep inside collapsed tool output", () => {
     expect(notices).toHaveLength(1);
     expect(notices[0] ?? "").toMatch(/^Expanded that tool output/u);
     expect(statuses.map(({ text }) => text)).toStrictEqual([notices[0], undefined]);
+    expect(statuses[1]!.key).toBe(statuses[0]!.key);
     expect(statuses[1]!.at - statuses[0]!.at).toBe(REVEAL_STATUS_MS);
   });
 
-  it("reports a miss after expanding instead of landing on the message start", async () => {
+  it("reports a miss at the message start when the expanded output lacks the match", async () => {
     // The expanded output renders the first line but not the matched one.
     const withoutMatch = OUTPUT_LINES.filter((line) => line !== MATCHED_LINE);
     const { row, notices, statuses } = await revealOutput(withoutMatch);

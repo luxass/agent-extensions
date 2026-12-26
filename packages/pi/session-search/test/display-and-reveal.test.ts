@@ -26,7 +26,7 @@ import {
   type RevealTarget,
   revealInTranscript,
 } from "../src/transcript-scroll.ts";
-import { assistantEntry, toolResultEntry, userEntry } from "./fixtures.ts";
+import { assistantEntry, shellEntry, toolResultEntry, userEntry } from "./fixtures.ts";
 
 const mark = (part: string): string => `[${part}]`;
 
@@ -74,18 +74,23 @@ describe("display text", () => {
   });
 
   it("builds a one-line snippet around the first match", () => {
-    const text = `${"filler words here ".repeat(10)}the needle sits here\nand more`;
+    const text = `${"filler words here ".repeat(10)}the needle sits here\nand more text before another needle`;
     const snippet = snippetLine(text, termPatterns(parseQuery("needle")), 40, mark);
     expect(snippet.startsWith("…")).toBeTruthy();
-    expect(snippet).toMatch(/\[needle\]/u);
+    expect(snippet).toContain("[needle] sits here and");
     expect(snippet.includes("\n")).toBeFalsy();
   });
 
   it("wraps the preview and reports the row of the first match", () => {
-    const text = ["intro line", "second line", "here is the match", "after"].join("\n");
-    const preview = previewLines(hitWith(text), termPatterns(parseQuery("match")), 40, mark);
-    expect(preview.firstMatchRow).toBe(2);
-    expect(preview.lines[2]).toBe("here is the [match]");
+    const text = [
+      "intro line that wraps",
+      "second line",
+      "here is the match",
+      "another match",
+    ].join("\n");
+    const preview = previewLines(hitWith(text), termPatterns(parseQuery("match")), 20, mark);
+    expect(preview.firstMatchRow).toBe(3);
+    expect(preview.lines[3]).toBe("here is the [match]");
   });
 
   it("keeps a window around the match in long texts", () => {
@@ -139,7 +144,9 @@ describe("transcript reveal", () => {
   ];
 
   it("normalizes Markdown markers, escapes, and spacing", () => {
-    expect(normalizeForComparison("  The **Retry**\n loop ")).toBe("the retry loop");
+    expect(normalizeForComparison("  The \u001b[1m**Retry**\u001b[0m\n loop ")).toBe(
+      "the retry loop",
+    );
   });
 
   it("finds the row of a needle that wraps across rows", () => {
@@ -216,22 +223,14 @@ describe("snippets and previews keep the match visible", () => {
   });
 
   it("counts wide characters by their columns in the snippet lead", () => {
-    const text = `${"漢字".repeat(20)} needle`;
+    const text = `${"漢字".repeat(20)}needle`;
     const snippet = snippetLine(text, termPatterns(parseQuery("needle")), 12, plain);
     expect(visibleWidth(snippet)).toBeLessThanOrEqual(12);
-    expect(snippet).toMatch(/needle/u);
+    expect(snippet).toMatch(/字needle/u);
   });
 
   it("reports the wrapped row of the match, not the start of its logical line", () => {
     const text = `${"word ".repeat(20)}match here`;
-    const preview = previewLines(hitWith(text), termPatterns(parseQuery("match")), 20, mark);
-    expect(preview.firstMatchRow).toBeGreaterThan(0);
-    expect(preview.lines[preview.firstMatchRow] ?? "").toMatch(/\[match\]/u);
-    expect(preview.lines[preview.firstMatchRow - 1] ?? "").not.toMatch(/match/u);
-  });
-
-  it("counts the leading ellipsis row of a clipped preview", () => {
-    const text = `${"word ".repeat(20)}match`;
     const preview = previewLines(
       hitWith(text, { clippedStart: true }),
       termPatterns(parseQuery("match")),
@@ -239,7 +238,9 @@ describe("snippets and previews keep the match visible", () => {
       mark,
     );
     expect(preview.lines[0]).toBe("…");
-    expect(preview.lines[preview.firstMatchRow] ?? "").toMatch(/\[match\]/u);
+    expect(preview.firstMatchRow).toBeGreaterThan(1);
+    expect(preview.lines[preview.firstMatchRow - 1]).toContain("word");
+    expect(preview.lines[preview.firstMatchRow]).toContain("[match]");
   });
 });
 
@@ -281,34 +282,32 @@ describe("reveal finds the right message", () => {
       "Intro text",
       "The retry loop, backs off",
     ];
-    expect(locateTarget(rows, undefined, { needles: target.needles })).toStrictEqual({ row: 4 });
+    expect(locateTarget(rows, undefined, target)).toStrictEqual({ row: 4 });
+    expect(
+      locateTarget(rows.slice(0, 4), undefined, target),
+      "only two intros remain",
+    ).toBeUndefined();
   });
 
   it("counts occurrences inside the message before the match", () => {
-    const entries = [userEntry("u1", null, "Before: retry later.\nAgain retry later.")];
-    const hit = hitWith("Before: retry later.\nAgain retry later.", {
-      entryId: "u1",
-      kind: "user",
+    // Smart case matches only the second line, but both occurrences normalize alike.
+    const text = "Before: retry later.\nAgain: Retry later.";
+    const entries = [assistantEntry("a1", null, "retry later."), userEntry("u1", "a1", text)];
+    const hit = hitWith(text, { entryId: "u1", kind: "user" });
+    const target = buildRevealTarget(entries, hit, "Retry");
+    expect(target?.needles[0]).toMatchObject({
+      text: "Retry later.",
+      occurrenceInMessage: 1,
+      occurrence: 2,
     });
-    const target = buildRevealTarget(entries, hit, "again");
-    if (target === undefined) expect.fail("Missing target");
-    expect(target.needles[0]?.text).toBe("Again retry later.");
-    expect(target.needles[0]?.occurrence).toBe(0);
-  });
-
-  it("reports a miss when a needle occurs fewer times than needed", () => {
-    const target: RevealTarget = {
-      needles: [{ text: "retry", occurrence: 3, occurrenceInMessage: 0 }],
-    };
-    expect(locateTarget(["retry", "retry"], undefined, target)).toBeUndefined();
   });
 
   it("returns undefined for entries the transcript does not render", () => {
     expect(
       buildRevealTarget(
         [userEntry("u1", null, "hello there")],
-        hitWith("x", { entryId: "gone" }),
-        "x",
+        hitWith("hello there", { entryId: "gone", kind: "user" }),
+        "hello",
       ),
     ).toBeUndefined();
   });
@@ -342,7 +341,8 @@ describe("reveal finds the right message", () => {
     ).toStrictEqual({
       toolCallId: "call-a1-0",
     });
-    expect(transcriptIdentity(result, { entryId: "r1", kind: "shell", part: 0 })).toBeUndefined();
+    const shell = shellEntry("s1", "r1", "ls", "file.txt");
+    expect(transcriptIdentity(shell, { entryId: "s1", kind: "shell", part: 0 })).toBeUndefined();
   });
 
   it("prefers the component with the message id over an earlier text match", () => {
@@ -376,22 +376,19 @@ describe("reveal finds the right message", () => {
     ).toStrictEqual({ row: 3 });
   });
 
-  it("finds tool components by tool call id", () => {
+  it("reports a tool component whose rows do not show the match as hiding it", () => {
+    const earlier = { component: { toolCallId: "call-6" }, rows: ["secret.txt"] };
     const tool = { component: { toolCallId: "call-7" }, rows: ["", "$ ls", "file.txt"] };
-    const content = container([{ component: { messageId: "a1" }, rows: ["text"] }, tool]);
-    expect(findComponentRows(content, 4, { toolCallId: "call-7" })).toStrictEqual({
+    const content = container([earlier, tool]);
+    const rows = [...earlier.rows, ...tool.rows];
+    const identity = { toolCallId: "call-7" };
+    expect(findComponentRows(content, rows.length, identity)).toStrictEqual({
       start: 1,
       count: 3,
       component: tool.component,
     });
-  });
-
-  it("reports a tool component whose rows do not show the match as hiding it", () => {
-    const tool = { component: { toolCallId: "call-7" }, rows: ["", "$ ls", "file.txt"] };
-    const content = container([{ component: { messageId: "a1" }, rows: ["text"] }, tool]);
-    const rows = ["text", ...tool.rows];
     const target: RevealTarget = {
-      identity: { toolCallId: "call-7" },
+      identity,
       needles: [{ text: "secret.txt", occurrence: 0, occurrenceInMessage: 0 }],
     };
     expect(locateTarget(rows, content, target)).toStrictEqual({

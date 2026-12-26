@@ -72,17 +72,6 @@ describe("revealing a match inside collapsed tool output", () => {
     expect(transcript.scrolledTo()).toBe(TOOL_TOP_SCROLL);
   });
 
-  it("expands the tool component, then lands on the matched row", async () => {
-    const transcript = toolTranscript(rows);
-    expect(expandHiddenToolOutput(transcript.tui, target)).toBe(true);
-    expect(transcript.tool.expanded).toBe(true);
-    const outcome = await finishReveal(
-      revealInTranscript(transcript.tui, target, false, { afterExpand: true }),
-    );
-    expect(outcome).toBe("revealed");
-    expect(transcript.scrolledTo()).toBe(MATCHED_ROW_SCROLL);
-  });
-
   it("does not expand a component without setExpanded, and never throws", () => {
     const transcript = toolTranscript({ ...rows, componentCanExpand: false });
     expect(expandHiddenToolOutput(transcript.tui, target)).toBe(false);
@@ -135,8 +124,10 @@ describe("revealing a match inside collapsed tool output", () => {
   it("shows a notice when expanding does not bring the match into view", async () => {
     const transcript = toolTranscript({ ...rows, componentCanExpand: false });
     // Expanding all tool output changes nothing in this layout.
-    const ui = fakeUi(() => {});
+    const expand = vi.fn();
+    const ui = fakeUi(expand);
     await finishReveal(revealTargetAndReport(ui, transcript.tui, target, false));
+    expect(expand).toHaveBeenCalledWith(true);
     expect(transcript.scrolledTo()).toBe(TOOL_TOP_SCROLL);
     expect(ui.notices).toHaveLength(1);
     expect(ui.notices[0] ?? "").toMatch(/^Expanded tool output, but could not find the match/u);

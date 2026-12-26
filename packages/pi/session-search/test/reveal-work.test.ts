@@ -80,7 +80,7 @@ describe("building a reveal target", () => {
       const id = `m${index}`;
       const entry =
         index % 2 === 0
-          ? userEntry(id, parent, `The retry loop, take ${index}`)
+          ? userEntry(id, parent, `The retry loop backs off, take ${index}`)
           : assistantEntry(id, parent, `Answer ${index}`);
       entries.push(countingEntry(entry, counted));
       parent = id;
@@ -95,12 +95,12 @@ describe("building a reveal target", () => {
 
     // The text search behind a failed identity lookup reads them, once.
     expect(target.needles[0]?.text).toBe("retry loop backs off");
-    expect(target.needles[0]?.occurrence).toBe(0);
-    expect(target.needles[1]?.text).toBe("Last: the retry loop backs off");
-    expect(target.needles[1]?.occurrence).toBe(0);
+    expect(target.needles[0]?.occurrence).toBe(100);
     const reads = messageReads;
     expect(reads).toBeGreaterThan(0);
-    expect(target.needles[0]?.occurrence).toBe(0);
+    expect(target.needles[1]?.text).toBe("Last: the retry loop backs off");
+    expect(target.needles[1]?.occurrence).toBe(0);
+    expect(target.needles[0]?.occurrence).toBe(100);
     expect(messageReads, "the counts are kept").toBe(reads);
   });
 });
