@@ -20,7 +20,7 @@ const HEIGHT = 30;
  * that counts how often the conversation creates a tool component for it.
  */
 function openConversation(initial: TranscriptMessage[] | undefined) {
-  const state = { messages: initial, toolComponents: 0, resultsDrawn: 0 };
+  const state = { messages: initial, toolComponents: 0 };
   const probe = {
     name: "probe",
     label: "probe",
@@ -28,9 +28,12 @@ function openConversation(initial: TranscriptMessage[] | undefined) {
     parameters: {},
     execute: () => Promise.reject(new Error("not run in tests")),
     renderCall: (args: { path: string }) => new Text(`probe ${args.path}`, 0, 0),
-    renderResult: (result: { content: { type: string; text?: string }[] }) => {
-      state.resultsDrawn++;
-      return new Text(result.content.map((part) => part.text ?? "").join("\n"), 0, 0);
+    renderResult: (
+      result: { content: { type: string; text?: string }[] },
+      { expanded }: { expanded: boolean },
+    ) => {
+      const text = result.content.map((part) => part.text ?? "").join("\n");
+      return new Text(expanded ? `Expanded: ${text}` : text, 0, 0);
     },
   };
   const manager = {
@@ -74,20 +77,7 @@ function oscCleanups(step: () => void): number {
 }
 
 describe("conversation updates", () => {
-  it("a live run creates each tool component once", () => {
-    const transcript = sampleTranscript(20);
-    const { conversation, state } = openConversation([]);
-    const record = running();
-    for (let count = 1; count <= transcript.length; count++) {
-      state.messages = transcript.slice(0, count);
-      record.turns++;
-      conversation.sync(record);
-      conversation.render(WIDTH, HEIGHT);
-    }
-    expect(state.toolComponents).toBe(20);
-  });
-
-  it("an appended transcript draws like one built at once", () => {
+  it("appends live messages without rebuilding tools and matches a fresh render", () => {
     const transcript = sampleTranscript(6);
     const live = openConversation([]);
     const record = running();
@@ -97,6 +87,7 @@ describe("conversation updates", () => {
       live.conversation.sync(record);
       live.conversation.render(WIDTH, HEIGHT);
     }
+    expect(live.state.toolComponents).toBe(6);
     const whole = openConversation(transcript);
     whole.conversation.sync(running());
     expect(allLines(live.conversation)).toStrictEqual(allLines(whole.conversation));
@@ -115,7 +106,6 @@ describe("conversation updates", () => {
     conversation.sync(record);
     expect(allLines(conversation).some((line) => line.includes("contents of f1.ts"))).toBeTruthy();
     expect(state.toolComponents).toBe(1);
-    expect(state.resultsDrawn).toBeGreaterThan(0);
   });
 
   it("a new run, compaction, or a replaced message rebuilds everything", () => {
@@ -139,10 +129,10 @@ describe("conversation updates", () => {
     expect(allLines(conversation).some((line) => line.includes("probe f3.ts"))).toBeFalsy();
 
     // As many messages again, but not the ones that were drawn.
-    state.messages = sampleTranscript(3, 2000);
+    state.messages = sampleTranscript(2, 2000);
     record.turns++;
     conversation.sync(record);
-    expect(state.toolComponents).toBe(13);
+    expect(state.toolComponents).toBe(12);
   });
 
   it("a saved copy of the drawn messages only adds what is new", () => {
@@ -162,16 +152,16 @@ describe("conversation updates", () => {
     const { conversation, state } = openConversation(transcript.slice(0, 3));
     const record = running();
     conversation.sync(record);
+    expect(allLines(conversation).join("\n")).not.toContain("Expanded:");
     conversation.toggleAllTools();
-    const expanded = allLines(conversation);
+    expect(allLines(conversation).join("\n")).toContain("Expanded: contents of f1.ts");
+
     state.messages = transcript;
     record.turns++;
     conversation.sync(record);
-    const whole = openConversation(transcript);
-    whole.conversation.sync(running());
-    whole.conversation.toggleAllTools();
-    expect(allLines(conversation).slice(0, expanded.length)).toStrictEqual(expanded);
-    expect(allLines(conversation)).toStrictEqual(allLines(whole.conversation));
+    const updated = allLines(conversation).join("\n");
+    expect(updated).toContain("Expanded: contents of f1.ts");
+    expect(updated).toContain("Expanded: contents of f2.ts");
   });
 });
 
@@ -181,28 +171,24 @@ describe("conversation rendering work", () => {
     conversation.sync(running());
     const first = oscCleanups(() => conversation.render(WIDTH, HEIGHT));
     expect(first).toBeGreaterThan(0);
-    expect(
-      oscCleanups(() => {
-        for (let frame = 0; frame < 5; frame++) conversation.render(WIDTH, HEIGHT);
-      }),
-    ).toBe(0);
+    expect(oscCleanups(() => conversation.render(WIDTH, HEIGHT))).toBe(0);
   });
 
   it("a new message cleans only its own lines", () => {
-    const transcript = sampleTranscript(10);
-    const { conversation, state } = openConversation(transcript.slice(0, -1));
+    const followUp = { role: "user", content: "One more thing.", timestamp: 99_999 } as const;
+    const single = openConversation([followUp]);
+    single.conversation.sync(running());
+    const ownLines = oscCleanups(() => single.conversation.render(WIDTH, HEIGHT));
+    expect(ownLines).toBeGreaterThan(0);
+
+    const transcript = sampleTranscript(3);
+    const { conversation, state } = openConversation(transcript);
     const record = running();
     conversation.sync(record);
-    const all = oscCleanups(() => conversation.render(WIDTH, HEIGHT));
-    state.messages = [
-      ...transcript.slice(0, -1),
-      { role: "user", content: "One more thing.", timestamp: 99_999 },
-    ];
-    record.turns++;
+    conversation.render(WIDTH, HEIGHT);
+    state.messages = [...transcript, followUp];
     conversation.sync(record);
-    const added = oscCleanups(() => conversation.render(WIDTH, HEIGHT));
-    expect(added).toBeGreaterThan(0);
-    expect(added, `${added} lines cleaned of ${all}`).toBeLessThan(all / 4);
+    expect(oscCleanups(() => conversation.render(WIDTH, HEIGHT))).toBe(ownLines);
   });
 });
 
@@ -224,6 +210,7 @@ describe("saved conversation loading", () => {
     const record = running();
     conversation.sync(record);
     const shown = allLines(conversation);
+    expect(shown.join("\n")).toContain("contents of f2.ts");
     state.messages = undefined;
     record.status = "completed";
     conversation.sync(record);

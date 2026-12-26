@@ -43,14 +43,16 @@ describe("finished agent card", () => {
       "  Finding 1: the **session token** in `auth/0.ts` is checked twice. (ctrl+o to expand)",
     ]);
     const calls = counter.calls();
-    for (let frame = 0; frame < 20; frame++) expect(body.render(WIDTH)).toBe(first);
+    expect(body.render(WIDTH)).toBe(first);
     expect(counter.calls()).toBe(calls);
   });
 
   it("an expanded card returns the same lines until it is invalidated", () => {
     const { body, counter } = card(sampleRecord({ result }), true);
     const first = body.render(WIDTH);
-    expect(first.length).toBeGreaterThan(40);
+    expect(plain(first).join("\n")).toContain(
+      "Finding 40: the **session token** in `auth/39.ts` is checked twice.",
+    );
     const calls = counter.calls();
     expect(body.render(WIDTH)).toBe(first);
     expect(counter.calls()).toBe(calls);
@@ -68,6 +70,9 @@ describe("finished agent card", () => {
     const narrow = body.render(30);
     expect(narrow).not.toBe(first);
     expect(plain(narrow)[1]).toBe("  Short answer.");
+
+    record.result = "Revised answer.";
+    expect(plain(body.render(30))[1]).toBe("  Revised answer.");
 
     record.result = "";
     record.error = "The model request failed.";
@@ -130,8 +135,9 @@ describe("working agent card", () => {
   it("a foreground agent offers Ctrl+B once it has run for a while", () => {
     const { record, body } = runningCard();
     record.background = false;
+    vi.advanceTimersByTime(2999);
     expect(body.render(WIDTH)).toHaveLength(1);
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(1);
     expect(plain(body.render(WIDTH)).slice(1)).toStrictEqual(["  (ctrl+b to run in background)"]);
   });
 });

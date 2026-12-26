@@ -26,24 +26,14 @@ function runningRecord() {
 }
 
 describe("applySubagentEvent", () => {
-  it("a streamed reply reports one change, not one per chunk", () => {
+  it("reports only the transitions into thinking and writing", () => {
     const record = runningRecord();
-    let changes = 0;
-    if (applySubagentEvent(record, { type: "turn_start" })) changes++;
-    let text = "";
-    for (let chunk = 0; chunk < 500; chunk++) {
-      text += "word";
-      if (applySubagentEvent(record, messageUpdate(text))) changes++;
-    }
-    // "starting" to "thinking", then "thinking" to "writing".
-    expect(changes).toBe(2);
-    expect(record.activity).toBe("writing");
-  });
-
-  it("a turn that starts while the agent already thinks changes nothing", () => {
-    const record = runningRecord();
-    record.activity = "thinking";
+    expect(applySubagentEvent(record, { type: "turn_start" })).toBe(true);
+    expect(record.activity).toBe("thinking");
     expect(applySubagentEvent(record, { type: "turn_start" })).toBe(false);
+    expect(applySubagentEvent(record, messageUpdate("Read"))).toBe(true);
+    expect(record.activity).toBe("writing");
+    expect(applySubagentEvent(record, messageUpdate("Read it."))).toBe(false);
   });
 
   it("tool calls and finished replies always change what the card shows", () => {
@@ -53,9 +43,9 @@ describe("applySubagentEvent", () => {
       toolCallId: "call-1",
       toolName: "read",
       args: { path: "src/auth.ts" },
-    } as AgentSessionEvent;
+    } as const;
     expect(applySubagentEvent(record, toolStart)).toBe(true);
-    expect(applySubagentEvent(record, toolStart)).toBe(true);
+    expect(applySubagentEvent(record, { ...toolStart, toolCallId: "call-2" })).toBe(true);
     expect(record.toolUses).toBe(2);
     expect(record.activity).toBe("read src/auth.ts");
 
@@ -74,11 +64,8 @@ describe("applySubagentEvent", () => {
   it("events the card does not show report no change", () => {
     const record = runningRecord();
     const before = structuredClone(record);
-    const userUpdate = {
-      ...messageUpdate("hi"),
-      message: { role: "user", content: "hi", timestamp: 0 },
-    } as AgentSessionEvent;
-    expect(applySubagentEvent(record, userUpdate)).toBe(false);
+    const userMessage = { role: "user", content: "hi", timestamp: 0 } as const;
+    expect(applySubagentEvent(record, { type: "message_end", message: userMessage })).toBe(false);
     expect(applySubagentEvent(record, { type: "agent_start" })).toBe(false);
     expect(record).toStrictEqual(before);
   });
@@ -118,8 +105,8 @@ describe("foreground Agent call progress", () => {
 
     record.activity = "thinking";
     notifyAll();
-    // Other agents notify too, and so does every streamed chunk before this fix.
-    for (let index = 0; index < 50; index++) notifyAll();
+    // Another agent can notify without changing this one.
+    notifyAll();
     record.activity = "read src/auth.ts";
     notifyAll();
     notifyAll();

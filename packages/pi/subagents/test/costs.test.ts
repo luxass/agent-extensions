@@ -1,11 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 
-import {
-  createSubagentReplyUsageWriter,
-  emptySubagentUsage,
-  SUBAGENT_USAGE_KIND,
-} from "../src/costs.ts";
+import { createSubagentReplyUsageWriter, emptySubagentUsage } from "../src/costs.ts";
 
 it("native usage records each finished reply with its own model and usage", () => {
   const records: unknown[] = [];
@@ -25,7 +21,7 @@ it("native usage records each finished reply with its own model and usage", () =
   writeReplyUsage("investigate", { provider: "one", model: "first", usage: firstUsage });
   expect(records).toStrictEqual([
     {
-      kind: SUBAGENT_USAGE_KIND,
+      kind: "pi-subagents",
       note: "investigate",
       provider: "one",
       model: "first",
@@ -37,7 +33,7 @@ it("native usage records each finished reply with its own model and usage", () =
   writeReplyUsage("investigate", { provider: "two", model: "second", usage: secondUsage });
   expect(records).toHaveLength(2);
   expect(records[1]).toStrictEqual({
-    kind: SUBAGENT_USAGE_KIND,
+    kind: "pi-subagents",
     note: "investigate",
     provider: "two",
     model: "second",
