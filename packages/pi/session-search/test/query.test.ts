@@ -25,15 +25,9 @@ describe("parseQuery", () => {
     expect(parseQuery('"two words" three').terms).toStrictEqual(["two words", "three"]);
   });
 
-  it("treats a quoted token with a colon as a literal, not a prefix", () => {
-    const query = parseQuery('"a:b"');
-    expect(query.terms).toStrictEqual(["a:b"]);
-    expect(query.kinds).toBeUndefined();
-  });
-
   it("turns on case sensitivity only when a term has an uppercase letter", () => {
     expect(parseQuery("readme").caseSensitive).toBe(false);
-    expect(parseQuery("README").caseSensitive).toBe(true);
+    expect(parseQuery("read README").caseSensitive).toBe(true);
     expect(parseQuery("U:readme").caseSensitive).toBe(false);
     expect(parseQuery("t:Bash readme").caseSensitive).toBe(false);
   });
@@ -154,8 +148,9 @@ describe("parseQuery filters: name:, since:, until:", () => {
   });
 
   it("treats a quoted filter as a literal term", () => {
-    const query = parseQuery('"since:2d" "name:auth"');
-    expect(query.terms).toStrictEqual(["since:2d", "name:auth"]);
+    const query = parseQuery('"a:b" "since:2d" "name:auth"');
+    expect(query.terms).toStrictEqual(["a:b", "since:2d", "name:auth"]);
+    expect(query.kinds).toBeUndefined();
     expect(query.since).toBeUndefined();
     expect(query.name).toBeUndefined();
   });
@@ -196,8 +191,9 @@ describe("matchesItem", () => {
   const item = { kind: "assistant" as const, text: "The Index Worker runs off the main thread." };
 
   it("requires every term (AND)", () => {
-    expect(matchesItem(item, parseQuery("index thread"), "all")).toBe(true);
+    expect(matchesItem(item, parseQuery("thread index"), "all")).toBe(true);
     expect(matchesItem(item, parseQuery("index missing"), "all")).toBe(false);
+    expect(matchesItem(item, parseQuery("missing thread"), "all")).toBe(false);
   });
 
   it("uses smart case", () => {
@@ -215,14 +211,19 @@ describe("matchesItem", () => {
     const code = { kind: "toolCall" as const, toolName: "bash", text: "bash grep -E 'a.*b' (x)" };
     expect(matchesItem(code, parseQuery("a.*b"), "all")).toBe(true);
     expect(matchesItem(code, parseQuery("(x)"), "all")).toBe(true);
-    expect(matchesItem(code, parseQuery("a.b"), "all")).toBe(false);
+    const plain = { ...code, text: "bash grep axb x" };
+    expect(matchesItem(plain, parseQuery("a.b"), "all")).toBe(false);
+    expect(matchesItem(plain, parseQuery("a.*b"), "all")).toBe(false);
+    expect(matchesItem(plain, parseQuery("(x)"), "all")).toBe(false);
   });
 
   it("combines role prefixes with the picker's role filter", () => {
     expect(matchesItem(item, parseQuery("a:index"), "all")).toBe(true);
     expect(matchesItem(item, parseQuery("u:index"), "all")).toBe(false);
     expect(matchesItem(item, parseQuery("index"), "user")).toBe(false);
-    expect(matchesItem(item, parseQuery("index"), "assistant")).toBe(true);
+    expect(matchesItem(item, parseQuery("a:index"), "assistant")).toBe(true);
+    expect(matchesItem(item, parseQuery("u:index"), "assistant")).toBe(false);
+    expect(matchesItem(item, parseQuery("a:index"), "user")).toBe(false);
     const shell = { kind: "shell" as const, text: "!ls" };
     expect(matchesItem(shell, parseQuery("ls"), "user")).toBe(true);
   });

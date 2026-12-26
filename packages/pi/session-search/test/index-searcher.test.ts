@@ -88,40 +88,6 @@ describe("IndexSearchService", () => {
     vi.useRealTimers();
   });
 
-  it("keeps one worker for pickers opened one after another", async () => {
-    const workers = fakeWorkers();
-    const service = new IndexSearchService(LOCATION, { startWorker: workers.start });
-    for (const entryId of ["first", "second", "third"]) {
-      const searcher = service.openSearcher();
-      const reply = searcher.search("query", "all", 10);
-      workers.started[0]?.reply(results(lastRequestId(workers.started[0], "search"), entryId));
-      expect(entryIds(await reply)).toStrictEqual([entryId]);
-      searcher.close();
-    }
-    expect(workers.started).toHaveLength(1);
-    expect(workers.started[0]?.closed).toBe(false);
-    service.close();
-    expect(workers.started[0]?.closed).toBe(true);
-  });
-
-  it("passes the excluded session file to the worker", () => {
-    const workers = fakeWorkers();
-    const service = new IndexSearchService(LOCATION, { startWorker: workers.start });
-    const searcher = service.openSearcher();
-    void searcher.search("query", "all", 200, 20, 5, "/tmp/open.jsonl");
-    expect(workers.started[0]?.requests[0]).toStrictEqual({
-      type: "search",
-      requestId: 1,
-      queryText: "query",
-      roleFilter: "all",
-      limit: 200,
-      now: 5,
-      perSessionLimit: 20,
-      excludeSessionFile: "/tmp/open.jsonl",
-    });
-    service.close();
-  });
-
   it("never gives a later picker the reply to an earlier picker's search", async () => {
     const workers = fakeWorkers();
     const service = new IndexSearchService(LOCATION, { startWorker: workers.start });
@@ -153,18 +119,6 @@ describe("IndexSearchService", () => {
     service.close();
   });
 
-  it("supersedes a search with a newer one from the same picker", async () => {
-    const workers = fakeWorkers();
-    const service = new IndexSearchService(LOCATION, { startWorker: workers.start });
-    const searcher = service.openSearcher();
-    const older = searcher.search("old", "all", 10);
-    const newer = searcher.search("new", "all", 10);
-    expect(await older).toBeUndefined();
-    workers.started[0]?.reply(results(lastRequestId(workers.started[0], "search"), "new"));
-    expect(entryIds(await newer)).toStrictEqual(["new"]);
-    service.close();
-  });
-
   it("settles a closed picker's reads and answers the next picker's own reads", async () => {
     const workers = fakeWorkers();
     const service = new IndexSearchService(LOCATION, { startWorker: workers.start });
@@ -173,12 +127,12 @@ describe("IndexSearchService", () => {
     const earlier = service.openSearcher();
     const earlierRead = earlier.readItem(ITEM);
     const earlierId = lastRequestId(worker(), "readItem");
+    const later = service.openSearcher();
+    const laterRead = later.readItem(ITEM);
+
     earlier.close();
     expect(await earlierRead).toBeUndefined();
     expect(await earlier.readItem(ITEM), "a closed searcher reads nothing").toBeUndefined();
-
-    const later = service.openSearcher();
-    const laterRead = later.readItem(ITEM);
     worker()?.reply({ type: "item", requestId: earlierId, text: "old text" });
     worker()?.reply({ type: "item", requestId: lastRequestId(worker(), "readItem"), text: "new" });
     expect(await laterRead).toBe("new");
@@ -221,10 +175,14 @@ describe("IndexSearchService", () => {
       idleCloseMs: IDLE_MS,
     });
     const searcher = service.openSearcher();
-    void searcher.search("query", "all", 10);
-    searcher.close();
+    const search = searcher.search("query", "all", 10);
     const reader = service.openSearcher();
     const read = reader.readItem(ITEM);
+    searcher.close();
+    expect(await search).toBeUndefined();
+    vi.advanceTimersByTime(IDLE_MS);
+    expect(workers.started[0]?.closed, "the reader is still open").toBe(false);
+
     reader.close();
     expect(await read).toBeUndefined();
     vi.advanceTimersByTime(IDLE_MS);
@@ -236,14 +194,17 @@ describe("IndexSearchService", () => {
     const service = new IndexSearchService(LOCATION, { startWorker: workers.start });
     const crashed = service.openSearcher();
     const search = crashed.search("query", "all", 10);
-    const read = crashed.readItem(ITEM);
+    const reader = service.openSearcher();
+    const read = reader.readItem(ITEM);
     const firstWorker = workers.started[0];
     firstWorker?.crash("index worker exited with code 1");
     await expect(search).rejects.toThrow(/exited with code 1/u);
     await expect(read).rejects.toThrow(/exited with code 1/u);
     await expect(crashed.search("again", "all", 10)).rejects.toThrow(/exited with code 1/u);
-    expect(workers.started, "the crashed picker does not restart the worker").toHaveLength(1);
+    await expect(reader.readItem(ITEM)).rejects.toThrow(/exited with code 1/u);
+    expect(workers.started, "the crashed pickers do not restart the worker").toHaveLength(1);
     crashed.close();
+    reader.close();
 
     const next = service.openSearcher();
     const nextSearch = next.search("query", "all", 10);

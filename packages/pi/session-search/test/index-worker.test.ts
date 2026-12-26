@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -81,11 +81,13 @@ describe("index worker", () => {
       toJsonl([header("r", "/work"), userEntry("r1", null, "never indexed")]),
     );
 
-    // Opening the index creates its tables. Then SQLite is told to refuse one of the files.
-    new SessionIndex(location.databasePath).close();
+    // Newest files run first. Fail after inserting the file row, before the good file runs.
+    utimesSync(sessionFile, 0, 0);
+    const index = new SessionIndex(location.databasePath);
+    onTestFinished(() => index.close());
     const database = new DatabaseSync(location.databasePath);
     database.exec(
-      `CREATE TRIGGER refuse_one_file BEFORE INSERT ON session_files WHEN NEW.path LIKE '%refused.jsonl'
+      `CREATE TRIGGER refuse_one_file BEFORE INSERT ON items WHEN NEW.entry_id = 'r1'
        BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`,
     );
     database.close();
@@ -94,6 +96,10 @@ describe("index worker", () => {
     expect(summary.files).toBe(2);
     expect(summary.updated).toBe(1);
     expect(summary.failed).toBe(1);
+    expect(index.stats()).toStrictEqual({ files: 1, items: 2 });
+    expect(index.readItem({ sessionFile, entryId: "u1", part: 0 })).toBe(
+      "how do workers load typescript",
+    );
   });
 
   it("searches in a worker and sees appended messages after the next update", async () => {
@@ -103,23 +109,32 @@ describe("index worker", () => {
 
     appendFileSync(sessionFile, toJsonl([userEntry("u2", "a1", "thanks, worker")]));
     await new IndexUpdater(location).update();
-    const after = await searcher.search("thanks", "user", 10);
-    expect(after?.hits.map((hit) => hit.entryId)).toStrictEqual(["u2"]);
+    const after = await searcher.search("worker", "user", 10);
+    expect(after?.hits.map((hit) => hit.entryId)).toStrictEqual(["u2", "u1"]);
   });
 
   it("caps hits per session and excludes the open session on request", async () => {
+    writeFileSync(
+      join(location.sessionRoots[0]!, "other.jsonl"),
+      toJsonl([header("other", "/work"), userEntry("o1", null, "other worker")]),
+    );
     const searcher = openSearcher();
     const capped = await searcher.search("worker", "all", 10, 1);
-    expect(capped?.hits.length).toBe(1);
+    expect(capped?.hits.map((hit) => hit.entryId)).toStrictEqual(["o1", "a1"]);
     expect(capped?.sessionsWithMore).toStrictEqual([sessionFile]);
     expect(capped?.truncated).toBe(false);
 
     const uncapped = await searcher.search("worker", "all", 10);
-    expect(uncapped?.hits.length ?? 0).toBeGreaterThan(1);
+    expect(uncapped?.hits.map((hit) => hit.entryId)).toStrictEqual(["o1", "a1", "u1"]);
     expect(uncapped?.sessionsWithMore).toStrictEqual([]);
 
-    const excluded = await searcher.search("worker", "all", 10, undefined, Date.now(), sessionFile);
-    expect(excluded?.hits).toStrictEqual([]);
+    const limited = await searcher.search("worker", "all", 1);
+    expect(limited?.hits.map((hit) => hit.entryId)).toStrictEqual(["o1"]);
+    expect(limited?.truncated).toBe(true);
+
+    const excluded = await searcher.search("worker", "all", 10, 1, Date.now(), sessionFile);
+    expect(excluded?.hits.map((hit) => hit.entryId)).toStrictEqual(["o1"]);
+    expect(excluded?.sessionsWithMore).toStrictEqual([]);
   });
 
   it("sends the time of the search to the worker for relative time filters", async () => {
@@ -141,10 +156,18 @@ describe("index worker", () => {
         return startIndexWorker(...args);
       },
     });
-    for (let open = 0; open < 3; open += 1) {
+    const searches = [
+      ["typescript", "u1"],
+      ["Node", "a1"],
+      ["load", "u1"],
+    ] as const;
+    for (const [query, expectedId] of searches) {
       const searcher = service.openSearcher();
-      const reply = await searcher.search("typescript", "all", 10);
-      expect(reply?.hits.map((hit) => hit.entryId)).toStrictEqual(["u1"]);
+      const reply = await searcher.search(query, "all", 10);
+      expect(
+        reply?.hits.map((hit) => hit.entryId),
+        query,
+      ).toStrictEqual([expectedId]);
       searcher.close();
     }
     expect(started).toBe(1);
@@ -160,11 +183,13 @@ describe("index worker", () => {
 
   it("returns the whole text of a long match and refuses a rewritten file", async () => {
     const longText = `${"a".repeat(8000)} needle ${"b".repeat(8000)}`;
-    writeFileSync(sessionFile, toJsonl([header("long", "/work"), userEntry("u1", null, longText)]));
+    const transcript = toJsonl([header("long", "/work"), userEntry("u1", null, longText)]);
+    writeFileSync(sessionFile, transcript);
     const searcher = openSearcher();
     const reply = await searcher.search("needle", "all", 10);
     const hit = reply?.hits[0];
     if (hit === undefined) expect.fail("Missing hit");
+    expect(hit.text).toContain("needle");
     expect(hit.text.length, "the hit only carries a window").toBeLessThan(longText.length);
     const item = { sessionFile, entryId: hit.entryId, part: hit.part };
     expect(await searcher.readItem(item)).toBe(longText);
@@ -173,10 +198,9 @@ describe("index worker", () => {
       "an item the index does not know",
     ).toBeUndefined();
 
-    writeFileSync(
-      sessionFile,
-      toJsonl([header("long", "/work"), userEntry("u1", null, "rewritten needle")]),
-    );
+    // The old byte range still contains a complete, parseable item with the same id.
+    writeFileSync(sessionFile, transcript.replace("needle", "edited"));
+    utimesSync(sessionFile, 0, 0);
     expect(await searcher.readItem(item)).toBeUndefined();
   });
 });
@@ -210,6 +234,7 @@ describe("index worker loader", () => {
       const signals = new SharedArrayBuffer(SIGNAL_SLOTS * Int32Array.BYTES_PER_ELEMENT);
       const worker = new Worker(indexWorkerLoaderSource(pathToFileURL(`${source}/`)), {
         eval: true,
+        execArgv: [],
         workerData: {
           databasePath: join(temp.path, "index.sqlite"),
           signals,
@@ -231,8 +256,8 @@ describe("index worker loader", () => {
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread, not a window.
         worker.postMessage({ type: "sync", roots: [] });
       });
-      expect(reply.type).toBe("synced");
       await worker.terminate();
+      expect(reply.type).toBe("synced");
       expect(stderr.join("")).toBe("");
     } finally {
       temp.remove();

@@ -10,7 +10,6 @@ describe("extractSearchableItems", () => {
     expect(fromBlocks[0]?.kind).toBe("user");
     expect(fromBlocks[0]?.text).toBe("hello there");
     expect(fromBlocks[0]?.entryId).toBe("u1");
-    expect(fromBlocks[0]?.timestamp ?? 0).toBeGreaterThan(0);
 
     const fromString = extractSearchableItems({
       type: "message",
@@ -21,6 +20,7 @@ describe("extractSearchableItems", () => {
     });
     expect(fromString[0]?.text).toBe("plain string");
     expect(fromString[0]?.parentId).toBe("u1");
+    expect(fromString[0]?.timestamp).toBe(Date.UTC(2026, 0, 1));
   });
 
   it("splits an assistant entry into its text and one item per tool call, without thinking", () => {
@@ -52,6 +52,7 @@ describe("extractSearchableItems", () => {
   it("keeps full tool results and skips images", () => {
     const longOutput = "line\n".repeat(5000);
     const items = extractSearchableItems(toolResultEntry("r1", "a1", "bash", longOutput));
+    expect(items).toHaveLength(1);
     expect(items[0]?.kind).toBe("toolResult");
     expect(items[0]?.toolName).toBe("bash");
     expect(items[0]?.text).toBe(longOutput);
