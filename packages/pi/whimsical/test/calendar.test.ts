@@ -39,12 +39,15 @@ it("turning holidays off overrides Christmas but keeps local time messages", () 
 });
 
 it("time of day can be disabled independently of holidays", () => {
-  const pick = calendarPicker({ timeOfDay: false });
   const date = new Date(2026, 2, 14, 12);
-  const turns = Array.from({ length: 3 }, () => pick({ date }));
-
-  expect(turns[0]!).toMatch(/Happy Pi Day/);
-  expect(turns.some((message) => timeMessages(date).includes(message))).toBeFalsy();
+  for (const timeOfDay of [true, false]) {
+    const pick = calendarPicker({ timeOfDay, stories: false });
+    expect(pick({ date })).toMatch(/Happy Pi Day/);
+    // Two ordinary turns must pass before a time message is eligible.
+    pick({ date });
+    pick({ date });
+    expect(timeMessages(date).includes(pick({ date }))).toBe(timeOfDay);
+  }
 });
 
 it("Programmer's Day falls on day 256 in leap years and common years", () => {

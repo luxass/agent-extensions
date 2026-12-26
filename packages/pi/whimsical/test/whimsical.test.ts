@@ -32,7 +32,7 @@ it("compaction clears the old token count before the next greeting", () => {
   emit("message_end", reply);
   emit("session_compact");
 
-  expect(emit("turn_start")!).toMatch(/bookmark/);
+  expect(emit("turn_start")).toBe("Where did we leave that bookmark?");
   expect(emit("turn_start")!).not.toMatch(/Half a million/);
 });
 
@@ -45,6 +45,13 @@ it("switching sessions resets milestones", () => {
   emit("message_end", reply);
 
   expect(emit("turn_start")!).toMatch(/Half a million/);
+});
+
+it("turn milestones count across agent runs in the same session", () => {
+  const emit = startSession({ timeOfDay: false });
+  for (let turn = 1; turn < 42; turn++) emit("turn_start");
+  emit("agent_end");
+  expect(emit("turn_start")).toMatch(/answer to life/);
 });
 
 it("a model change gets one message", () => {
@@ -62,11 +69,13 @@ it("event reactions can be turned off", () => {
   expect(emit("turn_start")).not.toBe("Where did we leave that bookmark?");
 });
 
-it("tool reactions use metadata alone", () => {
+it("reacts to the tenth read, not the ninth", () => {
   const emit = startSession();
-  for (let i = 0; i < 10; i++) emit("tool_execution_end", { toolName: "read", isError: false });
-
-  expect(emit("turn_start")!).toMatch(/neighborhood/);
+  const read = { toolName: "read", isError: false };
+  for (let i = 0; i < 9; i++) emit("tool_execution_end", read);
+  expect(emit("turn_start")).not.toMatch(/neighborhood/);
+  emit("tool_execution_end", read);
+  expect(emit("turn_start")).toMatch(/neighborhood/);
 });
 
 it.each(["agent_end", "session_shutdown"])("%s clears the working message", (end) => {
