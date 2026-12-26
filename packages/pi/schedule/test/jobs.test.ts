@@ -109,9 +109,9 @@ describe("adding jobs", () => {
 describe("running jobs", () => {
   it("runs a job at its time and not before", () => {
     const { host, scheduler } = startScheduler();
-    scheduler.add(job({ dueAt: START + 5 * MINUTE }));
+    scheduler.add(job({ dueAt: START + 3 * HOUR }));
 
-    vi.advanceTimersByTime(5 * MINUTE - 1);
+    vi.advanceTimersByTime(3 * HOUR - 1);
     expect(host.sent).toHaveLength(0);
 
     vi.advanceTimersByTime(1);
@@ -125,16 +125,6 @@ describe("running jobs", () => {
     expect(scheduler.pending()).toStrictEqual([]);
     expect(savedJobs(host).at(-1)?.status).toBe("done");
     expect(savedJobs(host).at(-1)?.runs).toBe(1);
-  });
-
-  it("runs a job that is hours ahead on time", () => {
-    const { host, scheduler } = startScheduler();
-    scheduler.add(job({ dueAt: START + 3 * HOUR }));
-
-    vi.advanceTimersByTime(3 * HOUR - SECOND);
-    expect(host.sent).toHaveLength(0);
-    vi.advanceTimersByTime(SECOND);
-    expect(host.sent).toHaveLength(1);
   });
 
   it("checks the clock at least once a minute, so a job is on time after the computer sleeps", () => {
