@@ -37,7 +37,9 @@ In `/find-all`, results are grouped by session. Each group starts with the sessi
 | Ctrl-X                                      | Copy the match and keep the picker open             |
 | Esc / Ctrl-C                                | Close                                               |
 
-Copy and insert use the whole message, not only the part in the preview. Terminal escape codes and control characters are removed first, but newlines and tabs are kept. Insert adds the text at the cursor, so your draft stays. Ctrl-X is Pi's copy key, the same one `/tree` uses. If you change `app.message.copy`, your key works here too. If the session file has changed since the search, copy and insert fail. Search again to fix this.
+Copy and insert use the full text of the selected match, not just the visible part of the preview. Both remove terminal escape codes and other control characters but keep newlines and tabs. Insert adds the text at the cursor without replacing your draft. Ctrl-X is Pi's copy key, the same one `/tree` uses. If you change `app.message.copy`, your key works here too.
+
+If the session file changes after your search, you can still copy or insert a result that contains the full text. If the result contains only part of the text and Search cannot read the rest, it asks you to search again.
 
 ### Pin a result
 
