@@ -34,6 +34,7 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "catalog:pi",
     "@earendil-works/pi-tui": "catalog:pi",
+    "@luxass/pi-test-utils": "workspace:*",
     "vitest": "catalog:testing"
   },
   "peerDependencies": {
