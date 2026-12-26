@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildSessionProjection } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
 
 import { prepareCheckpoint } from "../src/checkpoint.ts";
 import { checkpointPrompt } from "../src/summary-prompt.ts";
@@ -65,10 +63,10 @@ async function summarize(replies: string[], prep = preparation, replay = false) 
             : content?.[0]?.type === "text"
               ? content[0].text
               : undefined;
-        assert.ok(text);
+        if (!text) expect.fail("Missing text");
         const reply = replies[requests.length];
         requests.push(text);
-        assert.ok(reply);
+        if (!reply) expect.fail("Missing reply");
         return {
           result: () =>
             reply === "payload" || reply === "overflow"
@@ -84,42 +82,41 @@ async function summarize(replies: string[], prep = preparation, replay = false) 
   } as unknown as ExtensionContext;
   const sent = replay ? buildSessionProjection(branch).messages : undefined;
   const result = await startSummary(pi, ctx, branch, prep, sent).result;
-  assert.equal(requests.length, replies.length);
+  expect(requests.length).toBe(replies.length);
   return { requests, result };
 }
 
 const history = "## Goal\nResume work";
 const turn = "## Original Request\nFinish the task";
 
-test("replay, standalone, reduced and corrected requests rewrite only Pi's update instructions", async () => {
+it("replay, standalone, reduced and corrected requests rewrite only Pi's update instructions", async () => {
   const { requests, result } = await summarize(
     ["payload", "overflow", "invalid", history],
     preparation,
     true,
   );
-  assert.ok(typeof result === "object");
-  assert.equal(result.summary, history);
-  assert.doesNotMatch(requests[0]!, /<conversation>/);
-  assert.match(requests[1]!, /Earlier exchange/);
-  assert.match(requests[2]!, /Older exchanges omitted/);
-  assert.match(requests[3]!, /exact Markdown headings/);
+  if (typeof result !== "object") expect.fail("Expected result to be an object");
+  expect(result.summary).toBe(history);
+  expect(requests[0]!).not.toMatch(/<conversation>/);
+  expect(requests[1]!).toMatch(/Earlier exchange/);
+  expect(requests[2]!).toMatch(/Older exchanges omitted/);
+  expect(requests[3]!).toMatch(/exact Markdown headings/);
   for (const [index, request] of requests.entries()) {
-    assert.equal(
-      request.includes(`<previous-summary>\n${previous}\n</previous-summary>`),
+    expect(request.includes(`<previous-summary>\n${previous}\n</previous-summary>`)).toBe(
       index > 0,
     );
-    if (index) assert.ok(request.includes(`Latest request\n</conversation>\n\n${preserve}`));
+    if (index) expect(request).toContain(`Latest request\n</conversation>\n\n${preserve}`);
     const instructions = index
       ? request.slice(request.lastIndexOf("</previous-summary>"))
       : request;
-    assert.doesNotMatch(instructions, /PRESERVE all|preserve all previous|previously done items/);
-    assert.match(instructions, /Newer history takes precedence/);
-    assert.match(instructions, /single-line bullets/);
-    assert.match(instructions, /## Goal/);
+    expect(instructions).not.toMatch(/PRESERVE all|preserve all previous|previously done items/);
+    expect(instructions).toMatch(/Newer history takes precedence/);
+    expect(instructions).toMatch(/single-line bullets/);
+    expect(instructions).toMatch(/## Goal/);
   }
 });
 
-test("an unfamiliar update template is left untouched", () => {
+it("an unfamiliar update template is left untouched", () => {
   const context = {
     messages: [
       { role: "system", content: "System", timestamp: 0 },
@@ -130,36 +127,40 @@ test("an unfamiliar update template is left untouched", () => {
       },
     ],
   } as Context;
-  assert.equal(checkpointPrompt(context, preparation, false), context);
+  expect(checkpointPrompt(context, preparation, false)).toBe(context);
 });
 
-test("each malformed part gets its own correction without regenerating valid history", async () => {
+it("each malformed part gets its own correction without regenerating valid history", async () => {
   const { requests, result } = await summarize([turn, history, history, turn], split);
-  assert.ok(typeof result === "object");
-  assert.equal(result.summary, `${history}\n\n---\n\n**Turn Context (split turn):**\n\n${turn}`);
-  assert.deepEqual(
-    requests.map((text) => text.startsWith("# Conversation")),
-    [false, false, true, true],
-  );
-  assert.deepEqual(
-    requests.map((text) => text.includes("exact Markdown headings")),
-    [false, true, false, true],
-  );
+  if (typeof result !== "object") expect.fail("Expected result to be an object");
+  expect(result.summary).toBe(`${history}\n\n---\n\n**Turn Context (split turn):**\n\n${turn}`);
+  expect(requests.map((text) => text.startsWith("# Conversation"))).toStrictEqual([
+    false,
+    false,
+    true,
+    true,
+  ]);
+  expect(requests.map((text) => text.includes("exact Markdown headings"))).toStrictEqual([
+    false,
+    true,
+    false,
+    true,
+  ]);
   for (const request of requests.slice(2)) {
-    assert.match(request, /## Original Request/);
-    assert.doesNotMatch(request, /## Goal/);
+    expect(request).toMatch(/## Original Request/);
+    expect(request).not.toMatch(/## Goal/);
   }
 });
 
-test("a valid previous checkpoint cannot mask a malformed turn-only response", async () => {
+it("a valid previous checkpoint cannot mask a malformed turn-only response", async () => {
   const { result } = await summarize([history, "## Progress\nWrong template"], {
     ...split,
     messagesToSummarize: [],
   });
-  assert.equal(result, "invalid summary format");
+  expect(result).toBe("invalid summary format");
 });
 
-test("invalid history stops before the turn and cannot be rescued by its headings", async () => {
+it("invalid history stops before the turn and cannot be rescued by its headings", async () => {
   const { result } = await summarize(["## Goal\n", "Preamble\n## Goal\nText"], split);
-  assert.equal(result, "invalid summary format");
+  expect(result).toBe("invalid summary format");
 });

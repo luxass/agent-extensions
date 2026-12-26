@@ -29,10 +29,11 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test test/compaction-recovery.test.ts test/compaction.test.ts test/context-edits.test.ts test/continuation.test.ts test/failure-log.test.ts test/idle-compaction.test.ts test/scheduling.test.ts test/subagent-snapshot.test.ts && vitest run test/cache-window.test.ts test/summary-budget.test.ts test/summary-prefix.test.ts test/summary-prompt.test.ts"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "catalog:pi"
+    "@earendil-works/pi-coding-agent": "catalog:pi",
+    "vitest": "catalog:testing"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
