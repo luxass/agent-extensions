@@ -11,9 +11,10 @@ image(await tools.chart_render({title:"Activity", x:["Mon","Tue"], marks:[{type:
 
 Use JavaScript to prepare arrays. For expensive queries store the data in a separate successful script and load it to render. A failed script loses its store() writes. The sandbox lacks Intl; use axis formats below.
 
-A chart accepts title, subtitle, x, marks, xAxis, yAxis, barMode and horizontal. Only marks is required.
+A chart accepts title, subtitle, x, marks, xAxis, yAxis, barMode, horizontal and legend. Only marks is required.
 - line, area, point, bar: {type, y:number[], x?, label?, color?, opacity?}. x is a shared or per-mark array of numbers or labels; default 0,1,... . Use equal lengths. null is a gap except in bars. Use the same categories for all marks. Label creates a legend entry.
 - barMode: "group" (default) or "stack". horizontal:true for bars: keep categories in x and values in y, including axis options.
+- legend: right (default), left, top or bottom puts the legend outside the plot. best, center, or upper/center/lower with left/center/right, such as "upper left", puts it inside, where it can cover marks. none hides it.
 - rule: {type:"rule",y:200,label:"SLA",style:"dashed"}. Give exactly one scalar x or y. style: solid, dashed, dotted. Optional color, opacity.
 - text: {type:"text",x:3,y:7,text:"Release",color?:string}.
 - histogram: {type:"histogram",x:samples,bins:20}. No shared x. Optional label, color, opacity.

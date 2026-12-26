@@ -13,6 +13,7 @@ export const chartParameters = Type.Object({
   yAxis: optional,
   horizontal: optional,
   barMode: optional,
+  legend: optional,
   panels: optional,
   columns: optional,
   metrics: optional,
@@ -32,6 +33,25 @@ const formats = [...numericFormats, "date", "time"] as const;
 const colorNames = ["blue", "purple", "green", "orange", "red", "teal", "yellow", "pink"] as const;
 const series = ["line", "area", "point", "bar"] as const;
 const markTypes = [...series, "rule", "text", "histogram", "pie", "heatmap"] as const;
+// The first four are outside the plot and never cover data. The others are matplotlib's loc
+// names for a legend inside the plot, without its "right" alias for "center right".
+const legendPositions = [
+  "right",
+  "left",
+  "top",
+  "bottom",
+  "best",
+  "upper left",
+  "upper center",
+  "upper right",
+  "center left",
+  "center",
+  "center right",
+  "lower left",
+  "lower center",
+  "lower right",
+  "none",
+] as const;
 /** Date and time formats are only valid on the logical x axis. */
 export type Axis = { label?: string; format?: (typeof formats)[number]; currency?: string };
 type X = number[] | string[];
@@ -67,6 +87,7 @@ export interface Panel {
   yAxis?: Axis;
   barMode?: "group" | "stack";
   horizontal?: boolean;
+  legend?: (typeof legendPositions)[number];
 }
 interface Dashboard {
   title?: string;
@@ -172,9 +193,11 @@ export function parseChart(input: unknown): Panel | Dashboard {
       "yAxis",
       "barMode",
       "horizontal",
+      "legend",
     ]);
     checkText(obj, path, ["title", "subtitle"]);
     choice(obj.barMode, `${path}.barMode`, ["stack", "group"]);
+    choice(obj.legend, `${path}.legend`, legendPositions);
     if (obj.horizontal !== undefined && typeof obj.horizontal !== "boolean")
       problem(`${path}.horizontal`, "expected true or false.");
     for (const key of ["xAxis", "yAxis"]) {
@@ -238,6 +261,7 @@ export function parseChart(input: unknown): Panel | Dashboard {
       if (type === "pie" || type === "heatmap") {
         if (marks.length !== 1 || shared || obj.xAxis || obj.yAxis)
           problem(at, `use ${type} alone with labels on the mark, not panel axes.`);
+        if (obj.legend !== undefined) problem(`${path}.legend`, `a ${type} has no legend.`);
       }
       switch (type) {
         case "line":
