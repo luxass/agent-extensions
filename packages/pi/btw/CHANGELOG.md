@@ -1,5 +1,11 @@
 # @luxass/pi-btw
 
+## 0.3.2
+
+### Patch Changes
+
+- [#176](https://github.com/luxass/agent-extensions/pull/176) [`5601bd2`](https://github.com/luxass/agent-extensions/commit/5601bd2696ce7c9827b03902129d3dba72d1b96d) Thanks [@luxass](https://github.com/luxass)! - Use Shift+Enter or Ctrl+J to add a line in the BTW popover. Enter sends the whole question.
+
 ## 0.3.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @luxass/pi-schedule
 
+## 0.2.1
+
+### Patch Changes
+
+- [#165](https://github.com/luxass/agent-extensions/pull/165) [`114c7ff`](https://github.com/luxass/agent-extensions/commit/114c7ffe1e0011120983973c88ec3eb610504ba1) Thanks [@luxass](https://github.com/luxass)! - Show one row per job in `/schedule` and preview the selected prompt or command below the list. Press Space to read the full command and prompt without opening the cancellation dialog.
+
 ## 0.2.0
 
 ### Minor Changes
