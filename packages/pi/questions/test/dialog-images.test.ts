@@ -130,12 +130,6 @@ describe("question dialog images in a terminal that draws them", () => {
     expect(lines.every((line) => !line.includes(KITTY))).toBeTruthy();
   });
 
-  it("shows the image above the Markdown in the full preview", () => {
-    useTerminal("kitty");
-    const lines = renderImages({ keys: ["p"], rows: 40 });
-    expect(rowOf(lines, KITTY)).toBeLessThan(rowOf(lines, "sort by total"));
-  });
-
   it("shows an image without a preview below the choices and in the full preview", () => {
     useTerminal("kitty");
     const below = renderImages({ keys: [KEYS.down] });

@@ -155,13 +155,16 @@ describe("loadOptionImages", () => {
   });
   afterAll(() => rm(directory, { recursive: true, force: true }));
 
-  /** Loads one option image with `path`, from the temporary directory. */
+  /** Two questions share a path and get one entry in the image map. */
   async function load(path: string) {
     const options = [
       { label: "Chart", description: "Bars.", image: path },
       { label: "Text", description: "No image." },
     ];
-    const images = await loadOptionImages({ questions: [question({ options })] }, directory);
+    const images = await loadOptionImages(
+      { questions: [question({ options }), question({ options })] },
+      directory,
+    );
     expect(images.size).toBe(1);
     return images.get(path)!;
   }
@@ -183,18 +186,6 @@ describe("loadOptionImages", () => {
     const image = await load("bars.jpg");
     if (!("mimeType" in image)) expect.fail("Expected an image MIME type");
     expect(image.mimeType).toBe("image/png");
-  });
-
-  it("reads a path shared by several options once", async () => {
-    const options = [
-      { label: "A", description: "First.", image: "charts/bars.png" },
-      { label: "B", description: "Second.", image: "charts/bars.png" },
-    ];
-    const images = await loadOptionImages(
-      { questions: [question({ options }), question({ options })] },
-      directory,
-    );
-    expect([...images.keys()]).toStrictEqual(["charts/bars.png"]);
   });
 
   const problems: [name: string, path: string, problem: string][] = [
