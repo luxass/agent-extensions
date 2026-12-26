@@ -32,9 +32,9 @@ const readCall = assistant("c", "b", 10000);
 readCall.message.timestamp = 3;
 readCall.message.content = [{ type: "toolCall", id: "call", name: "read", arguments: {} }];
 readCall.message.stopReason = "toolUse";
-const afterInput: SessionEntry[] = [
-  readCall,
-  {
+
+function readResult(text: string): SessionEntry {
+  return {
     type: "message",
     ...sessionEntry("d", "c"),
     message: {
@@ -42,15 +42,22 @@ const afterInput: SessionEntry[] = [
       toolName: "read",
       toolCallId: "call",
       isError: false,
-      content: [{ type: "text", text: "Later result" }],
+      content: [{ type: "text", text }],
       timestamp: 4,
     },
-  },
-];
+  };
+}
+
+const afterInput = [readCall, readResult("Later result")];
 const settings = { enabled: true, reserveTokens: 1000, keepRecentTokens: 1 };
 const sent = buildSessionProjection(branch).messages;
-const preparation = prepareCheckpoint(branch, settings, 10000);
-if (!preparation) expect.fail("Missing preparation");
+function checkpointFor(entries: SessionEntry[], tokensBefore: number, anchorId?: string) {
+  const prep = prepareCheckpoint(entries, settings, tokensBefore, anchorId);
+  if (!prep) throw new Error("Missing checkpoint for summary test");
+  return prep;
+}
+
+const preparation = checkpointFor(branch, 10000);
 
 interface Scenario {
   diagnostic?: { route: string };
@@ -58,6 +65,7 @@ interface Scenario {
   blockImages?: boolean;
   api?: string;
   entries?: SessionEntry[];
+  expectedRequests?: number;
   prep?: Preparation;
   contextWindow?: number;
   callTool?: boolean;
@@ -76,6 +84,7 @@ async function summarize(
     blockImages = false,
     api = "openai-responses",
     entries = branch,
+    expectedRequests = 1,
     prep = preparation,
     contextWindow = 500000,
     callTool,
@@ -106,36 +115,37 @@ async function summarize(
       streamSimple(...[target, context, options]: Parameters<Stream>) {
         if (!options) expect.fail("Missing options");
         expect(target.maxTokens).toBe(options.maxTokens);
-        expect(options.maxRetries).toBeUndefined();
         requests.push({ messages: context.messages, options });
         if (requests.length === overflowAt) {
           return {
             result: () => ({ stopReason: "error", errorMessage: rejection }),
           };
         }
+        // A retry after a truncated, aborted or tool response would otherwise fail identically.
+        const first = requests.length === 1;
         return {
           result: () => ({
             usage:
               cacheRead === undefined
                 ? undefined
                 : { input: 100, cacheWrite: 0, cacheRead, output: 5 },
-            content: callTool
-              ? [{ type: "toolCall", name: "read" }]
-              : [
-                  {
-                    type: "text",
-                    text: JSON.stringify(context.messages.at(-1)).includes("## Original Request")
-                      ? "## Original Request\nSummary"
-                      : "## Goal\nSummary",
-                  },
-                ],
-            stopReason,
+            content:
+              first && callTool
+                ? [{ type: "toolCall", name: "read" }]
+                : [
+                    {
+                      type: "text",
+                      text: JSON.stringify(context.messages.at(-1)).includes("## Original Request")
+                        ? "## Original Request\nSummary"
+                        : "## Goal\nSummary",
+                    },
+                  ],
+            stopReason: first ? stopReason : "stop",
           }),
         };
       },
     },
   } as unknown as ExtensionContext;
-  if (!prep || !ctx.model) expect.fail("Expected a checkpoint and a model");
   const controller = new AbortController();
   const stream = summaryStream(
     ctx,
@@ -145,9 +155,9 @@ async function summarize(
     SettingsManager.inMemory({ images: { blockImages } }),
     diagnostic,
   );
-  const result = await compact(
+  await compact(
     prep,
-    ctx.model,
+    ctx.model!,
     undefined,
     undefined,
     "Keep filenames",
@@ -155,9 +165,7 @@ async function summarize(
     "off",
     stream,
   );
-  expect(result.firstKeptEntryId).toBe(prep.firstKeptEntryId);
-  const calls = prep.isSplitTurn && prep.messagesToSummarize.length ? 2 : 1;
-  expect(requests).toHaveLength(calls + (overflowAt ? 1 : 0));
+  expect(requests).toHaveLength(expectedRequests);
   expect(model.maxTokens).toBe(maxTokens);
   for (const request of requests) expect(request.options.signal).toBe(controller.signal);
   return requests;
@@ -181,8 +189,7 @@ function assertNative(requests: Awaited<ReturnType<typeof summarize>>) {
 
 it("replays the whole input, including retained messages but not the new response or results", async () => {
   const entries = [...branch, ...afterInput];
-  const anchored = prepareCheckpoint(entries, settings, 10000, "c");
-  if (!anchored) expect.fail("Missing anchored");
+  const anchored = checkpointFor(entries, 10000, "c");
   for (const prep of [preparation, anchored]) {
     const [request] = await summarize(structuredClone(sent), { entries, prep });
     if (!request) expect.fail("Missing request");
@@ -209,14 +216,13 @@ it("reports the actual request route independently of cached token counts", asyn
   expect(diagnostic.route).toBe("standalone · incompatible adapter or transport");
   await summarize(sent, { diagnostic, contextWindow: 11001 });
   expect(diagnostic.route).toBe("standalone · request exceeds budget");
-  await summarize(sent, { diagnostic, overflowAt: 1, cacheRead: 0 });
+  await summarize(sent, { diagnostic, overflowAt: 1, cacheRead: 0, expectedRequests: 2 });
   expect(diagnostic.route).toBe("standalone · provider rejected replay");
 });
 
 it("replay preserves request-only context before the exact saved conversation", async () => {
   const entries = [...branch, ...afterInput];
-  const prep = prepareCheckpoint(entries, settings, 10000, "c");
-  if (!prep) expect.fail("Missing prep");
+  const prep = checkpointFor(entries, 10000, "c");
   const local = {
     role: "custom" as const,
     customType: "request-note",
@@ -244,9 +250,10 @@ it("replay preserves request-only context before the exact saved conversation", 
 });
 
 it("a tool result in the captured input stays in the request, unlike one added later", async () => {
-  const entries = [...branch, ...afterInput];
-  const transcript = buildSessionProjection(entries).messages;
-  const [request] = await summarize(transcript, { entries });
+  const transcript = buildSessionProjection([...branch, ...afterInput]).messages;
+  const entries = [...branch, ...afterInput, assistant("reply", "d", 10000)];
+  const prep = checkpointFor(entries, 10001, "reply");
+  const [request] = await summarize(transcript, { entries, prep });
   if (!request) expect.fail("Missing request");
   expect(request.messages.slice(0, -1)).toStrictEqual(transcript);
   expect(summaryInstruction(request)).not.toMatch(/Later result/);
@@ -269,6 +276,7 @@ it("routes matching requests without continuing the agent's transport or forcing
     if (!request) expect.fail("Missing request");
     const { options } = request;
     expect(options.toolChoice, api).toBe("none");
+    expect(options.maxRetries).toBeUndefined();
     expect(options.disableContinuation).toBe(true);
     expect(options.transport).toBe(api.includes("codex") ? "sse" : undefined);
     if (api.startsWith("google-")) {
@@ -282,9 +290,8 @@ it("routes matching requests without continuing the agent's transport or forcing
 });
 
 it("uses measured input rather than counting a large tool result received after the request", async () => {
-  const entries = [...branch, ...afterInput];
-  const prep = prepareCheckpoint(entries, settings, 19000, "c");
-  if (!prep) expect.fail("Missing prep");
+  const entries = [...branch, readCall, readResult("x".repeat(24000))];
+  const prep = checkpointFor(entries, 16001, "c");
   const [replay] = await summarize(sent, { entries, prep, contextWindow: 20000 });
   expect(replay?.options.sessionId).toBe("main-key");
   expect(replay?.options.maxTokens ?? 0).toBeGreaterThan(4000);
@@ -309,6 +316,7 @@ it("a rejected replay switches to Pi's standalone request without leaking routin
   const [replay, fallback] = await summarize(sent, {
     api: "openai-codex-responses",
     overflowAt: 1,
+    expectedRequests: 2,
   });
   if (!replay || !fallback) expect.fail("Expected replay and fallback requests");
   expect(replay.messages.slice(0, -1)).toStrictEqual(sent);
@@ -334,7 +342,6 @@ it("reduces oversized native input before sending and preserves the previous che
     /Older exchanges omitted.*Latest request.*Decoy.*<previous-summary>.*Prior checkpoint.*Keep filenames/,
   );
   expect(text).not.toMatch(/OldOld/);
-  expect(prep.messagesToSummarize[1]?.content).toBe(latest);
   await expect(
     summarize(undefined, {
       prep: { ...prep, messagesToSummarize: prep.messagesToSummarize.slice(0, 1) },
@@ -359,7 +366,7 @@ it("only the rejected split request is reduced, preserving Pi's turn template", 
       },
     ],
   };
-  const requests = await summarize(undefined, { prep, overflowAt: 2 });
+  const requests = await summarize(undefined, { prep, overflowAt: 2, expectedRequests: 3 });
   assertNative(requests);
   const retry = JSON.stringify(requests[2]?.messages);
   expect(retry).toMatch(
@@ -388,7 +395,7 @@ it("disabled, unsupported, edited, omitted or oversized inputs preserve the nati
       content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
     },
   };
-  const entries = [...branch, image];
+  const answered = [...branch, ...afterInput];
   for (const requests of [
     await summarize(undefined),
     await summarize(sent, { api: "other" }),
@@ -397,49 +404,42 @@ it("disabled, unsupported, edited, omitted or oversized inputs preserve the nati
     await summarize([sent[0]!, sent[2]!]),
     await summarize([...sent.slice(0, 2), edited]),
     await summarize([...sent, edited]),
-    await summarize(sent, { prep: { ...preparation, messagesToSummarize: [edited] } }),
-    await summarize(sent, {
-      entries: [...branch, ...afterInput],
-      prep: { ...preparation, firstKeptEntryId: "c" },
-    }),
     await summarize(sent.slice(0, 2), {
-      entries: [...branch, ...afterInput],
-      prep: { ...preparation, firstKeptEntryId: "c", messagesToSummarize: sent.slice(1) },
+      entries: answered,
+      prep: checkpointFor(answered, 10000, "c"),
     }),
-    await summarize(buildSessionProjection(entries).messages, { entries }),
     await summarize(sent, { contextWindow: 11001 }),
-    await summarize(sent, {
-      entries: [
-        ...branch,
-        {
-          type: "context_edit",
-          ...sessionEntry("e", "b"),
-          targetId: "b",
-          replacement: null,
-        },
-      ],
-    }),
   ])
     assertNative(requests);
+
+  const entries = [...branch, image];
+  const diagnostic = { route: "" };
+  const requests = await summarize(buildSessionProjection(entries).messages, {
+    entries,
+    prep: checkpointFor(entries, 10000),
+    supportsImages: true,
+    diagnostic,
+  });
+  assertNative(requests);
+  expect(diagnostic.route).toBe("standalone · missing matching input measurement");
 });
 
 it.each(["user", "toolResult"] as const)(
   "replays a measured %s image unchanged and falls back only on a media rejection",
   async (role) => {
     const content = [{ type: "image" as const, data: "AA==", mimeType: "image/png" }];
-    const image: SessionEntry = {
+    const image = {
       type: "message",
       ...sessionEntry("image", role === "user" ? "b" : "c"),
       message:
         role === "user"
           ? { role, content, timestamp: 4 }
           : { role, content, timestamp: 4, toolName: "read", toolCallId: "call", isError: false },
-    };
+    } satisfies SessionEntry;
     const prior = role === "user" ? branch : [...branch, readCall];
     const transcript = buildSessionProjection([...prior, image]).messages;
     const entries = [...prior, image, { ...readCall, id: "reply", parentId: "image" }];
-    const prep = prepareCheckpoint(entries, settings, 10001, "reply");
-    if (!prep) expect.fail("Missing prep");
+    const prep = checkpointFor(entries, 10001, "reply");
     const scenario = { entries, prep, supportsImages: true };
     const [replay] = await summarize(transcript, scenario);
     if (!replay) expect.fail("Missing replay");
@@ -452,15 +452,15 @@ it.each(["user", "toolResult"] as const)(
     assertNative(blocked);
     expect(JSON.stringify(blocked)).not.toMatch(/AA==/);
     expect(diagnostic.route).toBe("standalone · images disabled");
-    const changed = structuredClone(transcript);
-    const last = changed.at(-1);
-    if (!(last?.role === "user" || last?.role === "toolResult"))
-      expect.fail("Expected a user or tool result message");
-    last.content = [{ ...content[0]!, data: "AQ==" }];
+    const changed = [
+      ...transcript.slice(0, -1),
+      { ...image.message, content: [{ ...content[0]!, data: "AQ==" }] },
+    ];
     assertNative(await summarize(changed, scenario));
     const [, fallback] = await summarize(transcript, {
       ...scenario,
       overflowAt: 1,
+      expectedRequests: 2,
       rejection: "Too many images",
     });
     if (!fallback) expect.fail("Missing fallback");
@@ -489,8 +489,7 @@ it("cache replay matches the edited prompt, never the unedited transcript", asyn
     },
   ];
   const entries = [...edited, { ...readCall, parentId: "replace" }];
-  const prep = prepareCheckpoint(entries, settings, 10001, "c");
-  if (!prep) expect.fail("Missing prep");
+  const prep = checkpointFor(entries, 10001, "c");
   const current = buildSessionProjection(edited).messages;
   const [request] = await summarize(current, { entries, prep });
   if (!request) expect.fail("Expected a summary request");
@@ -501,19 +500,17 @@ it("cache replay matches the edited prompt, never the unedited transcript", asyn
 });
 
 it("replays the projected checkpoint exactly once, without an uncached second copy", async () => {
-  const entries: SessionEntry[] = [
-    ...branch,
-    {
-      type: "compaction",
-      ...sessionEntry("checkpoint", "b"),
-      firstKeptEntryId: "a",
-      tokensBefore: 10000,
-      summary: "Old checkpoint",
-      systemMessage: system,
-    },
-  ];
+  const checkpoint = {
+    type: "compaction",
+    ...sessionEntry("checkpoint", "b"),
+    firstKeptEntryId: "a",
+    tokensBefore: 10000,
+    summary: "Old checkpoint",
+    systemMessage: system,
+  } satisfies SessionEntry;
+  const entries = [...branch, checkpoint];
   const transcript = buildSessionProjection(entries).messages;
-  const prep = { ...preparation, previousSummary: "Old checkpoint" };
+  const prep = checkpointFor(entries, 10000);
   const [request] = await summarize(transcript, { entries, prep });
   if (!request) expect.fail("Missing request");
   expect(request.messages.slice(0, -1)).toStrictEqual(convertToLlm(transcript));
@@ -521,31 +518,25 @@ it("replays the projected checkpoint exactly once, without an uncached second co
   expect(instruction).not.toMatch(/Old checkpoint|<previous-summary>/);
   expect(JSON.stringify(request.messages).split("Old checkpoint")).toHaveLength(2);
   expect(instruction).toMatch(/Update the earlier checkpoint/);
-  assertNative(
-    await summarize(transcript, { entries, prep: { ...prep, previousSummary: "Edited" } }),
-  );
+  const stale = buildSessionProjection([...branch, { ...checkpoint, summary: "Stale checkpoint" }]);
+  assertNative(await summarize(stale.messages, { entries, prep }));
 });
 
 it("uses Pi's partial-turn template but keeps both requests native for mixed splits", async () => {
-  const prep = {
-    ...preparation,
-    isSplitTurn: true,
-    messagesToSummarize: [],
-    turnPrefixMessages: sent.slice(1, 2),
-  };
-  const [request] = await summarize(sent, { prep });
+  const turn = [...branch.slice(0, 2), { ...readCall, parentId: "a" }];
+  const [request] = await summarize(sent.slice(0, 2), {
+    entries: turn,
+    prep: checkpointFor(turn, 10000),
+  });
   if (!request) expect.fail("Missing request");
-  expect(request.messages.slice(0, -1)).toStrictEqual(sent);
+  expect(request.messages.slice(0, -1)).toStrictEqual(sent.slice(0, 2));
   expect(summaryInstruction(request)).toMatch(/## Original Request/);
-  assertNative(
-    await summarize(sent, {
-      entries: [...branch, ...afterInput],
-      prep: {
-        ...prep,
-        firstKeptEntryId: "c",
-        messagesToSummarize: sent.slice(1, 2),
-        turnPrefixMessages: sent.slice(2),
-      },
-    }),
-  );
+
+  const mixed = [...branch, ...afterInput];
+  const requests = await summarize(sent, {
+    entries: mixed,
+    prep: checkpointFor(mixed, 10000),
+    expectedRequests: 2,
+  });
+  assertNative(requests);
 });

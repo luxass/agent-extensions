@@ -26,13 +26,13 @@ function record(name: string, status = "queued", run = 1, sessionId = "current")
   };
 }
 
-it("a run finishing during preparation is reported at application, not at snapshot time", async () => {
+it("a run finishing after preparation is reported when the checkpoint is applied", async () => {
   const host = compactionHost();
   const launch = { ...record("review", "queued", 1, "test"), parentId: "b" };
   host.branch.push(launch);
   expect(host.turn()).toBeUndefined();
-  host.branch.push({ ...record("review", "completed", 1, "test"), parentId: launch.id });
   await host.reply("## Goal\nReview changes");
+  host.branch.push({ ...record("review", "completed", 1, "test"), parentId: launch.id });
   const saved = (await host.compact())?.compaction;
   if (!saved) expect.fail("Missing saved");
   expect(saved.summary).toMatch(/review \(run 1\): completed/);
@@ -47,11 +47,12 @@ it("refreshes only the last snapshot at application time without copying free te
   const branch = [record("review"), record("review", "running")];
   const manager = session(branch);
   const first = withSubagentSnapshot("Summary", manager);
-  expect(first).toBe(withSubagentSnapshot(first, manager));
+  expect(first).toContain("review (run 1): running");
+  expect(withSubagentSnapshot(first, manager)).toBe(first);
   branch.push(record("review", "completed"), record("review", "queued", 2));
-  expect(withSubagentSnapshot(first, manager)).toBe(
-    "Summary\n\n<subagents>\nLast recorded status by task name and run (check with get_subagent_result):\n- review (run 2): queued\n</subagents>",
-  );
+  const refreshed = withSubagentSnapshot(first, manager);
+  expect(refreshed).toMatch(/^Summary.*review \(run 2\): queued/s);
+  expect(refreshed).not.toMatch(/run 1|private|internal-/);
   expect(withSubagentSnapshot(first, session([]))).toBe("Summary");
 });
 
@@ -99,5 +100,5 @@ it("prioritizes active runs and caps recent finished runs at ten and total runs 
   const mixed = withSubagentSnapshot("Summary", session([...active, ...finished]));
   expect(mixed.match(/- active-/g)?.length).toBe(12);
   expect(mixed.match(/- done-/g)?.length).toBe(8);
-  expect(mixed.indexOf("active-11")).toBeLessThan(mixed.indexOf("done-11"));
+  expect(mixed).toMatch(/active-11.*done-11/s);
 });

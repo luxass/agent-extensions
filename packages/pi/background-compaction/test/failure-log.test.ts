@@ -20,6 +20,8 @@ it("failed snapshots explain retries and fallback without exposing provider text
   expect(host.turn()).toBeUndefined();
   host.requests[0]!.reject(new Error("503 secret@example.invalid conversation text"));
   expect(await host.compact()).toBeUndefined();
+  expect(host.turn()).toBeUndefined();
+  expect(host.requests).toHaveLength(1);
   await host.command.run();
   expect(host.notices.at(-1)!).toMatch(/1\/2.*provider unavailable.*new snapshot/);
   host.branch.push(user("c", "b"));
@@ -48,7 +50,10 @@ it("cancelled work and expired prompts do not use a retry or write logs", async 
   const host = compactionHost({ cacheSeconds: 300 });
   expect(host.turn()).toBeUndefined();
   await host.emit("model_select");
-  await host.reply("late response");
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
+  await host.reply("## Goal\nObsolete response");
+  expect(await host.compact()).toBeUndefined();
+  expect(host.notices).toStrictEqual([]);
   await host.emit("context_with_system", { messages: [] });
   vi.advanceTimersByTime(300000);
   expect(host.turn()).toBeUndefined();

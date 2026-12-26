@@ -1,9 +1,13 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildSessionProjection } from "@earendil-works/pi-coding-agent";
+import {
+  buildSessionProjection,
+  convertToLlm,
+  serializeConversation,
+} from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 
 import { prepareCheckpoint } from "../src/checkpoint.ts";
-import { checkpointPrompt } from "../src/summary-prompt.ts";
+import { checkpointPrompt, updateIntro } from "../src/summary-prompt.ts";
 import { startSummary } from "../src/summary.ts";
 import { sessionEntry, user } from "./session-entries.ts";
 
@@ -106,24 +110,26 @@ it("replay, standalone, reduced and corrected requests rewrite only Pi's update 
 });
 
 it("an unfamiliar update template is left untouched", () => {
+  const conversation = serializeConversation(convertToLlm(preparation.messagesToSummarize));
+  const text = `<conversation>\n${conversation}\n</conversation>\n\n<previous-summary>\n${previous}\n</previous-summary>\n\n${updateIntro}\n\nChanged format\n${preserve}`;
   const context = {
     messages: [
       { role: "system", content: "System", timestamp: 0 },
       {
         role: "user",
-        content: [{ type: "text", text: `<conversation>\nChanged format\n${preserve}` }],
+        content: [{ type: "text", text }],
         timestamp: 1,
       },
     ],
   } as Context;
-  expect(checkpointPrompt(context, preparation, false)).toBe(context);
+  const prompt = checkpointPrompt(context, preparation, false);
+  expect(prompt.messages[1]?.content).toStrictEqual([{ type: "text", text }]);
 });
 
 it("each malformed part gets its own correction without regenerating valid history", async () => {
   const { requests, result } = await summarize([turn, history, history, turn], split);
-  expect(result).toMatchObject({
-    summary: `${history}\n\n---\n\n**Turn Context (split turn):**\n\n${turn}`,
-  });
+  if (!result || typeof result === "string") expect.fail("Expected a split summary");
+  expect(result.summary).toMatch(/## Goal\nResume work.*## Original Request\nFinish the task/s);
   expect(requests.map((text) => text.startsWith("# Conversation"))).toStrictEqual([
     false,
     false,

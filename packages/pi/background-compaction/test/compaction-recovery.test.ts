@@ -47,18 +47,19 @@ it("malformed text gets one immediate format reminder while Pi waits for the sam
 
 it("two malformed replies exhaust a snapshot and two failed snapshots exhaust the cycle", async () => {
   const host = compactionHost();
+  host.branch.push(assistant("first", "b", 6000));
   expect(host.turn()).toBeUndefined();
   await host.reply("Invalid first summary");
   await host.reply("Still invalid");
   expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(2);
 
-  host.branch.push(user("c", "b"));
+  host.branch.push(user("c", "first"), assistant("second", "c", 7900));
   expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(3);
   await host.reply("Invalid second summary");
   await host.reply("Still invalid");
-  host.branch.push(user("d", "c"));
+  host.branch.push(user("d", "second"), assistant("third", "d", 7999));
   expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(4);
   expect(await host.compact()).toBeUndefined();
@@ -295,16 +296,7 @@ it("shutdown releases the waiting turn even when size recovery ignores cancellat
   expect(host.requests).toHaveLength(2);
 });
 
-it("provider errors fall back without a format retry or a new request every turn", async () => {
-  const host = compactionHost();
-  expect(host.turn()).toBeUndefined();
-  host.requests[0]?.reject(new Error("provider unavailable"));
-  expect(await host.compact()).toBeUndefined();
-  expect(host.turn()).toBeUndefined();
-  expect(host.requests).toHaveLength(1);
-});
-
-it.each(["manual", "overflow", "growth", "edit", "branch", "model_select", "session_shutdown"])(
+it.each(["manual", "overflow", "growth", "edit", "branch"])(
   "%s invalidates the checkpoint and leaves Pi in control",
   async (reason) => {
     const host = compactionHost();
@@ -317,7 +309,6 @@ it.each(["manual", "overflow", "growth", "edit", "branch", "model_select", "sess
         replacement: null,
       });
     if (reason === "branch") host.branch[1] = user("x", "a");
-    if (reason === "model_select" || reason === "session_shutdown") await host.emit(reason);
     expect(
       await host.compact(
         reason === "manual" || reason === "overflow" ? reason : "threshold",

@@ -7,12 +7,16 @@ import { assistant, sessionEntry, user } from "./session-entries.ts";
 
 it("a persisted turn draft replaces only the prefix and keeps the measured reply and later messages", async () => {
   const host = compactionHost({ contextWindow: 500000, reserves: {} });
-  host.branch.push(assistant("seed", "b", 5000));
+  host.branch.push(
+    assistant("seed", "b", 5000),
+    user("work", "seed"),
+    assistant("near", "work", 364998),
+  );
   host.usage.tokens = 364999;
   expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(0);
 
-  host.branch.push(user("more", "seed"), assistant("anchor", "more", 364999));
+  host.branch.push(user("more", "near"), assistant("anchor", "more", 364999));
   host.usage.tokens = 365000;
   expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(1);
@@ -133,10 +137,11 @@ it("status retains the request route after applying a checkpoint and clears it o
 });
 
 it("another checkpoint carries the previous summary and file lists forward", () => {
+  const retained = user("b", "a");
   const prepared = prepareCheckpoint(
     [
       user("a", null),
-      user("b", "a"),
+      retained,
       {
         type: "compaction",
         ...sessionEntry("c", "b"),
@@ -144,7 +149,7 @@ it("another checkpoint carries the previous summary and file lists forward", () 
         tokensBefore: 10000,
         firstKeptEntryId: "b",
         fromHook: true,
-        details: { modifiedFiles: ["index.ts"] },
+        details: { readFiles: ["README.md"], modifiedFiles: ["index.ts"] },
       },
       user("d", "c"),
     ],
@@ -153,6 +158,7 @@ it("another checkpoint carries the previous summary and file lists forward", () 
   );
   expect(prepared?.previousSummary).toBe("earlier");
   expect(prepared?.firstKeptEntryId).toBe("d");
-  expect(prepared?.messagesToSummarize.length).toBe(1);
+  expect(prepared?.messagesToSummarize).toStrictEqual([retained.message]);
+  expect(prepared?.fileOps.read.has("README.md")).toBeTruthy();
   expect(prepared?.fileOps.edited.has("index.ts")).toBeTruthy();
 });

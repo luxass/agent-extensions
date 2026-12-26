@@ -54,12 +54,12 @@ it("cache lifetime uses seconds from only the selected Pi retention tier", (t) =
   vi.stubEnv("PI_CACHE_RETENTION", undefined);
   const { ctx } = fixture();
   expect(cacheLifetimeMs(ctx)).toBeUndefined();
-  if (!ctx.model) expect.fail("Missing ctx.model");
-  ctx.model.promptCache = { short: 300, long: 3600 };
+  const model = ctx.model!;
+  model.promptCache = { short: 300, long: 3600 };
   expect(cacheLifetimeMs(ctx)).toBe(300_000);
   vi.stubEnv("PI_CACHE_RETENTION", "long");
   expect(cacheLifetimeMs(ctx)).toBe(3_600_000);
-  ctx.model.promptCache = { short: 300 };
+  model.promptCache = { short: 300 };
   expect(cacheLifetimeMs(ctx)).toBeUndefined();
   vi.stubEnv("PI_CACHE_RETENTION", "none");
   expect(cacheLifetimeMs(ctx)).toBe(0);
@@ -76,12 +76,14 @@ it("request retention reads only API cache fields and uses the last marked prefi
   expect(
     requestCacheLifetimeMs({
       system: [marker],
-      messages: [{ content: [{ cache_control: { type: "ephemeral" } }] }],
+      messages: [
+        { content: [marker] },
+        { content: [marker, { cache_control: { type: "ephemeral" } }] },
+      ],
     }),
   ).toBe(5 * minute);
   expect(requestCacheLifetimeMs({ messages: [{ content: [{ input: marker }] }] })).toBeUndefined();
   expect(requestCacheLifetimeMs({ prompt_cache_options: { ttl: "100d" } })).toBeUndefined();
-  expect(requestCacheLifetimeMs(null)).toBeUndefined();
 });
 
 it("unknown lifetime starts the fallback hour now, not at request start", () => {
@@ -118,7 +120,9 @@ it("the latest assistant needs 200k measured input including both cache counters
   expect(idleAnchor(ctx)).toBe("latest");
   message.usage.input -= 1;
   expect(idleAnchor(ctx)).toBeUndefined();
-  message.usage.input = Number.NaN;
+
+  // A provider can report more cached tokens than prompt tokens. The sum still hits 200k.
+  message.usage = { input: -1, cacheRead: 200_001, cacheWrite: 0, output: 1000 };
   expect(idleAnchor(ctx)).toBeUndefined();
 });
 

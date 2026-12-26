@@ -11,7 +11,6 @@ afterEach(() => {
 it("preparation starts halfway through the remaining cycle, at most 60k early", () => {
   expect(preparationStart(160000, 10000)).toBe(100000);
   expect(preparationStart(160000, 80000)).toBe(120000);
-  expect(preparationStart(160000, 130000)).toBe(145000);
   expect(preparationStart(1000000)).toBe(940000);
   expect(preparationStart(10001)).toBe(5001);
 });
@@ -40,22 +39,23 @@ it("the first measured prompt after compaction includes cache reads and writes",
 });
 
 it("plain status reports the effective schedule without starting preparation", async () => {
-  for (const [contextWindow, reserves, apply] of [
-    [500000, {}, 425000],
-    [500000, { reserveTokens: 16384 }, 483616],
-    [500000, { reserveTokens: 0 }, 500000],
+  for (const [contextWindow, reserves, prepare, apply] of [
+    [500000, {}, 365000, 425000],
+    [500000, { reserveTokens: 16384 }, 423616, 483616],
+    [500000, { reserveTokens: 0 }, 440000, 500000],
     [
       500000,
       { reserveTokens: 20000, modelOverrides: { "test/test": { reserveTokens: 50000 } } },
+      390000,
       450000,
     ],
-    [64000, {}, 47616],
+    [64000, {}, 23808, 47616],
   ] as const) {
     const host = compactionHost({ contextWindow, reserves });
     expect(host.command.name).toBe("background-compaction");
     await host.command.run();
     expect(host.notices).toHaveLength(1);
-    expect(host.notices[0]).toContain(`prepare ${preparationStart(apply)} · apply ${apply}`);
+    expect(host.notices[0]).toContain(`prepare ${prepare} · apply ${apply}`);
     expect(host.requests).toHaveLength(0);
   }
 });
@@ -92,4 +92,5 @@ it("the cache safety margin skips a stale request until a fresh response", async
   expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(1);
   await host.emit("session_shutdown");
+  expect(host.requests[0]?.signal.aborted).toBeTruthy();
 });

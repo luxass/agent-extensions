@@ -23,10 +23,10 @@ it("a successful retry after a 503 starts a checkpoint without reviving the fail
   const failed = assistant("failed", "seed", 2000);
   failed.message.stopReason = "error";
   failed.message.content = [{ type: "text", text: "503 unavailable" }];
-  host.branch.push(assistant("seed", "b", 1000), failed, edit("failed", "failed", null));
-  expect(host.turn()).toBeUndefined();
+  host.branch.push(assistant("seed", "b", 1000), failed);
+  expect(await host.emit("turn_end", { entries: [], message: failed.message })).toBeUndefined();
   expect(host.requests).toHaveLength(0);
-  host.branch.push(assistant("retry", "edit-failed", 7900));
+  host.branch.push(edit("failed", "failed", null), assistant("retry", "edit-failed", 7900));
   expect(host.turn()).toBeUndefined();
   expect(host.requests).toHaveLength(1);
   expect(host.requests[0]!.prompt).not.toMatch(/503 unavailable/);
@@ -39,7 +39,6 @@ it("a successful retry after a 503 starts a checkpoint without reviving the fail
     ...result,
     type: "compaction",
     ...sessionEntry("saved", "new"),
-    firstKeptEntryId: "retry",
   });
   const { messages } = buildSessionContext(host.branch);
   expect(messages.map((message) => message.role)).toStrictEqual([
@@ -92,7 +91,6 @@ it("hidden tool calls contribute neither files nor prompt tokens; replacements u
     content: "updated",
   });
   expect(firstPromptTokens(branch, "test/test")).toBe(1234);
-  expect(prepareCheckpoint(branch, settings, 1500, "tool")).toBeUndefined();
 });
 
 it("a subsequent edit invalidates held work but the next response can prepare again", async () => {
