@@ -1,35 +1,35 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
 import { deserialize, serialize } from "node:v8";
+
+import { expect, it } from "vitest";
 
 import { chartListLabel, rememberChart } from "../src/history.ts";
 
-test("chart list labels stay on one line and identify untitled charts and dashboards", () => {
+it("chart list labels stay on one line and identify untitled charts and dashboards", () => {
   const bar = { marks: [{ type: "bar", y: [1] }] };
   const title = "Build\u001b[31m\nresults\u202e";
-  assert.equal(chartListLabel(serialize({ ...bar, title }), 0), "1  Build results");
-  assert.equal(chartListLabel(serialize(bar), 1), "2  Untitled bar chart");
-  assert.equal(chartListLabel(serialize({ panels: [bar, bar] }), 9), "10  Dashboard · 2 panels");
+  expect(chartListLabel(serialize({ ...bar, title }), 0)).toBe("1  Build results");
+  expect(chartListLabel(serialize(bar), 1)).toBe("2  Untitled bar chart");
+  expect(chartListLabel(serialize({ panels: [bar, bar] }), 9)).toBe("10  Dashboard · 2 panels");
 });
 
-test("retain only the ten newest renders, including repeated specifications", () => {
+it("retain only the ten newest renders, including repeated specifications", () => {
   const history: Buffer[] = [];
   for (let i = 0; i < 100; i++) rememberChart(history, { title: String(i) });
   rememberChart(history, { title: "99" });
-  assert.equal(history.length, 10);
-  assert.deepEqual(deserialize(history[0]!), { title: "99" });
-  assert.deepEqual(deserialize(history[1]!), { title: "99" });
-  assert.deepEqual(deserialize(history[9]!), { title: "91" });
+  expect(history).toHaveLength(10);
+  expect(deserialize(history[0]!)).toStrictEqual({ title: "99" });
+  expect(deserialize(history[1]!)).toStrictEqual({ title: "99" });
+  expect(deserialize(history[9]!)).toStrictEqual({ title: "91" });
 });
 
-test("the byte limit drops oldest charts first and skips an oversized chart without eviction", () => {
+it("the byte limit drops oldest charts first and skips an oversized chart without eviction", () => {
   const history: Buffer[] = [];
   const mb = 1024 * 1024;
   const title = "x".repeat(3 * mb);
   for (const prefix of ["a", "b", "c"]) rememberChart(history, { title: prefix + title });
-  assert.equal(history.length, 2);
-  assert.deepEqual(deserialize(history[1]!), { title: "b" + title });
+  expect(history).toHaveLength(2);
+  expect(deserialize(history[1]!)).toStrictEqual({ title: "b" + title });
   const retained = history.slice();
-  assert.equal(rememberChart(history, { title: "z".repeat(8 * mb) }), false);
-  assert.deepEqual(history, retained);
+  expect(rememberChart(history, { title: "z".repeat(8 * mb) })).toBe(false);
+  expect(history).toStrictEqual(retained);
 });

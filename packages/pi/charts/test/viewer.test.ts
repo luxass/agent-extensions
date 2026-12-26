@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
-
 import {
   createEventBus,
   type ExtensionAPI,
@@ -9,6 +6,7 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, setCapabilities, type Component, type TUI } from "@earendil-works/pi-tui";
+import { expect, it, type TestContext } from "vitest";
 
 import { registerChartsApi, type ChartsApi } from "../src/api.ts";
 
@@ -16,7 +14,7 @@ const spec = { marks: [{ type: "bar" as const, y: [1, 3] }] };
 
 function setup(t: TestContext, interact?: (view: Component, terminal: { rows: number }) => void) {
   const capabilities = getCapabilities();
-  t.after(() => setCapabilities(capabilities));
+  t.onTestFinished(() => setCapabilities(capabilities));
   setCapabilities({ ...capabilities, images: "kitty" });
 
   const events = createEventBus();
@@ -24,7 +22,7 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
   registerChartsApi({
     events,
     on(name: string, handler: () => void) {
-      assert.equal(name, "session_shutdown");
+      expect(name).toBe("session_shutdown");
       shutdown.add(handler);
       return () => shutdown.delete(handler);
     },
@@ -32,7 +30,7 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
   const replies: ChartsApi[] = [];
   events.emit("luxass:charts:v1", (api: ChartsApi) => replies.push(api));
   const [api] = replies;
-  assert.ok(api);
+  if (!api) expect.fail("Missing api");
   const theme = {
     appearance: "light",
     colors: {},
@@ -46,8 +44,8 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
     ui: {
       theme,
       async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0], options?: unknown) {
-        assert.equal(options, undefined);
-        assert.ok(interact, "Unexpected chart dialog");
+        expect(options).toBeUndefined();
+        if (!interact) expect.fail("Unexpected chart dialog");
         const terminal = { rows: 35 };
         let closed = false;
         const view = await factory(
@@ -55,21 +53,21 @@ function setup(t: TestContext, interact?: (view: Component, terminal: { rows: nu
           theme,
           keys as KeybindingsManager,
           (save) => {
-            assert.notEqual(save, true, "extension dashboards cannot request an export");
+            expect(save, "extension dashboards cannot request an export").not.toBe(true);
             closed = true;
           },
         );
         interact(view, terminal);
-        assert.ok(closed);
+        if (!closed) expect.fail("Missing closed");
         view.dispose?.();
       },
     },
   } as unknown as ExtensionContext;
-  t.after(() => assert.equal(shutdown.size, 0));
+  t.onTestFinished(() => expect(shutdown.size).toBe(0));
   return { api, ctx, shutdown };
 }
 
-test("show uses the host theme and resizes one temporary image until cancel or q", async (t) => {
+it("show uses the host theme and resizes one temporary image until cancel or q", async (t) => {
   let prefix = "";
   let key = "cancel";
   const { api, ctx } = setup(t, (view, terminal) => {
@@ -81,33 +79,33 @@ test("show uses the host theme and resizes one temporary image until cancel or q
       terminal.rows = rows;
       view.invalidate();
       const lines = view.render(width);
-      assert.ok(lines.length <= rows);
-      assert.ok(lines[0]?.includes("\u001b_G"));
-      assert.ok(lines[0]?.includes(prefix));
-      assert.match(lines.at(-1)!, /Esc or q/);
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(lines[0]?.includes("\u001b_G")).toBeTruthy();
+      expect(lines[0]?.includes(prefix)).toBeTruthy();
+      expect(lines.at(-1)!).toMatch(/Esc or q/);
     }
-    assert.doesNotMatch(view.render(90).at(-1)!, /s save|older|newer/);
+    expect(view.render(90).at(-1)!).not.toMatch(/s save|older|newer/);
     view.handleInput?.("\u001b[D");
     view.handleInput?.("\u001b[C");
     view.handleInput?.("s");
     view.handleInput?.(key);
   });
   prefix = (await api.render(spec, { theme: ctx.ui.theme })).data.slice(0, 256);
-  assert.equal(await api.show(ctx, spec), true);
+  expect(await api.show(ctx, spec)).toBe(true);
   key = "q";
-  assert.equal(await api.show(ctx, spec), true);
+  expect(await api.show(ctx, spec)).toBe(true);
 });
 
-test("show skips rendering outside image terminals and rejects invalid charts in the TUI", async (t) => {
+it("show skips rendering outside image terminals and rejects invalid charts in the TUI", async (t) => {
   const { api, ctx } = setup(t);
   const invalid = { ...spec, x: ["only one"] };
-  await assert.rejects(api.show(ctx, invalid), /marks\[0\]\.y/);
-  assert.equal(await api.show({ ...ctx, mode: "print" }, invalid), false);
+  await expect(api.show(ctx, invalid)).rejects.toThrow(/marks\[0\]\.y/);
+  expect(await api.show({ ...ctx, mode: "print" }, invalid)).toBe(false);
   setCapabilities({ ...getCapabilities(), images: null });
-  assert.equal(await api.show(ctx, invalid), false);
+  expect(await api.show(ctx, invalid)).toBe(false);
 });
 
-test("show handles session shutdown before the PNG is ready or while the view is open", async (t) => {
+it("show handles session shutdown before the PNG is ready or while the view is open", async (t) => {
   let views = 0;
   const { api, ctx, shutdown } = setup(t, () => {
     views++;
@@ -115,16 +113,16 @@ test("show handles session shutdown before the PNG is ready or while the view is
   });
   const result = api.show(ctx, spec);
   for (const stop of shutdown) stop();
-  assert.equal(await result, true);
-  assert.equal(views, 0);
-  assert.equal(await api.show(ctx, spec), true);
-  assert.equal(views, 1);
+  expect(await result).toBe(true);
+  expect(views).toBe(0);
+  expect(await api.show(ctx, spec)).toBe(true);
+  expect(views).toBe(1);
 });
 
-test("caller cancellation closes the viewer and rejects with the signal reason", async (t) => {
+it("caller cancellation closes the viewer and rejects with the signal reason", async (t) => {
   const controller = new AbortController();
   const { api, ctx } = setup(t, () => controller.abort());
   const { signal } = controller;
-  await assert.rejects(api.show(ctx, spec, { signal }), { name: "AbortError" });
-  await assert.rejects(api.show(ctx, spec, { signal }), { name: "AbortError" });
+  await expect(api.show(ctx, spec, { signal })).rejects.toMatchObject({ name: "AbortError" });
+  await expect(api.show(ctx, spec, { signal })).rejects.toMatchObject({ name: "AbortError" });
 });

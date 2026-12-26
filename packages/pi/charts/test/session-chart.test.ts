@@ -1,6 +1,3 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import {
   createEventBus,
   type ExtensionAPI,
@@ -8,13 +5,14 @@ import {
   type RegisteredCommand,
 } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, setCapabilities } from "@earendil-works/pi-tui";
+import { expect, it } from "vitest";
 
 import sessionChart from "../examples/session-chart.ts";
 import charts from "../src/index.ts";
 
-test("the example discovers Charts at command time and falls back without it or images", async (t) => {
+it("the example discovers Charts at command time and falls back without it or images", async (t) => {
   const capabilities = getCapabilities();
-  t.after(() => setCapabilities(capabilities));
+  t.onTestFinished(() => setCapabilities(capabilities));
   setCapabilities({ ...capabilities, images: "kitty" });
 
   const events = createEventBus();
@@ -27,7 +25,7 @@ test("the example discovers Charts at command time and falls back without it or 
   } as unknown as ExtensionAPI;
   sessionChart(pi);
   const command = commands.get("session-chart");
-  assert.ok(command);
+  if (!command) expect.fail("Missing command");
 
   const summaries: string[] = [];
   let chartsShown = 0;
@@ -55,29 +53,29 @@ test("the example discovers Charts at command time and falls back without it or 
 
   await command.handler("", ctx);
   const summary = "Replies: 2 · Output tokens: 38 · Tool calls: 1";
-  assert.deepEqual(summaries, [summary]);
+  expect(summaries).toStrictEqual([summary]);
   const remove = events.on("luxass:charts:v1", (receive) => {
     const reply = receive as (api: unknown) => void;
     reply({
       render() {
-        assert.fail("This example needs a viewer, not a PNG");
+        expect.fail("This example needs a viewer, not a PNG");
       },
     });
   });
   await command.handler("", ctx);
-  assert.equal(summaries.pop(), summary);
+  expect(summaries.pop()).toBe(summary);
   remove();
   charts(pi);
   // An unbounded bar series would exceed the 500-bar limit.
   for (let i = 0; i < 501; i++) branch.push(branch[1]!);
   await command.handler("", ctx);
-  assert.equal(chartsShown, 1);
+  expect(chartsShown).toBe(1);
   branch.length = 3;
   setCapabilities({ ...capabilities, images: null });
   await command.handler("", ctx);
-  assert.equal(chartsShown, 1);
-  assert.deepEqual(summaries, [summary, summary]);
+  expect(chartsShown).toBe(1);
+  expect(summaries).toStrictEqual([summary, summary]);
   branch.length = 0;
   await command.handler("", ctx);
-  assert.equal(summaries.at(-1), "No assistant replies on this branch yet.");
+  expect(summaries.at(-1)).toBe("No assistant replies on this branch yet.");
 });
