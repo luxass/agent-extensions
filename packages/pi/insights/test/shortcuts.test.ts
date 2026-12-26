@@ -13,7 +13,7 @@ import { expect, it, vi } from "vitest";
 
 import piInsights from "../src/index.ts";
 
-it("the three shortcuts open one dashboard and tabbing past Compare never opens a picker", async (t) => {
+it("the three shortcuts share a dashboard and only interactive /compare starts selection", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "insights-ui-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
   t.onTestFinished(async () => {
@@ -82,7 +82,13 @@ it("the three shortcuts open one dashboard and tabbing past Compare never opens 
   expect(screens.shift()!).toMatch(/\[Compare\]/);
   expect(getEntries).not.toHaveBeenCalled();
   expect(getSessionDir).not.toHaveBeenCalled();
-  await commands.get("compare")!.handler("", ctx);
+  const compare = commands.get("compare")!;
+  const notify = vi.fn();
+  await compare.handler("", { ...ctx, mode: "print", hasUI: false, ui: { ...ctx.ui, notify } });
+  expect(notify).not.toHaveBeenCalled();
+  expect(screens).toStrictEqual([]);
+  expect(getSessionDir).not.toHaveBeenCalled();
+  await compare.handler("", ctx);
   expect(screens.shift()!).toMatch(/\[Compare\]/);
   expect(getSessionDir).toHaveBeenCalledTimes(1);
   inputs.push("\t", "\t", "\t", "q");

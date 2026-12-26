@@ -194,7 +194,12 @@ it("ranks distinct model IDs before shortening labels and keeps the remaining sp
   }
   const report = await collectInsights(context(), 7, false, now);
   const spec = buildInsightsSpec(report);
-  for (const panel of spec.panels.slice(2)) {
+  const rankings = spec.panels.slice(2);
+  expect(rankings.map((panel) => panel.title)).toStrictEqual([
+    "Spend by project",
+    "Spend by model",
+  ]);
+  for (const panel of rankings) {
     expect(new Set(panel.x).size).toBe(7);
     expect(panel.x.at(-1)).toBe("Other (2)");
     expect(panel.marks[0]?.y).toStrictEqual([8, 7, 6, 5, 4, 3, 3]);
@@ -227,7 +232,9 @@ it("ignores linked session files, linked directories and non-regular entries", a
   const target = join(external, "outside.jsonl");
   await writeFile(
     target,
-    [JSON.stringify({ type: "session", cwd }), JSON.stringify(usage("outside"))].join("\n"),
+    [JSON.stringify({ type: "session", cwd }), JSON.stringify(usage("outside", start, 90))].join(
+      "\n",
+    ),
   );
   await save("--app--/regular.jsonl", cwd, [usage("inside")]);
   await symlink(target, join(root, "--app--", "link.jsonl"));
@@ -238,6 +245,7 @@ it("ignores linked session files, linked directories and non-regular entries", a
   const ctx = context([], join(custom, "current.jsonl"));
   const report = await collectInsights(ctx, 7, false, now);
   expect(report.total.count).toBe(1);
+  expect(report.total.cost.total).toBe(1);
   expect(report.skipped).toBe(1);
 });
 
@@ -300,10 +308,17 @@ it("detailed rankings include entries grouped under Other in Overview", async ()
   const tabs = historyTabs(ctx, { days: 30, projectOnly: true });
   expect(tabs[1]!.label).toBe("Sources");
   const { signal } = new AbortController();
-  expect((await tabs[0]!.load(signal)).sections[2]!.rows).toHaveLength(7);
+  const overview = await tabs[0]!.load(signal);
+  expect(overview.sections[2]!.rows).toHaveLength(7);
+  expect(overview.sections[2]!.rows.at(-1)).toMatchObject({ label: "Other (9)", amount: 45 });
   const models = await tabs[2]!.load(signal);
-  expect(models.sections[0]!.rows).toHaveLength(15);
-  expect(models.sections[0]!.rows[0]!.label).toBe("example/m14");
+  const rows = models.sections[0]!.rows;
+  expect(rows).toHaveLength(15);
+  expect(rows[0]!.label).toBe("example/m14");
+  expect(rows.at(-1)).toMatchObject({ label: "example/m0", amount: 1 });
+  expect(models.chart?.panels[0]?.marks[0]).toMatchObject({
+    y: [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4],
+  });
 });
 
 it("/insights validates the requested scope and opens Overview", async () => {

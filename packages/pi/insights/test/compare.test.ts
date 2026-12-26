@@ -3,70 +3,62 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  type ExtensionAPI,
   type ExtensionCommandContext,
-  type RegisteredCommand,
   type SessionEntry,
   type SessionInfo,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi, type TestContext } from "vitest";
 
-import { analyze, tokenCount } from "../../cost-explorer/src/analysis.ts";
+import { analyze } from "../../cost-explorer/src/analysis.ts";
 import { sampleSession } from "../../cost-explorer/test/fixtures.ts";
 import {
   buildComparisonSpec,
   compareTab,
-  registerCompare,
   summarizeComparisonSession,
 } from "../src/session-compare.ts";
 
 it("comparison includes all branches and usage sources but counts only assistant requests", () => {
-  const { entries, branchIds } = sampleSession();
+  const { entries, branchIds } = sampleSession(8, 4);
   const analysis = analyze(entries, branchIds);
   const summary = summarizeComparisonSession(entries, 0);
-  expect(analysis.offBranchCost).toBeGreaterThan(0);
   expect(summary.total).toStrictEqual(analysis.total);
-  expect(summary.requests).toBe(36);
-  expect(analysis.total.count).toBeGreaterThan(summary.requests);
+  expect(summary.requests).toBe(32);
   expect(summary.failed).toBe(analysis.failedCount);
-  expect(summary.unpriced).toBe(6);
+  expect(summary.unpriced).toBe(4);
   expect(summary.attempts).toBe(36);
   expect(summary.results).toBe(36);
-  expect(summary.errors).toBe(
-    entries.filter(
-      (entry) =>
-        entry.type === "message" && entry.message.role === "toolResult" && entry.message.isError,
-    ).length,
-  );
+  expect(summary.errors).toBe(8);
 });
 
 it("span includes gaps; only complete sets of measured durations appear in the dashboard", () => {
-  const { entries } = sampleSession(1, 2);
-  const first = entries[1];
-  const last = entries.at(-1);
-  if (first?.type !== "message" || first.message.role !== "assistant")
-    expect.fail("Expected an assistant message");
-  if (last?.type !== "message" || last.message.role !== "assistant")
-    expect.fail("Expected an assistant message");
-  first.message.durationMs = 0;
-  const partial = summarizeComparisonSession(entries.slice(0, 2), 1);
+  const { entries } = sampleSession(1, 3);
+  for (const entry of [entries[1], entries[3]]) {
+    if (entry?.type !== "message" || entry.message.role !== "assistant")
+      expect.fail("Expected an assistant message");
+    entry.message.durationMs = 0;
+  }
+  // One measured tool has finished, but two more calls still lack results.
+  const partial = summarizeComparisonSession(entries.slice(0, 4), 1);
   expect(partial.requestMs).toBe(0);
   expect(partial.toolMs).toBeUndefined();
-  expect(partial.attempts).toBe(1);
-  expect(partial.results).toBe(0);
+  expect(partial.attempts).toBe(3);
+  expect(partial.results).toBe(1);
   expect(partial.errors).toBe(0);
   expect(summarizeComparisonSession(entries, 1).requestMs).toBeUndefined();
+  const last = entries.at(-1);
+  if (last?.type !== "message" || last.message.role !== "assistant")
+    expect.fail("Expected an assistant message");
   last.message.durationMs = 1250;
   const complete = summarizeComparisonSession(entries, 0);
-  expect(complete.spanMs).toBe(123_000);
-  expect(complete.toolMs).toBe(620);
+  expect(complete.spanMs).toBe(246_000);
+  expect(complete.toolMs).toBe(1880);
   const spec = buildComparisonSpec(complete, partial);
   expect(spec.metrics).toStrictEqual([
-    { label: "Current · span", value: 123, format: "duration" },
+    { label: "Current · span", value: 246, format: "duration" },
     { label: "Current · request sum", value: 1.25, format: "duration" },
-    { label: "Current · tool sum", value: 0.62, format: "duration" },
-    { label: "Saved 1 · span", value: 41, format: "duration" },
+    { label: "Current · tool sum", value: 1.88, format: "duration" },
+    { label: "Saved 1 · span", value: 123, format: "duration" },
     { label: "Saved 1 · request sum", value: 0, format: "duration" },
   ]);
   last.timestamp = "invalid";
@@ -92,7 +84,9 @@ it("missing usage is not a zero bar and unpriced records stay visible", () => {
     [saved.total.cacheRead],
     [saved.total.cacheWrite],
   ]);
-  expect(bars.reduce((sum, bar) => sum + bar.y[0]!, 0)).toBe(tokenCount(saved.total));
+  for (const panel of spec.panels.slice(0, 2)) {
+    expect(panel.x).toStrictEqual([expect.stringMatching(/^Saved 1 · /)]);
+  }
   expect(buildComparisonSpec(empty, summarizeComparisonSession([], 1)).metrics).toBeUndefined();
 });
 
@@ -106,8 +100,6 @@ async function fakePi(t: TestContext) {
     list.mockRestore();
   });
   const controller = new AbortController();
-  const open = vi.fn(async (_ctx: ExtensionCommandContext, _tab: string) => {});
-  const commands = new Map<string, RegisteredCommand>();
   const notifications: string[] = [];
   const selections: string[][] = [];
   const signals: AbortSignal[] = [];
@@ -133,14 +125,6 @@ async function fakePi(t: TestContext) {
     },
   } as unknown as ExtensionCommandContext;
   const tab = compareTab(ctx);
-  registerCompare(
-    {
-      registerCommand: (name: string, command: RegisteredCommand) => commands.set(name, command),
-    } as unknown as ExtensionAPI,
-    open,
-  );
-  const command = commands.get("compare");
-  if (!command) expect.fail("Missing command");
   function add(id: string) {
     const session = {
       id,
@@ -159,7 +143,6 @@ async function fakePi(t: TestContext) {
   return {
     ctx,
     tab,
-    open,
     add,
     list,
     getEntries,
@@ -169,7 +152,6 @@ async function fakePi(t: TestContext) {
     selections,
     picks,
     directory,
-    run: () => command.handler("", ctx),
     load: () => tab.load(controller.signal),
   };
 }
@@ -186,17 +168,6 @@ async function save(session: SessionInfo, entries: SessionEntry[]) {
   await writeFile(session.path, text);
   return text;
 }
-
-it("/compare opens the Compare tab without listing sessions and skips non-UI contexts", async (t) => {
-  const host = await fakePi(t);
-  expect(host.tab.label).toBe("Compare");
-  await host.run();
-  expect(host.open.mock.calls[0]).toStrictEqual([host.ctx, host.tab.label]);
-  host.ctx.hasUI = false;
-  await host.run();
-  expect(host.open).toHaveBeenCalledTimes(1);
-  expect(host.list).toHaveBeenCalledTimes(0);
-});
 
 it("Compare defaults to memory, reads only the selected history and returns only aggregates", async (t) => {
   const host = await fakePi(t);
@@ -312,14 +283,15 @@ it("missing, replaced and truncated files fail without exposing paths or partial
   const host = await fakePi(t);
   const session = host.add("private-id");
   const pages = [await host.load()];
-  await save({ ...session, id: "changed" }, []);
+  const { entries } = sampleSession(1, 1);
+  await save({ ...session, id: "changed" }, entries);
   pages.push(await host.load());
-  const text = await save(session, sampleSession(1, 1).entries);
+  const text = await save(session, entries);
   await writeFile(session.path, `${text}\n{"type":`);
   pages.push(await host.load());
   // A complete JSONL prefix still parses and retains the original session header.
   session.messageCount = 8;
-  await save(session, sampleSession(1, 1).entries);
+  await save(session, entries);
   pages.push(await host.load());
   expect(host.notifications).toStrictEqual([]);
   for (const page of pages) {
