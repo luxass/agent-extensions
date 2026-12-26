@@ -2,8 +2,9 @@ import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
 import { analyze, type Analysis } from "../src/analysis.ts";
-import { countingTheme, KEYS, openDialog, sampleSession } from "./fixtures.ts";
+import { KEYS, openDialog, sampleSession } from "./fixtures.ts";
 
 vi.stubEnv("TZ", "UTC");
 afterAll(() => {
@@ -17,18 +18,11 @@ function analysisOf(prompts: number, requestsPerPrompt: number): Analysis {
   return analyze(entries, branchIds);
 }
 
-/** Styling calls made while running `step`. The fake theme counts them. */
-function countCalls(counter: ReturnType<typeof countingTheme>, step: () => void): number {
-  counter.reset();
-  step();
-  return counter.calls();
-}
-
 /** Theme calls for opening the dialog, pressing `keys`, and rendering after each one. */
 function callsToShow(analysis: Analysis, keys: readonly string[]): number {
   const counter = countingTheme();
   const { dialog } = openDialog({ analysis, theme: counter.theme });
-  return countCalls(counter, () => {
+  return counter.measure(() => {
     dialog.render(WIDTH);
     for (const key of keys) {
       dialog.handleInput(key);
@@ -60,8 +54,8 @@ describe("cost dialog rendering work", () => {
     dialog.handleInput("5");
     dialog.render(WIDTH);
 
-    const rerender = countCalls(counter, () => dialog.render(WIDTH));
-    const moveDown = countCalls(counter, () => {
+    const rerender = counter.measure(() => dialog.render(WIDTH));
+    const moveDown = counter.measure(() => {
       dialog.handleInput(KEYS.down);
       dialog.render(WIDTH);
     });
@@ -71,7 +65,7 @@ describe("cost dialog rendering work", () => {
     // Going back to rows already shown formats nothing new either.
     dialog.handleInput(KEYS.pageDown);
     dialog.render(WIDTH);
-    const pageBack = countCalls(counter, () => {
+    const pageBack = counter.measure(() => {
       dialog.handleInput(KEYS.pageUp);
       dialog.render(WIDTH);
     });
@@ -88,11 +82,11 @@ describe("cost dialog rendering work", () => {
     }
     for (const [index, tab] of tabs.entries()) {
       dialog.handleInput(tab);
-      const rerender = countCalls(counter, () => dialog.render(WIDTH));
+      const rerender = counter.measure(() => dialog.render(WIDTH));
       dialog.handleInput(tabs[(index + 1) % tabs.length]!);
       dialog.render(WIDTH);
       // Coming back to a tab styles only the frame, as a plain re-render does.
-      const comeBack = countCalls(counter, () => {
+      const comeBack = counter.measure(() => {
         dialog.handleInput(tab);
         dialog.render(WIDTH);
       });
@@ -129,7 +123,7 @@ describe("cost dialog rendering work", () => {
     const counter = countingTheme();
     const { dialog } = openDialog({ analysis: huge, theme: counter.theme });
     dialog.handleInput("5");
-    const calls = countCalls(counter, () => {
+    const calls = counter.measure(() => {
       dialog.render(WIDTH);
       dialog.handleInput(KEYS.end);
       dialog.render(WIDTH);

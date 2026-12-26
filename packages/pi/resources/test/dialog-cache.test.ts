@@ -1,16 +1,10 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 
-import { countingTheme, KEYS, openDialog, sampleResources } from "./fixtures.ts";
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
+import { KEYS, openDialog, sampleResources } from "./fixtures.ts";
 
 const WIDTH = 100;
-
-/** Styling calls made while running `step`. The fake theme counts them. */
-function countCalls(counter: ReturnType<typeof countingTheme>, step: () => void): number {
-  counter.reset();
-  step();
-  return counter.calls();
-}
 
 /**
  * Styling calls for pressing `keys` on a dialog with `toolCount` tools, rendering after each
@@ -24,7 +18,7 @@ function callsFor(toolCount: number, setup: readonly string[], keys: readonly st
     dialog.handleInput(key);
     dialog.render(WIDTH);
   }
-  return countCalls(counter, () => {
+  return counter.measure(() => {
     for (const key of keys) {
       dialog.handleInput(key);
       dialog.render(WIDTH);
