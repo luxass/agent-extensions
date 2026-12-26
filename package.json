@@ -33,5 +33,5 @@
     "vite": "catalog:testing",
     "vitest": "catalog:testing"
   },
-  "packageManager": "pnpm@12.22.0"
+  "packageManager": "pnpm@12.30.1"
 }
