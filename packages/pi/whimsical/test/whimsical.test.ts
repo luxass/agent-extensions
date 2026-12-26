@@ -28,13 +28,6 @@ function startSession(options = {}) {
   return { emit, reportUsage };
 }
 
-it("reported usage triggers a milestone without reading the session history", () => {
-  const { emit, reportUsage } = startSession();
-  reportUsage();
-
-  expect(emit("turn_start")!).toMatch(/Half a million/);
-});
-
 it("compaction clears the old token count before the next greeting", () => {
   const { emit, reportUsage } = startSession();
   reportUsage();
@@ -47,7 +40,8 @@ it("compaction clears the old token count before the next greeting", () => {
 it("switching sessions resets milestones", () => {
   const { emit, reportUsage } = startSession();
   reportUsage();
-  emit("turn_start");
+  expect(emit("turn_start")!).toMatch(/Half a million/);
+
   emit("session_start", { reason: "new" });
   reportUsage();
 
