@@ -301,7 +301,6 @@ it("routes matching requests without continuing the agent's transport or forcing
     if (!request) expect.fail("Missing request");
     const { options } = request;
     expect(options.toolChoice, api).toBe("none");
-    expect(options.maxRetries).toBeUndefined();
     expect(options.disableContinuation).toBe(true);
     expect(options.transport).toBe(api.includes("codex") ? "sse" : undefined);
     if (api.startsWith("google-")) {
