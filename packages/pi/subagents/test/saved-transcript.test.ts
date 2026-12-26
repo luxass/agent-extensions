@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, describe, test } from "node:test";
 
 import {
   SessionManager,
@@ -10,6 +8,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { SubagentManager } from "../src/manager.ts";
 import { readSavedTranscript } from "../src/saved-transcript.ts";
@@ -19,7 +18,7 @@ import { sampleRecord, sampleTranscript } from "./fixtures.ts";
 type TranscriptMessage = AgentSession["messages"][number];
 
 const directory = mkdtempSync(join(tmpdir(), "pi-subagents-transcript-"));
-after(() => rmSync(directory, { recursive: true, force: true }));
+afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
 let files = 0;
 
@@ -69,18 +68,18 @@ function nextNotification(manager: SubagentManager): Promise<void> {
 }
 
 describe("readSavedTranscript", () => {
-  test("reads the same conversation as SessionManager.open", async () => {
+  it("reads the same conversation as SessionManager.open", async () => {
     const file = sessionFile(sampleTranscript(3));
     // SessionManager.open can rewrite a file, so it opens a copy.
     const copy = `${file}.copy.jsonl`;
     copyFileSync(file, copy);
     const expected = SessionManager.open(copy).buildSessionContext().messages;
-    assert.equal(expected.length, 7);
-    assert.deepEqual(await readSavedTranscript(file), expected);
+    expect(expected).toHaveLength(7);
+    expect(await readSavedTranscript(file)).toStrictEqual(expected);
   });
 
-  test("gives an empty conversation for a missing file", async () => {
-    assert.deepEqual(await readSavedTranscript(join(directory, "missing.jsonl")), []);
+  it("gives an empty conversation for a missing file", async () => {
+    expect(await readSavedTranscript(join(directory, "missing.jsonl"))).toStrictEqual([]);
   });
 });
 
@@ -88,41 +87,41 @@ describe("readSavedTranscript", () => {
 const WAIT = { timeout: 10_000 };
 
 describe("SubagentManager.transcript of a finished agent", () => {
-  test("reads the file in the background once, then reuses it", WAIT, async () => {
+  it("reads the file in the background once, then reuses it", WAIT, async () => {
     const manager = createManager();
     const file = sessionFile(sampleTranscript(2));
     const record = sampleRecord({ sessionFile: file });
 
     const loaded = nextNotification(manager);
-    assert.equal(manager.transcript(record), undefined);
-    assert.equal(manager.transcript(record), undefined);
+    expect(manager.transcript(record)).toBeUndefined();
+    expect(manager.transcript(record)).toBeUndefined();
     await loaded;
     const messages = manager.transcript(record);
-    assert.equal(messages?.length, 5);
+    expect(messages?.length).toBe(5);
 
     // Another read would see the new file. The same state keeps the conversation it read.
     writeFileSync(file, "");
-    for (let frame = 0; frame < 10; frame++) assert.equal(manager.transcript(record), messages);
+    for (let frame = 0; frame < 10; frame++) expect(manager.transcript(record)).toBe(messages);
   });
 
-  test("reads again after the viewer releases it", WAIT, async () => {
+  it("reads again after the viewer releases it", WAIT, async () => {
     const manager = createManager();
     const file = sessionFile(sampleTranscript(1));
     const record = sampleRecord({ sessionFile: file });
     const loaded = nextNotification(manager);
     manager.transcript(record);
     await loaded;
-    assert.equal(manager.transcript(record)?.length, 3);
+    expect(manager.transcript(record)?.length).toBe(3);
 
     writeFileSync(file, "");
     manager.releaseTranscript();
     const reloaded = nextNotification(manager);
-    assert.equal(manager.transcript(record), undefined);
+    expect(manager.transcript(record)).toBeUndefined();
     await reloaded;
-    assert.deepEqual(manager.transcript(record), []);
+    expect(manager.transcript(record)).toStrictEqual([]);
   });
 
-  test("drops a read that finishes after the viewer closed", WAIT, async () => {
+  it("drops a read that finishes after the viewer closed", WAIT, async () => {
     const manager = createManager();
     const record = sampleRecord({ sessionFile: sessionFile(sampleTranscript(1)) });
     let notifications = 0;
@@ -132,10 +131,10 @@ describe("SubagentManager.transcript of a finished agent", () => {
 
     // The viewer opens again and reads the file again. Only that read reports.
     const reloaded = nextNotification(manager);
-    assert.equal(manager.transcript(record), undefined);
+    expect(manager.transcript(record)).toBeUndefined();
     await reloaded;
     await readSavedTranscript(record.sessionFile ?? "");
-    assert.equal(notifications, 1);
-    assert.equal(manager.transcript(record)?.length, 3);
+    expect(notifications).toBe(1);
+    expect(manager.transcript(record)?.length).toBe(3);
   });
 });

@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-
 import type { AgentSessionEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it } from "vitest";
 
 import { applySubagentEvent, type SubagentManager } from "../src/manager.ts";
 import { registerAgentTool } from "../src/tools.ts";
@@ -19,7 +17,7 @@ function runningRecord() {
 }
 
 describe("applySubagentEvent", () => {
-  test("a streamed reply reports one change, not one per chunk", () => {
+  it("a streamed reply reports one change, not one per chunk", () => {
     const record = runningRecord();
     let changes = 0;
     if (applySubagentEvent(record, { type: "turn_start" })) changes++;
@@ -29,17 +27,17 @@ describe("applySubagentEvent", () => {
       if (applySubagentEvent(record, messageUpdate(text))) changes++;
     }
     // "starting" to "thinking", then "thinking" to "writing".
-    assert.equal(changes, 2);
-    assert.equal(record.activity, "writing");
+    expect(changes).toBe(2);
+    expect(record.activity).toBe("writing");
   });
 
-  test("a turn that starts while the agent already thinks changes nothing", () => {
+  it("a turn that starts while the agent already thinks changes nothing", () => {
     const record = runningRecord();
     record.activity = "thinking";
-    assert.equal(applySubagentEvent(record, { type: "turn_start" }), false);
+    expect(applySubagentEvent(record, { type: "turn_start" })).toBe(false);
   });
 
-  test("tool calls and finished replies always change what the card shows", () => {
+  it("tool calls and finished replies always change what the card shows", () => {
     const record = runningRecord();
     const toolStart = {
       type: "tool_execution_start",
@@ -47,15 +45,15 @@ describe("applySubagentEvent", () => {
       toolName: "read",
       args: { path: "src/auth.ts" },
     } as AgentSessionEvent;
-    assert.equal(applySubagentEvent(record, toolStart), true);
-    assert.equal(applySubagentEvent(record, toolStart), true);
-    assert.equal(record.toolUses, 2);
-    assert.equal(record.activity, "read src/auth.ts");
+    expect(applySubagentEvent(record, toolStart)).toBe(true);
+    expect(applySubagentEvent(record, toolStart)).toBe(true);
+    expect(record.toolUses).toBe(2);
+    expect(record.activity).toBe("read src/auth.ts");
 
     const end = { type: "message_end", message: assistantMessage("Done.") } as AgentSessionEvent;
-    assert.equal(applySubagentEvent(record, end), true);
-    assert.equal(record.turns, 1);
-    assert.deepEqual(record.tokens, {
+    expect(applySubagentEvent(record, end)).toBe(true);
+    expect(record.turns).toBe(1);
+    expect(record.tokens).toStrictEqual({
       input: 100,
       output: 20,
       cacheRead: 0,
@@ -64,21 +62,21 @@ describe("applySubagentEvent", () => {
     });
   });
 
-  test("events the card does not show report no change", () => {
+  it("events the card does not show report no change", () => {
     const record = runningRecord();
     const before = structuredClone(record);
     const userUpdate = {
       ...messageUpdate("hi"),
       message: { role: "user", content: "hi", timestamp: 0 },
     } as AgentSessionEvent;
-    assert.equal(applySubagentEvent(record, userUpdate), false);
-    assert.equal(applySubagentEvent(record, { type: "agent_start" }), false);
-    assert.deepEqual(record, before);
+    expect(applySubagentEvent(record, userUpdate)).toBe(false);
+    expect(applySubagentEvent(record, { type: "agent_start" })).toBe(false);
+    expect(record).toStrictEqual(before);
   });
 });
 
 describe("foreground Agent call progress", () => {
-  test("sends an update only when its text changes", async () => {
+  it("sends an update only when its text changes", async () => {
     const record = runningRecord();
     const listeners = new Set<() => void>();
     let finish: ((outcome: "finished") => void) | undefined;
@@ -117,9 +115,9 @@ describe("foreground Agent call progress", () => {
     notifyAll();
     notifyAll();
 
-    assert.deepEqual(updates, ["auth-review: thinking", "auth-review: read src/auth.ts"]);
+    expect(updates).toStrictEqual(["auth-review: thinking", "auth-review: read src/auth.ts"]);
     finish?.("finished");
     await call;
-    assert.equal(listeners.size, 0);
+    expect(listeners.size).toBe(0);
   });
 });
