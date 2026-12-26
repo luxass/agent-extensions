@@ -1,7 +1,51 @@
-import { expect, it } from "vitest";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { KeybindingsManager, TUI_KEYBINDINGS, type TUI } from "@earendil-works/pi-tui";
+import { afterAll, expect, it, vi } from "vitest";
 
-import type { BtwState } from "../src/session.ts";
-import { exchange, openOverlay, paragraphs, styling } from "./fake-tui.ts";
+import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
+import { createOverlay } from "../src/overlay.ts";
+import type { BtwState, Exchange } from "../src/session.ts";
+
+// Pi's Markdown renderer reads the active theme from this global.
+const styling = countingTheme();
+vi.stubGlobal(Symbol.for("@earendil-works/pi-coding-agent:theme"), styling.theme);
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
+
+function exchange(index: number, text: string): Exchange {
+  return {
+    question: `Question ${index} about the **code**?`,
+    answer: {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      timestamp: 0,
+    } as AssistantMessage,
+  };
+}
+
+/** `count` paragraphs that each have bold text, so every paragraph costs styling calls. */
+function paragraphs(count: number, prefix = "Paragraph"): string {
+  return Array.from(
+    { length: count },
+    (_, index) => `${prefix} ${index} has **bold** and *italic* words that wrap at narrow widths.`,
+  ).join("\n\n");
+}
+
+/** Opens the popover on a small fake of Pi's TUI, the way /btw does. */
+function openOverlay(state: BtwState) {
+  const tui = { terminal: { rows: 30 }, mode: "inline", requestRender() {} } as unknown as TUI;
+  return createOverlay({
+    tui,
+    theme: styling.theme,
+    keybindings: new KeybindingsManager(TUI_KEYBINDINGS),
+    title: "gpt-side",
+    state,
+    onAsk() {},
+    onEscape() {},
+  });
+}
 
 const WIDTH = 72;
 
@@ -26,11 +70,8 @@ function streamingState(threadSize: number, text: string): BtwState {
   };
 }
 
-/** Styling calls made by one more render of `overlay` at `width`. */
-function stylingForRender(overlay: ReturnType<typeof openOverlay>, width = WIDTH): number {
-  styling.reset();
-  overlay.render(width);
-  return styling.calls();
+function stylingForRender(overlay: ReturnType<typeof openOverlay>): number {
+  return styling.measure(() => overlay.render(WIDTH));
 }
 
 it("a streaming popover renders the same as a freshly opened one", () => {

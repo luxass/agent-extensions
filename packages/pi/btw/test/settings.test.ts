@@ -4,7 +4,6 @@ import { getBtwModel, type BtwModelDefaults } from "../src/settings.ts";
 import {
   fakeModelRegistry,
   MAIN_MODEL,
-  NO_AUTH_MODEL,
   PLAIN_MODEL,
   SIDE_MODEL,
   SLASHED_MODEL,
@@ -38,15 +37,12 @@ describe("btw.model", () => {
     });
   });
 
-  it("provider/modelId selects that model", () => {
+  it("selects a provider/modelId that can contain additional slashes", () => {
     expect(select({ model: "openai/gpt-side" })).toStrictEqual({
       model: SIDE_MODEL,
       thinkingLevel: "medium",
       warnings: [],
     });
-  });
-
-  it("the provider ends at the first slash, so model ids can contain slashes", () => {
     expect(select({ model: "openrouter/qwen/qwen3-coder" }).model).toBe(SLASHED_MODEL);
   });
 
@@ -59,7 +55,6 @@ describe("btw.model", () => {
   });
 
   it("a model whose provider has no credentials warns and falls back", () => {
-    expect(fakeModelRegistry.find("google", "gemini-no-auth")).toBe(NO_AUTH_MODEL);
     expect(select({ model: "google/gemini-no-auth" })).toStrictEqual({
       model: MAIN_MODEL,
       thinkingLevel: "medium",
