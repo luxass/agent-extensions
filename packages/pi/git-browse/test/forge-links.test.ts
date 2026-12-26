@@ -5,6 +5,7 @@ import type { BrowseRef, BrowseTarget } from "../src/browse-target.ts";
 import { buildForgeLink } from "../src/forge-links.ts";
 
 const main: BrowseRef = { kind: "branch", name: "main" };
+const commit: BrowseRef = { kind: "commit", sha: "abc123" };
 const file = {
   kind: "file",
   ref: main,
@@ -13,13 +14,12 @@ const file = {
 } satisfies BrowseTarget;
 
 it("host-specific file links encode path characters and line ranges", () => {
-  const routes = new Map([
+  for (const [host, expected] of [
     ["github.com", "blob/main/a%20%23b#L2-L4"],
     ["gitlab.example.org", "-/blob/main/a%20%23b#L2-4"],
     ["bitbucket.org", "src/main/a%20%23b#lines-2:4"],
     ["codeberg.org", "src/branch/main/a%20%23b#L2-L4"],
-  ]);
-  for (const [host, expected] of routes) {
+  ] as const) {
     const home = new URL(`https://${host}/owner/repo`);
     expect(buildForgeLink(home, file).url).toBe(`${home.href}/${expected}`);
   }
@@ -36,26 +36,23 @@ it("directory links preserve branch and path separators without a trailing slash
 });
 
 it("commit pages use the host's commit route", () => {
-  const routes = new Map([
+  for (const [host, route] of [
     ["github.com", "commit"],
     ["gitlab.com", "-/commit"],
     ["bitbucket.org", "commits"],
     ["git.sr.ht", "commit"],
     ["dev.azure.com", "commit"],
-  ]);
-  for (const [host, route] of routes) {
+  ] as const) {
     const home = new URL(`https://${host}/owner/repo`);
-    const link = buildForgeLink(home, { kind: "commit", sha: "abc123" });
-    expect(link).toStrictEqual({ url: `${home.href}/${route}/abc123` });
+    expect(buildForgeLink(home, commit)).toStrictEqual({ url: `${home.href}/${route}/abc123` });
   }
 });
 
 it("Forgejo and Gitea distinguish pinned files from commit pages", () => {
   for (const host of ["forgejo.example.org", "gitea.example.org", "codeberg.org"]) {
     const home = new URL(`https://${host}/owner/repo`);
-    const ref: BrowseRef = { kind: "commit", sha: "abc123" };
-    expect(buildForgeLink(home, ref).url).toBe(`${home.href}/commit/abc123`);
-    expect(buildForgeLink(home, { ...file, ref }).url).toBe(
+    expect(buildForgeLink(home, commit).url).toBe(`${home.href}/commit/abc123`);
+    expect(buildForgeLink(home, { ...file, ref: commit }).url).toBe(
       `${home.href}/src/commit/abc123/a%20%23b#L2-L4`,
     );
   }
@@ -66,8 +63,7 @@ it("Azure DevOps uses an exclusive end line and encodes the version and path onc
   expect(buildForgeLink(home, file).url).toBe(
     `${home.href}?version=GBmain&path=%2Fa+%23b&line=2&lineEnd=5`,
   );
-  const ref: BrowseRef = { kind: "commit", sha: "abc123" };
-  expect(buildForgeLink(home, { kind: "directory", ref, path: "" }).url).toBe(
+  expect(buildForgeLink(home, { kind: "directory", ref: commit, path: "" }).url).toBe(
     `${home.href}?version=GCabc123`,
   );
 });
@@ -124,7 +120,6 @@ it("file history and blame use host-specific branch and commit routes", () => {
     const home = new URL(`https://${host}/org/repo`);
     const path = "src/a #b";
     const branch: BrowseRef = { kind: "branch", name: "feat/new" };
-    const commit: BrowseRef = { kind: "commit", sha: "abc123" };
     expect(buildForgeLink(home, { kind: "history", path, ref: branch })).toStrictEqual({
       url: `${home.href}/${history}`,
     });
