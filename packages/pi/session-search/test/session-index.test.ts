@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
   appendFileSync,
@@ -13,7 +12,8 @@ import {
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildMatchExpression, listSessionFiles, SessionIndex } from "../src/session-index.ts";
 import {
@@ -86,21 +86,23 @@ function recordIndexedOffsets(index: SessionIndex): number[] {
  */
 function recordFileReads<T>(run: () => T): { result: T; reads: string[] } {
   const reads: string[] = [];
+  // The reader uses the positional overload, not the options object overload.
+  const reader: {
+    readSync(fd: number, buffer: Buffer, offset: number, length: number, position: number): number;
+  } = fs;
   const original = fs.readSync;
-  const spy = mock.method(
-    fs,
-    "readSync",
-    (fd: number, buffer: Buffer, offset: number, length: number, position: number) => {
+  const spy = vi
+    .spyOn(reader, "readSync")
+    .mockImplementation((fd, buffer, offset, length, position) => {
       const bytesRead = original(fd, buffer, offset, length, position);
       reads.push(buffer.subarray(offset, offset + bytesRead).toString("utf8"));
       return bytesRead;
-    },
-  );
+    });
   syncBuiltinESMExports();
   try {
     return { result: run(), reads };
   } finally {
-    spy.mock.restore();
+    spy.mockRestore();
     syncBuiltinESMExports();
   }
 }
@@ -127,8 +129,7 @@ describe("listSessionFiles", () => {
     writeFileSync(join(sessionsRoot, "notes.txt"), "");
     mkdirSync(join(sessionsRoot, "--work--", "deeper"), { recursive: true });
     writeFileSync(join(sessionsRoot, "--work--", "deeper", "too-deep.jsonl"), "");
-    assert.deepEqual(
-      listSessionFiles([sessionsRoot]).toSorted(),
+    expect(listSessionFiles([sessionsRoot]).toSorted()).toStrictEqual(
       [nested, join(sessionsRoot, "top.jsonl")].toSorted(),
     );
   });
@@ -136,29 +137,28 @@ describe("listSessionFiles", () => {
 
 describe("buildMatchExpression", () => {
   it("looks up every folded trigram of every term, punctuation included", () => {
-    assert.equal(
-      buildMatchExpression(["foo.b", "-->", "baz"]),
+    expect(buildMatchExpression(["foo.b", "-->", "baz"])).toBe(
       '"FOO" AND "OO." AND "O.B" AND "-->" AND "BAZ"',
     );
   });
 
   it("leaves terms shorter than three characters to the exact check", () => {
-    assert.equal(buildMatchExpression(["->", "ab"]), undefined);
-    assert.equal(buildMatchExpression(["ab", "cde"]), '"CDE"');
+    expect(buildMatchExpression(["->", "ab"])).toBeUndefined();
+    expect(buildMatchExpression(["ab", "cde"])).toBe('"CDE"');
   });
 
   it("counts characters, not UTF-16 units, and escapes quotes", () => {
-    assert.equal(buildMatchExpression(["🎉🎉"]), undefined);
-    assert.equal(buildMatchExpression(["a🎉b"]), '"A🎉B"');
-    assert.equal(buildMatchExpression(['a"b']), '"A""B"');
+    expect(buildMatchExpression(["🎉🎉"])).toBeUndefined();
+    expect(buildMatchExpression(["a🎉b"])).toBe('"A🎉B"');
+    expect(buildMatchExpression(['a"b'])).toBe('"A""B"');
   });
 
   it("spreads a bounded number of trigrams over a long term, keeping both ends", () => {
     const expression = buildMatchExpression(["abcdefghijklmnopqrstuvwxyz0123456789"]) ?? "";
     const trigrams = expression.split(" AND ");
-    assert.equal(trigrams.length, 24);
-    assert.equal(trigrams[0], '"ABC"');
-    assert.equal(trigrams.at(-1), '"789"');
+    expect(trigrams).toHaveLength(24);
+    expect(trigrams[0]).toBe('"ABC"');
+    expect(trigrams.at(-1)).toBe('"789"');
   });
 });
 
@@ -178,15 +178,15 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     const summary = index.sync([sessionsRoot]);
-    assert.equal(summary.files, 1);
-    assert.equal(summary.updated, 1);
-    assert.deepEqual(index.stats(), { files: 1, items: 4 });
+    expect(summary.files).toBe(1);
+    expect(summary.updated).toBe(1);
+    expect(index.stats()).toStrictEqual({ files: 1, items: 4 });
 
-    assert.deepEqual(searchIds(index, "retry logic").toSorted(), ["a1:0", "u1:0"]);
+    expect(searchIds(index, "retry logic").toSorted()).toStrictEqual(["a1:0", "u1:0"]);
     // FTS finds "retry" as a prefix of "retryRequest"; the exact check keeps it.
-    assert.deepEqual(searchIds(index, "retryreq"), ["r1:0"]);
-    assert.deepEqual(searchIds(index, "tc:read client"), ["a1:1"]);
-    assert.deepEqual(searchIds(index, "logic", "user"), ["u1:0"]);
+    expect(searchIds(index, "retryreq")).toStrictEqual(["r1:0"]);
+    expect(searchIds(index, "tc:read client")).toStrictEqual(["a1:1"]);
+    expect(searchIds(index, "logic", "user")).toStrictEqual(["u1:0"]);
 
     const hit = index.search({
       queryText: "client.ts",
@@ -194,11 +194,11 @@ describe("SessionIndex", () => {
       limit: 10,
       now: SEARCH_NOW,
     }).hits[0];
-    assert.equal(hit?.sessionFile, file);
-    assert.equal(hit?.sessionId, "session-alpha");
-    assert.equal(hit?.cwd, "/work/alpha");
-    assert.equal(hit?.onActiveBranch, true);
-    assert.match(hit?.text ?? "", /client\.ts/u);
+    expect(hit?.sessionFile).toBe(file);
+    expect(hit?.sessionId).toBe("session-alpha");
+    expect(hit?.cwd).toBe("/work/alpha");
+    expect(hit?.onActiveBranch).toBe(true);
+    expect(hit?.text ?? "").toMatch(/client\.ts/u);
   });
 
   it("verifies candidates against the real text (smart case, phrases, mid-word terms)", () => {
@@ -213,16 +213,17 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "Session"), ["u2:0"]);
-    assert.deepEqual(searchIds(index, '"session search"'), ["u1:0"]);
-    assert.deepEqual(
-      searchIds(index, "earch").toSorted(),
-      ["u1:0", "u2:0"],
-      "terms match mid-word",
+    expect(searchIds(index, "Session")).toStrictEqual(["u2:0"]);
+    expect(searchIds(index, '"session search"')).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "earch").toSorted(), "terms match mid-word").toStrictEqual([
+      "u1:0",
+      "u2:0",
+    ]);
+    expect(searchIds(index, "ession").toSorted()).toStrictEqual(["u1:0", "u2:0"]);
+    expect(searchIds(index, "ession lis")).toStrictEqual(["u2:0"]);
+    expect(searchIds(index, "ESSION"), "uppercase in a term makes it case-sensitive").toStrictEqual(
+      [],
     );
-    assert.deepEqual(searchIds(index, "ession").toSorted(), ["u1:0", "u2:0"]);
-    assert.deepEqual(searchIds(index, "ession lis"), ["u2:0"]);
-    assert.deepEqual(searchIds(index, "ESSION"), [], "uppercase in a term makes it case-sensitive");
   });
 
   it("matches the same substrings as /find: mid-word, punctuation, phrases, and short terms", () => {
@@ -238,24 +239,23 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "request"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "tryReq"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "tryreq"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "TRYREQ"), []);
-    assert.deepEqual(searchIds(index, "()"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "-->"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "->").toSorted(), ["u1:0", "u2:0"]);
-    assert.deepEqual(searchIds(index, '"st() -"'), ["u1:0"]);
-    assert.deepEqual(searchIds(index, '"() ok"'), [], "a phrase is one literal term");
-    assert.deepEqual(searchIds(index, "x.y"), ["u2:0"]);
-    assert.deepEqual(searchIds(index, "x"), ["u2:0"]);
-    assert.deepEqual(
-      searchIds(index, "a").toSorted(),
-      ["u1:0", "u2:0"],
-      "one character matches anywhere",
-    );
-    assert.deepEqual(searchIds(index, "y re"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "he"), ["u3:0"]);
+    expect(searchIds(index, "request")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "tryReq")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "tryreq")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "TRYREQ")).toStrictEqual([]);
+    expect(searchIds(index, "()")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "-->")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "->").toSorted()).toStrictEqual(["u1:0", "u2:0"]);
+    expect(searchIds(index, '"st() -"')).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, '"() ok"'), "a phrase is one literal term").toStrictEqual([]);
+    expect(searchIds(index, "x.y")).toStrictEqual(["u2:0"]);
+    expect(searchIds(index, "x")).toStrictEqual(["u2:0"]);
+    expect(searchIds(index, "a").toSorted(), "one character matches anywhere").toStrictEqual([
+      "u1:0",
+      "u2:0",
+    ]);
+    expect(searchIds(index, "y re")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "he")).toStrictEqual(["u3:0"]);
   });
 
   it("matches Unicode text with the same case folding as /find", () => {
@@ -274,21 +274,19 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "café"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "afé t"), ["u1:0"]);
-    assert.deepEqual(searchIds(index, "Café"), [], "smart case applies to accented letters");
-    assert.deepEqual(searchIds(index, "straße"), ["u2:0"]);
-    assert.deepEqual(searchIds(index, "mass"), ["u2:0"], "long s folds to s");
-    assert.deepEqual(searchIds(index, "οδος"), ["u3:0"], "final sigma folds to sigma");
-    assert.deepEqual(searchIds(index, "索機能"), ["u4:0"]);
-    assert.deepEqual(
-      searchIds(index, "検索"),
-      ["u4:0"],
-      "two characters fall back to verification",
-    );
-    assert.deepEqual(searchIds(index, "🎉🎊"), ["u5:0"]);
-    assert.deepEqual(searchIds(index, "y 🎉"), ["u5:0"]);
-    assert.deepEqual(searchIds(index, "kelvin"), ["u6:0"], "the Kelvin sign folds to k");
+    expect(searchIds(index, "café")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "afé t")).toStrictEqual(["u1:0"]);
+    expect(searchIds(index, "Café"), "smart case applies to accented letters").toStrictEqual([]);
+    expect(searchIds(index, "straße")).toStrictEqual(["u2:0"]);
+    expect(searchIds(index, "mass"), "long s folds to s").toStrictEqual(["u2:0"]);
+    expect(searchIds(index, "οδος"), "final sigma folds to sigma").toStrictEqual(["u3:0"]);
+    expect(searchIds(index, "索機能")).toStrictEqual(["u4:0"]);
+    expect(searchIds(index, "検索"), "two characters fall back to verification").toStrictEqual([
+      "u4:0",
+    ]);
+    expect(searchIds(index, "🎉🎊")).toStrictEqual(["u5:0"]);
+    expect(searchIds(index, "y 🎉")).toStrictEqual(["u5:0"]);
+    expect(searchIds(index, "kelvin"), "the Kelvin sign folds to k").toStrictEqual(["u6:0"]);
   });
 
   it("filters by tool name with Unicode lowercasing and the part after __", () => {
@@ -304,11 +302,13 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "tr:größe output"), ["r1:0"]);
-    assert.deepEqual(searchIds(index, "t:GRÖSSE"), [], "tool names compare lowercased, not folded");
-    assert.deepEqual(searchIds(index, "t:bash utput"), ["r2:0"]);
-    assert.deepEqual(searchIds(index, "t:mcp__server__bash"), ["r2:0"]);
-    assert.deepEqual(searchIds(index, "tc:bash"), []);
+    expect(searchIds(index, "tr:größe output")).toStrictEqual(["r1:0"]);
+    expect(searchIds(index, "t:GRÖSSE"), "tool names compare lowercased, not folded").toStrictEqual(
+      [],
+    );
+    expect(searchIds(index, "t:bash utput")).toStrictEqual(["r2:0"]);
+    expect(searchIds(index, "t:mcp__server__bash")).toStrictEqual(["r2:0"]);
+    expect(searchIds(index, "tc:bash")).toStrictEqual([]);
   });
 
   it("marks a short-term search truncated when it stops at its bound of lines", () => {
@@ -322,8 +322,8 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
 
     const short = index.search({ queryText: "qz", roleFilter: "all", limit: 100, now: SEARCH_NOW });
-    assert.deepEqual(short.hits, []);
-    assert.equal(short.truncated, true, "the bound is reported, not hidden");
+    expect(short.hits).toStrictEqual([]);
+    expect(short.truncated, "the bound is reported, not hidden").toBe(true);
 
     // The same text with a trigram skips the filler and finds the old message.
     const long = index.search({
@@ -332,11 +332,8 @@ describe("SessionIndex", () => {
       limit: 100,
       now: SEARCH_NOW,
     });
-    assert.deepEqual(
-      long.hits.map((hit) => hit.entryId),
-      ["old"],
-    );
-    assert.equal(long.truncated, false);
+    expect(long.hits.map((hit) => hit.entryId)).toStrictEqual(["old"]);
+    expect(long.truncated).toBe(false);
   });
 
   it("reports truncation only when another candidate exists past the limit", () => {
@@ -347,22 +344,20 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.equal(
+    expect(
       index.search({ queryText: "word", roleFilter: "all", limit: 2, now: SEARCH_NOW }).truncated,
-      false,
-    );
+    ).toBe(false);
     const limited = index.search({
       queryText: "word",
       roleFilter: "all",
       limit: 1,
       now: SEARCH_NOW,
     });
-    assert.deepEqual(
+    expect(
       limited.hits.map((hit) => hit.entryId),
-      ["u2"],
       "newest first",
-    );
-    assert.equal(limited.truncated, true);
+    ).toStrictEqual(["u2"]);
+    expect(limited.truncated).toBe(true);
   });
 
   it("caps hits per session and skips the capped session's later candidates unread", () => {
@@ -389,17 +384,16 @@ describe("SessionIndex", () => {
         perSessionLimit: 2,
       }),
     );
-    assert.deepEqual(
+    expect(
       result.hits.map((hit) => hit.entryId),
-      ["a5", "a4", "b0"],
       "the cap leaves room for the other session within the limit",
-    );
-    assert.deepEqual(result.sessionsWithMore, [long]);
-    assert.equal(result.truncated, false, "the search reached the end of its candidates");
+    ).toStrictEqual(["a5", "a4", "b0"]);
+    expect(result.sessionsWithMore).toStrictEqual([long]);
+    expect(result.truncated, "the search reached the end of its candidates").toBe(false);
     const readText = reads.join("\n");
-    assert.match(readText, /needle a4/u, "the spy sees the lines a search reads");
+    expect(readText, "the spy sees the lines a search reads").toMatch(/needle a4/u);
     for (const skipped of ["a3", "a2", "a1", "a0"]) {
-      assert.doesNotMatch(readText, new RegExp(`needle ${skipped}`, "u"), `${skipped} is not read`);
+      expect(readText, `${skipped} is not read`).not.toMatch(new RegExp(`needle ${skipped}`, "u"));
     }
   });
 
@@ -426,23 +420,16 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
 
     const request = { queryText: "needle", roleFilter: "all" as const, limit: 2, now: SEARCH_NOW };
-    assert.deepEqual(
-      index.search(request).hits.map((hit) => hit.entryId),
-      ["a3", "a2"],
-    );
+    expect(index.search(request).hits.map((hit) => hit.entryId)).toStrictEqual(["a3", "a2"]);
     const { result, reads } = recordFileReads(() =>
       index.search({ ...request, perSessionLimit: 1, excludeSessionFile: open }),
     );
-    assert.deepEqual(
-      result.hits.map((hit) => hit.entryId),
-      ["b1"],
-    );
-    assert.deepEqual(result.sessionsWithMore, [other]);
-    assert.doesNotMatch(reads.join("\n"), /needle a/u, "no line of the excluded session is read");
-    assert.deepEqual(
+    expect(result.hits.map((hit) => hit.entryId)).toStrictEqual(["b1"]);
+    expect(result.sessionsWithMore).toStrictEqual([other]);
+    expect(reads.join("\n"), "no line of the excluded session is read").not.toMatch(/needle a/u);
+    expect(
       index.search({ ...request, excludeSessionFile: open }).hits.map((hit) => hit.entryId),
-      ["b1", "b0"],
-    );
+    ).toStrictEqual(["b1", "b0"]);
   });
 
   it("keeps the more-flag apart from truncation", () => {
@@ -466,9 +453,11 @@ describe("SessionIndex", () => {
       now: SEARCH_NOW,
       perSessionLimit: 3,
     });
-    assert.equal(exact.hits.length, 3);
-    assert.deepEqual(exact.sessionsWithMore, [], "a session with exactly the cap is not marked");
-    assert.equal(exact.truncated, false);
+    expect(exact.hits).toHaveLength(3);
+    expect(exact.sessionsWithMore, "a session with exactly the cap is not marked").toStrictEqual(
+      [],
+    );
+    expect(exact.truncated).toBe(false);
 
     const capped = index.search({
       queryText: "word",
@@ -477,12 +466,9 @@ describe("SessionIndex", () => {
       now: SEARCH_NOW,
       perSessionLimit: 1,
     });
-    assert.deepEqual(
-      capped.hits.map((hit) => hit.entryId),
-      ["u3"],
-    );
-    assert.deepEqual(capped.sessionsWithMore, [file]);
-    assert.equal(capped.truncated, false, "a capped session does not stop the search");
+    expect(capped.hits.map((hit) => hit.entryId)).toStrictEqual(["u3"]);
+    expect(capped.sessionsWithMore).toStrictEqual([file]);
+    expect(capped.truncated, "a capped session does not stop the search").toBe(false);
 
     const limited = index.search({
       queryText: "word",
@@ -491,7 +477,7 @@ describe("SessionIndex", () => {
       now: SEARCH_NOW,
       perSessionLimit: 1,
     });
-    assert.equal(limited.truncated, true, "the limit still stops the search early");
+    expect(limited.truncated, "the limit still stops the search early").toBe(true);
 
     const uncapped = index.search({
       queryText: "word",
@@ -499,8 +485,8 @@ describe("SessionIndex", () => {
       limit: 10,
       now: SEARCH_NOW,
     });
-    assert.equal(uncapped.hits.length, 3);
-    assert.deepEqual(uncapped.sessionsWithMore, []);
+    expect(uncapped.hits).toHaveLength(3);
+    expect(uncapped.sessionsWithMore).toStrictEqual([]);
   });
 
   it("stops a search when asked, before reading further candidates", () => {
@@ -522,11 +508,8 @@ describe("SessionIndex", () => {
         return checks > 1;
       },
     });
-    assert.equal(result.stopped, true);
-    assert.deepEqual(
-      result.hits.map((hit) => hit.entryId),
-      ["u2"],
-    );
+    expect(result.stopped).toBe(true);
+    expect(result.hits.map((hit) => hit.entryId)).toStrictEqual(["u2"]);
   });
 
   it("reads one snapshot even when another process commits during the search", () => {
@@ -546,22 +529,20 @@ describe("SessionIndex", () => {
         if (!committed) {
           committed = true;
           appendFileSync(file, toJsonl([userEntry("u2", "u1", "alpha two")]));
-          assert.equal(writer.sync([sessionsRoot]).updated, 1);
+          expect(writer.sync([sessionsRoot]).updated).toBe(1);
         }
         return false;
       },
     });
-    assert.equal(committed, true);
-    assert.deepEqual(
+    expect(committed).toBe(true);
+    expect(
       during.hits.map((hit) => hit.entryId),
-      ["u1"],
       "the search keeps the snapshot it started with",
-    );
-    assert.deepEqual(
+    ).toStrictEqual(["u1"]);
+    expect(
       searchIds(searcher, "alpha").toSorted(),
-      ["u1:0", "u2:0"],
       "the next search sees the commit",
-    );
+    ).toStrictEqual(["u1:0", "u2:0"]);
   });
 
   it("indexes only appended lines on the next run and waits for unfinished lines", () => {
@@ -572,20 +553,20 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.equal(index.stats().items, 1);
+    expect(index.stats().items).toBe(1);
 
     const partial = JSON.stringify(userEntry("u2", "u1", "second message"));
     appendFileSync(file, partial.slice(0, 20));
-    assert.equal(index.sync([sessionsRoot]).updated, 0);
-    assert.equal(index.stats().items, 1);
+    expect(index.sync([sessionsRoot]).updated).toBe(0);
+    expect(index.stats().items).toBe(1);
 
     appendFileSync(file, `${partial.slice(20)}\n`);
-    assert.equal(index.sync([sessionsRoot]).updated, 1);
-    assert.equal(index.stats().items, 2);
-    assert.deepEqual(searchIds(index, "second"), ["u2:0"]);
+    expect(index.sync([sessionsRoot]).updated).toBe(1);
+    expect(index.stats().items).toBe(2);
+    expect(searchIds(index, "second")).toStrictEqual(["u2:0"]);
 
-    assert.equal(index.sync([sessionsRoot]).updated, 0, "nothing new means no work");
-    assert.equal(index.stats().items, 2, "no line is indexed twice");
+    expect(index.sync([sessionsRoot]).updated, "nothing new means no work").toBe(0);
+    expect(index.stats().items, "no line is indexed twice").toBe(2);
   });
 
   it("reads only the appended line when a file grows", () => {
@@ -600,9 +581,9 @@ describe("SessionIndex", () => {
     // A new modification time alone must not send an append down the full re-index path.
     appendFileSync(file, toJsonl([userEntry("u2", "u1", "second message")]));
     setModified(file, "2026-01-01T00:01:00Z");
-    assert.equal(index.sync([sessionsRoot]).updated, 1);
-    assert.deepEqual(offsetsRead, [sizeBeforeAppend], "earlier lines are not read again");
-    assert.deepEqual(searchIds(index, "message").toSorted(), ["u1:0", "u2:0"]);
+    expect(index.sync([sessionsRoot]).updated).toBe(1);
+    expect(offsetsRead, "earlier lines are not read again").toStrictEqual([sizeBeforeAppend]);
+    expect(searchIds(index, "message").toSorted()).toStrictEqual(["u1:0", "u2:0"]);
   });
 
   it("re-indexes a file that shrank", () => {
@@ -617,13 +598,13 @@ describe("SessionIndex", () => {
     );
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.equal(index.stats().items, 2);
+    expect(index.stats().items).toBe(2);
 
     writeFileSync(file, toJsonl([header("s", "/w"), userEntry("u9", null, "beta")]));
     index.sync([sessionsRoot]);
-    assert.equal(index.stats().items, 1);
-    assert.deepEqual(searchIds(index, "alpha"), []);
-    assert.deepEqual(searchIds(index, "beta"), ["u9:0"]);
+    expect(index.stats().items).toBe(1);
+    expect(searchIds(index, "alpha")).toStrictEqual([]);
+    expect(searchIds(index, "beta")).toStrictEqual(["u9:0"]);
   });
 
   it("re-indexes a file rewritten in place or replaced by a new file", () => {
@@ -642,9 +623,9 @@ describe("SessionIndex", () => {
       ]),
     );
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "original"), []);
-    assert.deepEqual(searchIds(index, "rewritten"), ["u1:0"]);
-    assert.equal(index.stats().items, 2);
+    expect(searchIds(index, "original")).toStrictEqual([]);
+    expect(searchIds(index, "rewritten")).toStrictEqual(["u1:0"]);
+    expect(index.stats().items).toBe(2);
 
     // Replaced through a rename, as atomic writers do.
     const replacement = join(temp.path, "replacement.jsonl");
@@ -658,8 +639,8 @@ describe("SessionIndex", () => {
     );
     renameSync(replacement, file);
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "rewritten"), []);
-    assert.deepEqual(searchIds(index, "replacement"), ["u5:0"]);
+    expect(searchIds(index, "rewritten")).toStrictEqual([]);
+    expect(searchIds(index, "replacement")).toStrictEqual(["u5:0"]);
   });
 
   it("re-indexes a file rewritten in place with the same size", () => {
@@ -671,19 +652,19 @@ describe("SessionIndex", () => {
       userEntry("u2", "u1", "filler ".repeat(200)),
     ]);
     const rewritten = original.replace("alpha", "bravo");
-    assert.equal(rewritten.length, original.length);
+    expect(rewritten.length).toBe(original.length);
     writeFileSync(file, original);
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "alpha"), ["u1:0"]);
+    expect(searchIds(index, "alpha")).toStrictEqual(["u1:0"]);
 
     writeFileSync(file, rewritten);
     setModified(file, "2026-01-01T00:01:00Z");
-    assert.equal(index.sync([sessionsRoot]).updated, 1);
-    assert.deepEqual(searchIds(index, "alpha"), []);
-    assert.deepEqual(searchIds(index, "bravo"), ["u1:0"]);
-    assert.equal(index.stats().items, 2);
+    expect(index.sync([sessionsRoot]).updated).toBe(1);
+    expect(searchIds(index, "alpha")).toStrictEqual([]);
+    expect(searchIds(index, "bravo")).toStrictEqual(["u1:0"]);
+    expect(index.stats().items).toBe(2);
   });
 
   it("follows a same-size rewrite that moves the active branch", () => {
@@ -696,7 +677,7 @@ describe("SessionIndex", () => {
     ]);
     // u3 now continues from u2 instead of branching off u1.
     const rewritten = original.replace('"id":"u3","parentId":"u1"', '"id":"u3","parentId":"u2"');
-    assert.notEqual(rewritten, original);
+    expect(rewritten).not.toBe(original);
     writeFileSync(file, original);
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
@@ -710,12 +691,12 @@ describe("SessionIndex", () => {
       return Object.fromEntries(hits.map((hit) => [hit.entryId, hit.onActiveBranch]));
     };
     index.sync([sessionsRoot]);
-    assert.deepEqual(onActiveBranch(), { u1: true, u2: false, u3: true });
+    expect(onActiveBranch()).toStrictEqual({ u1: true, u2: false, u3: true });
 
     writeFileSync(file, rewritten);
     setModified(file, "2026-01-01T00:01:00Z");
     index.sync([sessionsRoot]);
-    assert.deepEqual(onActiveBranch(), { u1: true, u2: true, u3: true });
+    expect(onActiveBranch()).toStrictEqual({ u1: true, u2: true, u3: true });
   });
 
   it("keeps finding indexed lines of a file that grew but is not indexed again yet", () => {
@@ -724,15 +705,15 @@ describe("SessionIndex", () => {
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "message"), ["u1:0"]);
+    expect(searchIds(index, "message")).toStrictEqual(["u1:0"]);
 
     // Appended but not indexed yet, as while pi writes the current session.
     appendFileSync(file, toJsonl([userEntry("u2", "u1", "another message")]));
     setModified(file, "2026-01-01T00:01:00Z");
-    assert.deepEqual(searchIds(index, "message"), ["u1:0"]);
+    expect(searchIds(index, "message")).toStrictEqual(["u1:0"]);
 
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "message").toSorted(), ["u1:0", "u2:0"]);
+    expect(searchIds(index, "message").toSorted()).toStrictEqual(["u1:0", "u2:0"]);
   });
 
   it("does not show text of a file rewritten but not yet indexed again", () => {
@@ -742,12 +723,12 @@ describe("SessionIndex", () => {
     setModified(file, "2026-01-01T00:00:00Z");
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "alpha"), ["u1:0"]);
+    expect(searchIds(index, "alpha")).toStrictEqual(["u1:0"]);
 
     // Same size, same line offsets, new text. No sync in between.
     writeFileSync(file, original.replace("alpha", "bravo"));
     setModified(file, "2026-01-01T00:01:00Z");
-    assert.deepEqual(searchIds(index, "alpha"), [], "the old text is not reported");
+    expect(searchIds(index, "alpha"), "the old text is not reported").toStrictEqual([]);
 
     // Grown, but the indexed bytes changed too.
     writeFileSync(
@@ -755,7 +736,7 @@ describe("SessionIndex", () => {
       `${original.replace("alpha", "bravo")}${toJsonl([userEntry("u2", "u1", "tail")])}`,
     );
     setModified(file, "2026-01-01T00:02:00Z");
-    assert.deepEqual(searchIds(index, "alpha"), []);
+    expect(searchIds(index, "alpha")).toStrictEqual([]);
   });
 
   it("does not show text of a deleted file, before or after the next sync", () => {
@@ -764,14 +745,13 @@ describe("SessionIndex", () => {
     writeFileSync(file, original);
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(index, "alpha"), ["u1:0"]);
+    expect(searchIds(index, "alpha")).toStrictEqual(["u1:0"]);
 
     rmSync(file);
-    assert.deepEqual(
+    expect(
       searchIds(index, "alpha"),
-      [],
       "a deleted file has no hits before the next sync",
-    );
+    ).toStrictEqual([]);
 
     // A new file at the same path with the same layout. File systems often reuse the
     // inode, and SQLite may reuse the row id; neither may revive the old text.
@@ -784,12 +764,9 @@ describe("SessionIndex", () => {
       limit: 10,
       now: SEARCH_NOW,
     }).hits;
-    assert.deepEqual(
-      recycled.map((hit) => hit.entryId),
-      ["u1"],
-    );
-    assert.match(recycled[0]?.text ?? "", /bravo/u);
-    assert.deepEqual(searchIds(index, "alpha"), []);
+    expect(recycled.map((hit) => hit.entryId)).toStrictEqual(["u1"]);
+    expect(recycled[0]?.text ?? "").toMatch(/bravo/u);
+    expect(searchIds(index, "alpha")).toStrictEqual([]);
   });
 
   it("drops deleted files", () => {
@@ -799,12 +776,12 @@ describe("SessionIndex", () => {
     writeFileSync(remove, toJsonl([header("r", "/beta"), userEntry("r1", null, "shared word")]));
     const index = openIndex();
     index.sync([sessionsRoot]);
-    assert.equal(searchIds(index, "shared").length, 2);
+    expect(searchIds(index, "shared")).toHaveLength(2);
 
     rmSync(remove);
-    assert.equal(index.sync([sessionsRoot]).removed, 1);
-    assert.deepEqual(index.stats(), { files: 1, items: 1 });
-    assert.deepEqual(searchIds(index, "shared"), ["k1:0"]);
+    expect(index.sync([sessionsRoot]).removed).toBe(1);
+    expect(index.stats()).toStrictEqual({ files: 1, items: 1 });
+    expect(searchIds(index, "shared")).toStrictEqual(["k1:0"]);
   });
 
   it("finds a hit again when a file that could not be opened is back", () => {
@@ -816,9 +793,9 @@ describe("SessionIndex", () => {
     // Out of reach for one search, then back as the same file. The index is not updated in between.
     const away = join(temp.path, "away.jsonl");
     renameSync(file, away);
-    assert.deepEqual(searchIds(index, "elusive"), []);
+    expect(searchIds(index, "elusive")).toStrictEqual([]);
     renameSync(away, file);
-    assert.deepEqual(searchIds(index, "elusive"), ["u1:0"]);
+    expect(searchIds(index, "elusive")).toStrictEqual(["u1:0"]);
   });
 
   it("finds a hit again when a line that was cut off is whole again", () => {
@@ -831,11 +808,11 @@ describe("SessionIndex", () => {
 
     // Caught halfway through a rewrite: the indexed byte range no longer holds a whole line.
     truncateSync(file, statSync(file).size - 10);
-    assert.deepEqual(searchIds(index, "elusive"), []);
+    expect(searchIds(index, "elusive")).toStrictEqual([]);
     // Back to the bytes and modification time the index saw. The index is not updated in between.
     writeFileSync(file, transcript);
     setModified(file, "2026-01-01T00:00:00Z");
-    assert.deepEqual(searchIds(index, "elusive"), ["u1:0"]);
+    expect(searchIds(index, "elusive")).toStrictEqual(["u1:0"]);
   });
 
   it("reaches other files' hits past a file that cannot be opened", () => {
@@ -852,7 +829,7 @@ describe("SessionIndex", () => {
     index.sync([sessionsRoot]);
 
     renameSync(gone, join(temp.path, "away.jsonl"));
-    assert.deepEqual(searchIds(index, "common"), ["r1:0"]);
+    expect(searchIds(index, "common")).toStrictEqual(["r1:0"]);
   });
 
   it("filters by cwd and reports session names and inactive branches", () => {
@@ -878,13 +855,15 @@ describe("SessionIndex", () => {
       limit: 10,
       now: SEARCH_NOW,
     }).hits;
-    assert.deepEqual(alphaHits.map((hit) => hit.entryId).toSorted(), ["u1", "u2", "u3"]);
-    assert.ok(alphaHits.every((hit) => hit.sessionName === "Alpha work"));
+    expect(alphaHits.map((hit) => hit.entryId).toSorted()).toStrictEqual(["u1", "u2", "u3"]);
+    expect(alphaHits.every((hit) => hit.sessionName === "Alpha work")).toBeTruthy();
     const active = new Map(alphaHits.map((hit) => [hit.entryId, hit.onActiveBranch]));
-    assert.deepEqual(Object.fromEntries(active), { u1: true, u2: false, u3: true });
+    expect(Object.fromEntries(active)).toStrictEqual({ u1: true, u2: false, u3: true });
 
-    assert.deepEqual(searchIds(index, "cwd:BETA topic"), [], "uppercase cwd: is case-sensitive");
-    assert.deepEqual(searchIds(index, "cwd:nowhere topic"), []);
+    expect(searchIds(index, "cwd:BETA topic"), "uppercase cwd: is case-sensitive").toStrictEqual(
+      [],
+    );
+    expect(searchIds(index, "cwd:nowhere topic")).toStrictEqual([]);
   });
 
   it("filters by time in SQL, counting relative values back from the request's now", () => {
@@ -907,24 +886,29 @@ describe("SessionIndex", () => {
         .search({ queryText, roleFilter: "all", limit: 10, now: at })
         .hits.map((hit) => hit.entryId);
 
-    assert.deepEqual(search("release since:2d"), ["hour"]);
-    assert.deepEqual(search("release since:1w"), ["hour", "days"]);
-    assert.deepEqual(search("release until:2d"), ["days", "weeks"]);
-    assert.deepEqual(search("release since:1w until:1d"), ["days"]);
-    assert.deepEqual(
+    expect(search("release since:2d")).toStrictEqual(["hour"]);
+    expect(search("release since:1w")).toStrictEqual(["hour", "days"]);
+    expect(search("release until:2d")).toStrictEqual(["days", "weeks"]);
+    expect(search("release since:1w until:1d")).toStrictEqual(["days"]);
+    expect(
       search("release since:2d", now + 30 * 24 * hour),
-      [],
       "now comes from the request",
-    );
+    ).toStrictEqual([]);
     // NOW is 12:00 UTC, so these dates fall between the same messages in every time zone.
-    assert.deepEqual(search("since:2026-11-05"), ["hour", "days"]);
-    assert.deepEqual(search("until:2026-11-05"), ["weeks"]);
-    assert.deepEqual(search("release since:soon"), ["hour", "days", "weeks"], "invalid is ignored");
+    expect(search("since:2026-11-05")).toStrictEqual(["hour", "days"]);
+    expect(search("until:2026-11-05")).toStrictEqual(["weeks"]);
+    expect(search("release since:soon"), "invalid is ignored").toStrictEqual([
+      "hour",
+      "days",
+      "weeks",
+    ]);
 
     // Lines outside the range are never read back from the file.
     const { result, reads } = recordFileReads(() => search("release since:2d"));
-    assert.deepEqual(result, ["hour"]);
-    assert.ok(reads.every((read) => !read.includes("weeks ago") && !read.includes("days ago")));
+    expect(result).toStrictEqual(["hour"]);
+    expect(
+      reads.every((read) => !read.includes("weeks ago") && !read.includes("days ago")),
+    ).toBeTruthy();
   });
 
   it("filters by session name before reading any line", () => {
@@ -945,15 +929,19 @@ describe("SessionIndex", () => {
     const index = openIndex();
     index.sync([sessionsRoot]);
 
-    assert.deepEqual(searchIds(index, "topic name:auth"), ["n1:0"]);
-    assert.deepEqual(searchIds(index, 'topic name:"auth refactor"'), ["n1:0"]);
-    assert.deepEqual(searchIds(index, "title:Auth"), ["n1:0"], "only filters lists every message");
-    assert.deepEqual(searchIds(index, "topic name:AUTH"), [], "uppercase is case-sensitive");
-    assert.deepEqual(searchIds(index, "topic name:auth cwd:beta"), [], "cwd: and name: combine");
+    expect(searchIds(index, "topic name:auth")).toStrictEqual(["n1:0"]);
+    expect(searchIds(index, 'topic name:"auth refactor"')).toStrictEqual(["n1:0"]);
+    expect(searchIds(index, "title:Auth"), "only filters lists every message").toStrictEqual([
+      "n1:0",
+    ]);
+    expect(searchIds(index, "topic name:AUTH"), "uppercase is case-sensitive").toStrictEqual([]);
+    expect(searchIds(index, "topic name:auth cwd:beta"), "cwd: and name: combine").toStrictEqual(
+      [],
+    );
 
     const { result, reads } = recordFileReads(() => searchIds(index, "topic name:billing"));
-    assert.deepEqual(result, []);
-    assert.deepEqual(reads, [], "no session matches, so no file is read");
+    expect(result).toStrictEqual([]);
+    expect(reads, "no session matches, so no file is read").toStrictEqual([]);
   });
 
   it("lists every message newest first when the query has only filters", () => {
@@ -980,10 +968,7 @@ describe("SessionIndex", () => {
     const index = openIndex();
     index.sync([sessionsRoot]);
     const hits = index.search({ queryText: "since:1d", roleFilter: "all", limit: 10, now }).hits;
-    assert.deepEqual(
-      hits.map((hit) => hit.entryId),
-      ["a2", "b1", "a1"],
-    );
+    expect(hits.map((hit) => hit.entryId)).toStrictEqual(["a2", "b1", "a1"]);
   });
 
   it("lets two processes share the index without indexing a file twice", () => {
@@ -996,16 +981,15 @@ describe("SessionIndex", () => {
     const second = openIndex();
 
     first.sync([sessionsRoot]);
-    assert.equal(
+    expect(
       second.sync([sessionsRoot]).updated,
-      0,
       "the second process sees the first one's offset",
-    );
+    ).toBe(0);
     appendFileSync(file, toJsonl([userEntry("u3", "u2", "three")]));
     second.sync([sessionsRoot]);
     first.sync([sessionsRoot]);
-    assert.equal(first.stats().items, 3);
-    assert.deepEqual(searchIds(first, "three"), ["u3:0"]);
+    expect(first.stats().items).toBe(3);
+    expect(searchIds(first, "three")).toStrictEqual(["u3:0"]);
   });
 
   it("stops between transactions when asked", () => {
@@ -1023,8 +1007,8 @@ describe("SessionIndex", () => {
         return calls > 1;
       },
     });
-    assert.equal(summary.stopped, true);
-    assert.equal(index.stats().items, 1);
+    expect(summary.stopped).toBe(true);
+    expect(index.stats().items).toBe(1);
   });
 
   it("rebuilds from scratch when the schema version changes", () => {
@@ -1040,9 +1024,9 @@ describe("SessionIndex", () => {
     raw.close();
 
     const reopened = openIndex();
-    assert.deepEqual(reopened.stats(), { files: 0, items: 0 });
+    expect(reopened.stats()).toStrictEqual({ files: 0, items: 0 });
     reopened.sync([sessionsRoot]);
-    assert.deepEqual(searchIds(reopened, "kept"), ["u1:0"]);
+    expect(searchIds(reopened, "kept")).toStrictEqual(["u1:0"]);
   });
 
   it("keeps the index on reopen, and rebuilds it when the Unicode version changes", () => {
@@ -1054,7 +1038,7 @@ describe("SessionIndex", () => {
     openIndexes.pop();
 
     const same = openIndex();
-    assert.deepEqual(same.stats(), { files: 1, items: 1 });
+    expect(same.stats()).toStrictEqual({ files: 1, items: 1 });
     same.close();
     openIndexes.pop();
 
@@ -1064,6 +1048,6 @@ describe("SessionIndex", () => {
       "UPDATE index_meta SET value = replace(value, 'unicode-', 'unicode-0.') WHERE key = 'schema_version'",
     );
     raw.close();
-    assert.deepEqual(openIndex().stats(), { files: 0, items: 0 });
+    expect(openIndex().stats()).toStrictEqual({ files: 0, items: 0 });
   });
 });
