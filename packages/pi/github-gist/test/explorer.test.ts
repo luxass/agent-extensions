@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import { fileNameProblem, GistConflictError, GistExplorer, gistMatches } from "../src/explorer.ts";
 import { GistClient, parseGistSummary } from "../src/gists.ts";
@@ -43,7 +42,7 @@ async function settle(): Promise<void> {
 }
 
 describe("adding a gist file", () => {
-  test("a file added remotely after the preview loaded is not overwritten", async () => {
+  it("a file added remotely after the preview loaded is not overwritten", async () => {
     let remote = apiGist("new");
     const { explorer, calls } = await loadedExplorer((call) =>
       pathOf(call) === "/gists/new" ? remote : standardResponses(call),
@@ -51,32 +50,36 @@ describe("adding a gist file", () => {
     explorer.detail("new");
     await settle();
     remote = apiGist("new", { files: { "notes.md": "notes", "todo.md": "remote" } });
-    await assert.rejects(explorer.addFile("new", "todo.md", "local"), /already has todo.md/);
-    assert.ok(calls.every((call) => methodOf(call) === "GET"));
-    assert.equal(explorer.detail("new").state, "loaded");
-    assert.equal(explorer.selected()?.files.length, 2);
+    await expect(explorer.addFile("new", "todo.md", "local")).rejects.toThrow(
+      /already has todo.md/,
+    );
+    expect(calls.every((call) => methodOf(call) === "GET")).toBeTruthy();
+    expect(explorer.detail("new").state).toBe("loaded");
+    expect(explorer.selected()?.files.length).toBe(2);
   });
 
-  test("an incomplete list cannot establish that the name is free", async () => {
+  it("an incomplete list cannot establish that the name is free", async () => {
     const { explorer, calls } = await loadedExplorer((call) =>
       pathOf(call) === "/gists/new"
         ? { ...apiGist("new"), truncated: true }
         : standardResponses(call),
     );
-    await assert.rejects(explorer.addFile("new", "todo.md", "local"), /incomplete file list/);
-    assert.ok(calls.every((call) => methodOf(call) === "GET"));
+    await expect(explorer.addFile("new", "todo.md", "local")).rejects.toThrow(
+      /incomplete file list/,
+    );
+    expect(calls.every((call) => methodOf(call) === "GET")).toBeTruthy();
   });
 
-  test("checks the name immediately before adding a new file", async () => {
+  it("checks the name immediately before adding a new file", async () => {
     const { explorer, calls } = await loadedExplorer((call) =>
       pathOf(call) === "/gists/new" ? apiGist("new") : standardResponses(call),
     );
     await explorer.addFile("new", "todo.md", "local");
-    assert.deepEqual(calls.filter((call) => pathOf(call) === "/gists/new").map(methodOf), [
+    expect(calls.filter((call) => pathOf(call) === "/gists/new").map(methodOf)).toStrictEqual([
       "GET",
       "PATCH",
     ]);
-    assert.deepEqual(calls.at(-1)?.body, { files: { "todo.md": { content: "local" } } });
+    expect(calls.at(-1)?.body).toStrictEqual({ files: { "todo.md": { content: "local" } } });
   });
 });
 
@@ -100,12 +103,12 @@ function pausedExplorer() {
 }
 
 describe("GistExplorer lists", () => {
-  test("concurrent loads share one request and keep a creation during the first load", async () => {
+  it("concurrent loads share one request and keep a creation during the first load", async () => {
     const { explorer, calls, resume } = pausedExplorer();
     const first = explorer.load();
-    assert.equal(explorer.load(), first);
-    assert.equal(calls.length, 3);
-    assert.equal(explorer.loading, true);
+    expect(explorer.load()).toBe(first);
+    expect(calls).toHaveLength(3);
+    expect(explorer.loading).toBe(true);
     const created = await explorer.create({
       description: "",
       public: false,
@@ -113,14 +116,14 @@ describe("GistExplorer lists", () => {
     });
     resume();
     await first;
-    assert.equal(explorer.loading, false);
-    assert.equal(explorer.login, "me");
-    assert.equal(explorer.selected()?.id, "created");
-    assert.equal(explorer.loadedDetail("created"), created);
-    assert.deepEqual(explorer.counts(), { all: 3, public: 1, secret: 2, starred: 1 });
+    expect(explorer.loading).toBe(false);
+    expect(explorer.login).toBe("me");
+    expect(explorer.selected()?.id).toBe("created");
+    expect(explorer.loadedDetail("created")).toBe(created);
+    expect(explorer.counts()).toStrictEqual({ all: 3, public: 1, secret: 2, starred: 1 });
   });
 
-  test("a stale reload keeps renames, deletions and star changes in both lists", async () => {
+  it("a stale reload keeps renames, deletions and star changes in both lists", async () => {
     const { explorer, resume } = pausedExplorer();
     const gist = parseGistSummary(apiGist("new"));
     const other = parseGistSummary(apiGist("other", { owner: "you" }));
@@ -133,74 +136,59 @@ describe("GistExplorer lists", () => {
     await explorer.deleteGist("old");
     resume();
     await reload;
-    assert.deepEqual(
-      explorer.owned?.map((item) => item.id),
-      ["new"],
-    );
-    assert.deepEqual(explorer.starred, explorer.owned);
-    assert.equal(explorer.owned?.[0]?.files[0]?.filename, "renamed.md");
-    assert.equal(explorer.loadedDetail("new")?.files[0]?.filename, "renamed.md");
+    expect(explorer.owned?.map((item) => item.id)).toStrictEqual(["new"]);
+    expect(explorer.starred).toStrictEqual(explorer.owned);
+    expect(explorer.owned?.[0]?.files[0]?.filename).toBe("renamed.md");
+    expect(explorer.loadedDetail("new")?.files[0]?.filename).toBe("renamed.md");
 
     // Only the overlapping reload should replay these writes.
     await explorer.load();
-    assert.equal(explorer.loadedDetail("new"), undefined);
-    assert.equal(explorer.isStarred("other"), true);
-    assert.equal(explorer.isStarred("new"), false);
+    expect(explorer.loadedDetail("new")).toBeUndefined();
+    expect(explorer.isStarred("other")).toBe(true);
+    expect(explorer.isStarred("new")).toBe(false);
   });
 
-  test("shows the newest gist first and counts each tab", async () => {
+  it("shows the newest gist first and counts each tab", async () => {
     const { explorer } = await loadedExplorer();
-    assert.deepEqual(
-      explorer.rows().map((gist) => gist.id),
-      ["new", "old"],
-    );
-    assert.deepEqual(explorer.counts(), { all: 2, public: 1, secret: 1, starred: 1 });
-    assert.equal(explorer.selected()?.id, "new");
+    expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["new", "old"]);
+    expect(explorer.counts()).toStrictEqual({ all: 2, public: 1, secret: 1, starred: 1 });
+    expect(explorer.selected()?.id).toBe("new");
   });
 
-  test("filters by tab and by search words", async () => {
+  it("filters by tab and by search words", async () => {
     const { explorer } = await loadedExplorer();
     explorer.setFilter("public");
-    assert.deepEqual(
-      explorer.rows().map((gist) => gist.id),
-      ["old"],
-    );
+    expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["old"]);
     explorer.setFilter("all");
     explorer.setQuery("plan");
-    assert.deepEqual(
-      explorer.rows().map((gist) => gist.id),
-      ["new"],
-    );
+    expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["new"]);
     explorer.setFilter("starred");
     explorer.setQuery("");
-    assert.deepEqual(
-      explorer.rows().map((gist) => gist.id),
-      ["other"],
-    );
+    expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["other"]);
   });
 
-  test("only the owner can edit", async () => {
+  it("only the owner can edit", async () => {
     const { explorer } = await loadedExplorer();
-    assert.equal(explorer.canEdit({ owner: "me" }), true);
-    assert.equal(explorer.canEdit({ owner: "you" }), false);
+    expect(explorer.canEdit({ owner: "me" })).toBe(true);
+    expect(explorer.canEdit({ owner: "you" })).toBe(false);
   });
 
-  test("a failed load keeps the error", async () => {
+  it("a failed load keeps the error", async () => {
     const { explorer } = await loadedExplorer(() => {
       throw new Error("not signed in");
     });
-    assert.equal(explorer.loadError, "not signed in");
-    assert.equal(explorer.loading, false);
+    expect(explorer.loadError).toBe("not signed in");
+    expect(explorer.loading).toBe(false);
   });
 
-  test("the selection moves within the shown gists", async () => {
+  it("the selection moves within the shown gists", async () => {
     const { explorer } = await loadedExplorer();
     explorer.move(1);
-    assert.equal(explorer.selected()?.id, "old");
+    expect(explorer.selected()?.id).toBe("old");
     explorer.move(5);
-    assert.equal(explorer.selected()?.id, "old");
+    expect(explorer.selected()?.id).toBe("old");
     explorer.move(-1);
-    assert.equal(explorer.selected()?.id, "new");
+    expect(explorer.selected()?.id).toBe("new");
   });
 });
 
@@ -209,44 +197,42 @@ describe("gistMatches", () => {
     apiGist("a", { description: "Wrenlo roadmap", files: { "plan.md": "" } }),
   );
 
-  test("needs every word in the description or a file name", () => {
-    assert.equal(gistMatches(gist, "wrenlo plan"), true);
-    assert.equal(gistMatches(gist, "wrenlo budget"), false);
-    assert.equal(gistMatches(gist, "  "), true);
+  it("needs every word in the description or a file name", () => {
+    expect(gistMatches(gist, "wrenlo plan")).toBe(true);
+    expect(gistMatches(gist, "wrenlo budget")).toBe(false);
+    expect(gistMatches(gist, "  ")).toBe(true);
   });
 });
 
 describe("GistExplorer details and changes", () => {
-  test("loads a gist once and keeps it", async () => {
+  it("loads a gist once and keeps it", async () => {
     const { explorer, calls } = await loadedExplorer((call) =>
       pathOf(call) === "/gists/new" ? apiGist("new") : standardResponses(call),
     );
-    assert.equal(explorer.detail("new").state, "loading");
+    expect(explorer.detail("new").state).toBe("loading");
     await settle();
-    assert.equal(explorer.detail("new").state, "loaded");
-    assert.equal(calls.filter((call) => pathOf(call) === "/gists/new").length, 1);
+    expect(explorer.detail("new").state).toBe("loaded");
+    expect(calls.filter((call) => pathOf(call) === "/gists/new")).toHaveLength(1);
   });
 
-  test("saving checks that nobody changed the gist since the edit started", async () => {
+  it("saving checks that nobody changed the gist since the edit started", async () => {
     const { explorer, calls } = await loadedExplorer((call) =>
       pathOf(call) === "/gists/new"
         ? apiGist("new", { updatedAt: "2026-03-01T00:00:00Z", files: { "plan.md": "theirs" } })
         : standardResponses(call),
     );
-    await assert.rejects(
+    await expect(
       explorer.saveFile("new", "plan.md", "mine", "2026-02-01T00:00:00Z"),
+    ).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof GistConflictError && error.latest.files[0]?.content === "theirs",
     );
-    assert.equal(
-      calls.some((call) => methodOf(call) === "PATCH"),
-      false,
-    );
+    expect(calls.some((call) => methodOf(call) === "PATCH")).toBe(false);
     // The list shows the newer version.
-    assert.equal(explorer.rows()[0]?.updatedAt, "2026-03-01T00:00:00Z");
+    expect(explorer.rows()[0]?.updatedAt).toBe("2026-03-01T00:00:00Z");
   });
 
-  test("an older version from a stale read is not a conflict", async () => {
+  it("an older version from a stale read is not a conflict", async () => {
     // Right after a save, GitHub can still answer with the version before it.
     const { explorer, calls } = await loadedExplorer((call) =>
       pathOf(call) === "/gists/new"
@@ -254,13 +240,10 @@ describe("GistExplorer details and changes", () => {
         : standardResponses(call),
     );
     await explorer.saveFile("new", "plan.md", "mine", "2026-02-01T00:00:05Z");
-    assert.equal(
-      calls.some((call) => methodOf(call) === "PATCH"),
-      true,
-    );
+    expect(calls.some((call) => methodOf(call) === "PATCH")).toBe(true);
   });
 
-  test("saving with an unchanged gist patches the file", async () => {
+  it("saving with an unchanged gist patches the file", async () => {
     const { explorer, calls } = await loadedExplorer((call) =>
       pathOf(call) === "/gists/new"
         ? apiGist("new", { updatedAt: "2026-02-01T00:00:00Z" })
@@ -268,33 +251,30 @@ describe("GistExplorer details and changes", () => {
     );
     await explorer.saveFile("new", "plan.md", "mine", "2026-02-01T00:00:00Z");
     const patch = calls.find((call) => methodOf(call) === "PATCH");
-    assert.deepEqual(patch?.body, { files: { "plan.md": { content: "mine" } } });
+    expect(patch?.body).toStrictEqual({ files: { "plan.md": { content: "mine" } } });
   });
 
-  test("deleting removes the gist from the lists", async () => {
+  it("deleting removes the gist from the lists", async () => {
     const { explorer } = await loadedExplorer();
     await explorer.deleteGist("new");
-    assert.deepEqual(
-      explorer.rows().map((gist) => gist.id),
-      ["old"],
-    );
+    expect(explorer.rows().map((gist) => gist.id)).toStrictEqual(["old"]);
   });
 
-  test("starring adds the gist to the starred list, and again removes it", async () => {
+  it("starring adds the gist to the starred list, and again removes it", async () => {
     const { explorer, calls } = await loadedExplorer();
     const gist = explorer.selected();
-    assert.ok(gist);
-    assert.equal(await explorer.toggleStar(gist), true);
-    assert.equal(explorer.isStarred("new"), true);
-    assert.equal(await explorer.toggleStar(gist), false);
-    assert.equal(explorer.isStarred("new"), false);
-    assert.deepEqual(calls.filter((call) => pathOf(call) === "/gists/new/star").map(methodOf), [
+    if (!gist) expect.fail("Missing gist");
+    expect(await explorer.toggleStar(gist)).toBe(true);
+    expect(explorer.isStarred("new")).toBe(true);
+    expect(await explorer.toggleStar(gist)).toBe(false);
+    expect(explorer.isStarred("new")).toBe(false);
+    expect(calls.filter((call) => pathOf(call) === "/gists/new/star").map(methodOf)).toStrictEqual([
       "PUT",
       "DELETE",
     ]);
   });
 
-  test("a created gist is selected and shown", async () => {
+  it("a created gist is selected and shown", async () => {
     const { explorer } = await loadedExplorer((call) =>
       methodOf(call) === "POST"
         ? apiGist("created", { updatedAt: "2026-04-01T00:00:00Z" })
@@ -302,19 +282,19 @@ describe("GistExplorer details and changes", () => {
     );
     explorer.setFilter("starred");
     await explorer.create({ description: "", public: false, files: { "a.md": "x" } });
-    assert.equal(explorer.filter, "all");
-    assert.equal(explorer.selected()?.id, "created");
+    expect(explorer.filter).toBe("all");
+    expect(explorer.selected()?.id).toBe("created");
   });
 });
 
 describe("fileNameProblem", () => {
-  test("rejects empty, nested, and duplicate names", () => {
+  it("rejects empty, nested, and duplicate names", () => {
     const files = [
       { filename: "a.md", language: undefined, size: 0, content: "", truncated: false },
     ];
-    assert.match(fileNameProblem(" ", files) ?? "", /required/);
-    assert.match(fileNameProblem("dir/a.md", files) ?? "", /cannot contain/);
-    assert.match(fileNameProblem("a.md", files) ?? "", /already has/);
-    assert.equal(fileNameProblem("b.md", files), undefined);
+    expect(fileNameProblem(" ", files) ?? "").toMatch(/required/);
+    expect(fileNameProblem("dir/a.md", files) ?? "").toMatch(/cannot contain/);
+    expect(fileNameProblem("a.md", files) ?? "").toMatch(/already has/);
+    expect(fileNameProblem("b.md", files)).toBeUndefined();
   });
 });

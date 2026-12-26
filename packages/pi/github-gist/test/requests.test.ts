@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "vitest";
 
 import { GistExplorer } from "../src/explorer.ts";
 import { formatSize, relativeTime } from "../src/format.ts";
@@ -48,7 +47,7 @@ function fakeDialogs(answers: {
 }
 
 describe("editing a file", () => {
-  test("an edit opens the review with the diff's two sides", async () => {
+  it("an edit opens the review with the diff's two sides", async () => {
     const explorer = await explorerWithGist();
     const view = createViewState();
     const { dialogs } = fakeDialogs({ editor: ["changed"] });
@@ -57,14 +56,14 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.mode, "review");
-    assert.equal(view.review?.before, "line\n");
+    expect(view.mode).toBe("review");
+    expect(view.review?.before).toBe("line\n");
     // The editor dropped the final line break. It is put back.
-    assert.equal(view.review?.after, "changed\n");
-    assert.equal(view.review?.baseUpdatedAt, "2026-01-02T00:00:00Z");
+    expect(view.review?.after).toBe("changed\n");
+    expect(view.review?.baseUpdatedAt).toBe("2026-01-02T00:00:00Z");
   });
 
-  test("an unchanged edit does not open the review", async () => {
+  it("an unchanged edit does not open the review", async () => {
     const explorer = await explorerWithGist();
     const view = createViewState();
     const { dialogs } = fakeDialogs({ editor: ["line"] });
@@ -73,12 +72,12 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.mode, "reading");
-    assert.equal(view.review, undefined);
-    assert.equal(view.notice?.text, "No changes.");
+    expect(view.mode).toBe("reading");
+    expect(view.review).toBeUndefined();
+    expect(view.notice?.text).toBe("No changes.");
   });
 
-  test("Pi expanding tabs and normalizing CRLF does not count as an edit", async () => {
+  it("Pi expanding tabs and normalizing CRLF does not count as an edit", async () => {
     const explorer = await explorerWithGist("\tone\r\n    one\r\nname\tvalue\r\n");
     const view = createViewState();
     const { dialogs } = fakeDialogs({ editor: ["    one\n    one\nname    value"] });
@@ -87,11 +86,11 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.review, undefined);
-    assert.equal(view.notice?.text, "No changes.");
+    expect(view.review).toBeUndefined();
+    expect(view.notice?.text).toBe("No changes.");
   });
 
-  test("a CRLF file without a final newline keeps both properties", async () => {
+  it("a CRLF file without a final newline keeps both properties", async () => {
     const explorer = await explorerWithGist("first\r\nsecond");
     const view = createViewState();
     const { dialogs } = fakeDialogs({ editor: ["first\nnew\nsecond"] });
@@ -100,10 +99,10 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.review?.after, "first\r\nnew\r\nsecond");
+    expect(view.review?.after).toBe("first\r\nnew\r\nsecond");
   });
 
-  test("inserted lines keep spaces and changed recipes keep tab indentation", async () => {
+  it("inserted lines keep spaces and changed recipes keep tab indentation", async () => {
     const original = "build:\r\n\techo\tname\r\n\tmake\r\n";
     const explorer = await explorerWithGist(original);
     const view = createViewState();
@@ -115,11 +114,11 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.review?.before, original);
-    assert.equal(view.review?.after, "build:\r\n    new\r\n\techo\tname\r\n\tmake test\r\n");
+    expect(view.review?.before).toBe(original);
+    expect(view.review?.after).toBe("build:\r\n    new\r\n\techo\tname\r\n\tmake test\r\n");
   });
 
-  test("editing again follows the draft's formatting, not the remote version", async () => {
+  it("editing again follows the draft's formatting, not the remote version", async () => {
     const explorer = await explorerWithGist("remote\n");
     const view = createViewState();
     view.review = {
@@ -136,10 +135,10 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.review.after, "\tchanged\r\n  second\n\tthird");
+    expect(view.review.after).toBe("\tchanged\r\n  second\n\tthird");
   });
 
-  test("editing again keeps the original side and the base version", async () => {
+  it("editing again keeps the original side and the base version", async () => {
     const explorer = await explorerWithGist();
     const view = createViewState();
     view.review = {
@@ -156,13 +155,13 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.review.before, "theirs\n");
-    assert.equal(view.review.after, "second try\n");
-    assert.equal(view.review.baseUpdatedAt, "2026-05-05T00:00:00Z");
-    assert.equal(view.review.conflict, true);
+    expect(view.review.before).toBe("theirs\n");
+    expect(view.review.after).toBe("second try\n");
+    expect(view.review.baseUpdatedAt).toBe("2026-05-05T00:00:00Z");
+    expect(view.review.conflict).toBe(true);
   });
 
-  test("an empty file is refused", async () => {
+  it("an empty file is refused", async () => {
     const explorer = await explorerWithGist();
     const view = createViewState();
     const { dialogs } = fakeDialogs({ editor: ["  "] });
@@ -171,54 +170,54 @@ describe("editing a file", () => {
       gistId: "g",
       filename: "notes.md",
     });
-    assert.equal(view.notice?.kind, "error");
-    assert.equal(view.review, undefined);
+    expect(view.notice?.kind).toBe("error");
+    expect(view.review).toBeUndefined();
   });
 });
 
 describe("other requests", () => {
-  test("adding a file with an existing name stops before the editor", async () => {
+  it("adding a file with an existing name stops before the editor", async () => {
     const explorer = await explorerWithGist();
     const view = createViewState();
     const { dialogs, titles } = fakeDialogs({ input: ["notes.md"] });
     await runViewerRequest(dialogs, explorer, view, { kind: "add-file", gistId: "g" });
-    assert.match(view.notice?.text ?? "", /already has/);
-    assert.equal(titles.length, 1);
-    assert.equal(view.task, undefined);
+    expect(view.notice?.text ?? "").toMatch(/already has/);
+    expect(titles).toHaveLength(1);
+    expect(view.task).toBeUndefined();
   });
 
-  test("adding a file leaves a task that saves it", async () => {
+  it("adding a file leaves a task that saves it", async () => {
     const explorer = await explorerWithGist();
     const view = createViewState();
     const { dialogs } = fakeDialogs({ input: ["todo.md"], editor: ["- [ ] ship"] });
     await runViewerRequest(dialogs, explorer, view, { kind: "add-file", gistId: "g" });
-    assert.equal(view.task?.label, "Adding todo.md…");
+    expect(view.task?.label).toBe("Adding todo.md…");
   });
 
-  test("cancelling the new gist dialogs changes nothing", async () => {
+  it("cancelling the new gist dialogs changes nothing", async () => {
     const explorer = await explorerWithGist();
     const view = createViewState();
     const { dialogs } = fakeDialogs({ input: ["About"], select: [undefined] });
     await runViewerRequest(dialogs, explorer, view, { kind: "new-gist" });
-    assert.equal(view.task, undefined);
-    assert.equal(view.notice, undefined);
+    expect(view.task).toBeUndefined();
+    expect(view.notice).toBeUndefined();
   });
 });
 
 describe("helpers", () => {
-  test("keepFinalNewline", () => {
-    assert.equal(keepFinalNewline("a\n", "b"), "b\n");
-    assert.equal(keepFinalNewline("a", "b"), "b");
-    assert.equal(keepFinalNewline("a\n", "b\n"), "b\n");
+  it("keepFinalNewline", () => {
+    expect(keepFinalNewline("a\n", "b")).toBe("b\n");
+    expect(keepFinalNewline("a", "b")).toBe("b");
+    expect(keepFinalNewline("a\n", "b\n")).toBe("b\n");
   });
 
-  test("relativeTime and formatSize", () => {
+  it("relativeTime and formatSize", () => {
     const now = Date.parse("2026-12-16T12:00:00Z");
-    assert.equal(relativeTime("2026-12-16T11:59:30Z", now), "just now");
-    assert.equal(relativeTime("2026-12-16T11:00:00Z", now), "1h ago");
-    assert.equal(relativeTime("2026-12-10T12:00:00Z", now), "6d ago");
-    assert.equal(relativeTime("2024-01-01T00:00:00Z", now), "2024-01-01");
-    assert.equal(formatSize(512), "512 B");
-    assert.equal(formatSize(2355), "2.3 KB");
+    expect(relativeTime("2026-12-16T11:59:30Z", now)).toBe("just now");
+    expect(relativeTime("2026-12-16T11:00:00Z", now)).toBe("1h ago");
+    expect(relativeTime("2026-12-10T12:00:00Z", now)).toBe("6d ago");
+    expect(relativeTime("2024-01-01T00:00:00Z", now)).toBe("2024-01-01");
+    expect(formatSize(512)).toBe("512 B");
+    expect(formatSize(2355)).toBe("2.3 KB");
   });
 });

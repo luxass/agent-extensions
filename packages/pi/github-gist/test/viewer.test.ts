@@ -1,84 +1,83 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, it } from "vitest";
 
 import { methodOf } from "./fixtures.ts";
 import { readingView, reviewView } from "./viewer-fixture.ts";
 
-test("Enter cannot save a review, even after a conflict", async () => {
+it("Enter cannot save a review, even after a conflict", async () => {
   const { view, press, writes } = await reviewView("2025-01-01T00:00:00Z");
   press("\r");
-  assert.equal(view.busy, undefined);
+  expect(view.busy).toBeUndefined();
   press("y");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(view.review?.conflict, true);
+  expect(view.review?.conflict).toBe(true);
   press("\r");
-  assert.equal(view.busy, undefined);
-  assert.equal(writes().length, 0);
+  expect(view.busy).toBeUndefined();
+  expect(writes()).toHaveLength(0);
   press("y");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(writes().map(methodOf), ["PATCH"]);
-  assert.equal(view.mode, "reading");
+  expect(writes().map(methodOf)).toStrictEqual(["PATCH"]);
+  expect(view.mode).toBe("reading");
 });
 
-test("Esc during a save keeps the edit and subsequent conflict in the viewer", async () => {
+it("Esc during a save keeps the edit and subsequent conflict in the viewer", async () => {
   const { view, press, closed } = await reviewView("2025-01-01T00:00:00Z");
   press("y");
-  assert.ok(view.busy);
+  expect(view.busy).toBeTruthy();
   press("esc");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(closed(), false);
-  assert.equal(view.review?.after, "edited");
-  assert.equal(view.review?.conflict, true);
-  assert.equal(view.notice?.kind, "error");
-  assert.equal(view.busy, undefined);
+  expect(closed()).toBe(false);
+  expect(view.review?.after).toBe("edited");
+  expect(view.review?.conflict).toBe(true);
+  expect(view.notice?.kind).toBe("error");
+  expect(view.busy).toBeUndefined();
 });
 
-test("copy and paste refuse partial files without closing the reader", async () => {
+it("copy and paste refuse partial files without closing the reader", async () => {
   const { explorer, view, press, closed, editor } = await readingView();
   const file = explorer.loadedDetail("open")?.files[0];
-  assert.ok(file);
+  if (!file) expect.fail("Missing file");
   file.truncated = true;
   for (const key of ["c", "p"]) {
     press(key);
-    assert.deepEqual(editor.pastes, []);
-    assert.match(view.notice?.text ?? "", /only part of this file/);
-    assert.equal(view.busy, undefined);
-    assert.equal(closed(), false);
+    expect(editor.pastes).toStrictEqual([]);
+    expect(view.notice?.text ?? "").toMatch(/only part of this file/);
+    expect(view.busy).toBeUndefined();
+    expect(closed()).toBe(false);
   }
 });
 
 for (const key of ["x", "d"]) {
-  test(`${key} requires y even when Enter is bound to confirm`, async () => {
+  it(`${key} requires y even when Enter is bound to confirm`, async () => {
     const { view, press, writes } = await readingView();
     press(key);
     const pending = view.confirm;
-    assert.ok(pending);
+    if (!pending) expect.fail("Missing pending");
     press("\r");
-    assert.equal(view.confirm, pending);
-    assert.equal(writes().length, 0);
+    expect(view.confirm).toBe(pending);
+    expect(writes()).toHaveLength(0);
     press("y");
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(view.confirm, undefined);
-    assert.deepEqual(writes().map(methodOf), [key === "x" ? "DELETE" : "PATCH"]);
+    expect(view.confirm).toBeUndefined();
+    expect(writes().map(methodOf)).toStrictEqual([key === "x" ? "DELETE" : "PATCH"]);
   });
 }
 
-test("reading actions stay on the opened gist when it stops matching the search", async () => {
+it("reading actions stay on the opened gist when it stops matching the search", async () => {
   const { explorer, view, press } = await readingView();
   explorer.setQuery("other");
-  assert.equal(explorer.selected()?.id, "other");
+  expect(explorer.selected()?.id).toBe("other");
   press("x");
-  assert.equal(view.confirm?.gistId, "open");
+  expect(view.confirm?.gistId).toBe("open");
 });
 
-test("unstarring the only reference to the open gist never targets the next star", async () => {
+it("unstarring the only reference to the open gist never targets the next star", async () => {
   const { explorer, view, press } = await readingView();
   explorer.starred = explorer.owned;
   explorer.owned = [];
   explorer.setFilter("starred");
   press("s");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(explorer.selected()?.id, "other");
+  expect(explorer.selected()?.id).toBe("other");
   press("x");
-  assert.equal(view.confirm, undefined);
+  expect(view.confirm).toBeUndefined();
 });
