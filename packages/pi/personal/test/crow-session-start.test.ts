@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate, setTimeout } from "node:timers/promises";
 
 import type {
   ExtensionAPI,
@@ -11,25 +12,10 @@ import type {
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import crow from "../src/relay/crow/index.ts";
+import { createExtensionEvents } from "./fake-host.ts";
 
-type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
-type RefreshOptions = { allowNetwork?: boolean; providers?: string[] };
 type RefreshResult = { aborted: boolean; errors: Map<string, Error> };
 type RefreshModels = NonNullable<ProviderConfig["refreshModels"]>;
-
-/** The parts of Pi that the crow extension uses at load and on session events. */
-interface FakeCrowHost {
-  /** Arguments of every `ctx.modelRegistry.refresh()` call. */
-  refreshCalls: RefreshOptions[];
-  /** Call the `refreshModels` that crow registered last for its provider. */
-  refreshModels(context: Parameters<RefreshModels>[0]): ReturnType<RefreshModels>;
-  /** Emit `session_start` and report whether every handler finished. */
-  startSession(
-    reason: SessionStartEvent["reason"],
-    mode: ExtensionContext["mode"],
-  ): Promise<"settled" | "pending">;
-  shutdown(): Promise<void>;
-}
 
 let agentDir: string;
 
@@ -50,20 +36,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/**
- * Load crow into a fake host.
- *
- * @param refresh - What `ctx.modelRegistry.refresh()` returns.
- */
-async function loadCrow(refresh: () => Promise<RefreshResult>): Promise<FakeCrowHost> {
-  const handlers = new Map<string, Handler[]>();
-  const providers = new Map<string, ProviderConfig>();
-  const refreshCalls: RefreshOptions[] = [];
+const neverSettles = () => new Promise<RefreshResult>(() => {});
 
+async function loadCrow(refreshModels = neverSettles) {
+  const { on, emit } = createExtensionEvents();
+  const providers = new Map<string, ProviderConfig>();
+  const refresh = vi.fn(refreshModels);
   const pi = {
-    on(event: string, handler: Handler) {
-      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
-    },
+    on,
     registerProvider(id: string, config: ProviderConfig) {
       providers.set(id, config);
     },
@@ -72,105 +52,80 @@ async function loadCrow(refresh: () => Promise<RefreshResult>): Promise<FakeCrow
     },
     registerCommand() {},
   };
+  await crow(pi as unknown as ExtensionAPI);
 
-  function context(mode: ExtensionContext["mode"]): ExtensionContext {
+  function context(mode: ExtensionContext["mode"]) {
     return {
       mode,
       hasUI: mode === "tui",
       cwd: agentDir,
       isProjectTrusted: () => false,
-      modelRegistry: {
-        refresh(options: RefreshOptions) {
-          refreshCalls.push(options);
-          return refresh();
-        },
-      },
+      modelRegistry: { refresh },
     } as unknown as ExtensionContext;
   }
 
-  async function emit(event: string, payload: unknown, ctx: ExtensionContext): Promise<void> {
-    for (const handler of handlers.get(event) ?? []) {
-      await handler(payload, ctx);
-    }
-  }
-
-  await crow(pi as unknown as ExtensionAPI);
-
   return {
-    refreshCalls,
-    refreshModels(refreshContext) {
+    refresh,
+    refreshModels(refreshContext: Parameters<RefreshModels>[0]) {
       const config = providers.get("crow");
       if (!config?.refreshModels) throw new Error("crow did not register refreshModels.");
       return config.refreshModels(refreshContext);
     },
-    async startSession(reason, mode) {
-      const started = emit("session_start", { type: "session_start", reason }, context(mode));
-      // Handlers that wait on nothing finish within a few turns of the event loop.
-      const pending = new Promise<"pending">((resolve) => {
-        setTimeout(() => resolve("pending"), 0);
-      });
-      return Promise.race([started.then(() => "settled" as const), pending]);
+    startSession(reason: SessionStartEvent["reason"], mode: ExtensionContext["mode"]) {
+      const started = emit({ type: "session_start", reason }, context(mode));
+      return Promise.race([started.then(() => "settled"), setTimeout(0, "pending")]);
     },
-    async shutdown() {
-      await emit("session_shutdown", { type: "session_shutdown" }, context("tui"));
-    },
+    shutdown: () => emit({ type: "session_shutdown", reason: "quit" }, context("tui")),
   };
 }
 
-function captureStderr(): string[] {
+function captureRefreshWarnings() {
   const lines: string[] = [];
   vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
     lines.push(String(chunk));
     return true;
   });
-  return lines;
+  return () =>
+    lines
+      .filter((line) => line.includes("failed to refresh models"))
+      .map((line) => (JSON.parse(line) as { message: string }).message);
 }
-
-/** The messages of crow's "failed to refresh models" warnings. */
-function refreshWarnings(lines: string[]): string[] {
-  return lines
-    .filter((line) => line.includes("failed to refresh models"))
-    .map((line) => (JSON.parse(line) as { message: string }).message);
-}
-
-const neverSettles = () => new Promise<RefreshResult>(() => {});
 
 describe("crow session_start", () => {
-  for (const reason of ["new", "resume", "fork", "reload"] as const) {
-    it(`does not wait for the model refresh on ${reason}`, async () => {
-      const host = await loadCrow(neverSettles);
+  const refreshOptions = { allowNetwork: true, providers: ["crow"] };
 
+  it.each(["new", "resume", "fork", "reload"] as const)(
+    "does not wait for the model refresh on %s",
+    async (reason) => {
+      const host = await loadCrow();
       expect(await host.startSession(reason, "tui")).toBe("settled");
-      expect(host.refreshCalls).toStrictEqual([{ allowNetwork: true, providers: ["crow"] }]);
+      expect(host.refresh).toHaveBeenCalledExactlyOnceWith(refreshOptions);
       await host.shutdown();
-    });
-  }
+    },
+  );
 
   it("refreshes in the background on startup without Pi's interactive refresh", async () => {
     for (const mode of ["print", "json", "rpc"] as const) {
-      const host = await loadCrow(neverSettles);
-
-      expect(await host.startSession("startup", mode)).toBe("settled");
-      expect(host.refreshCalls).toStrictEqual([{ allowNetwork: true, providers: ["crow"] }]);
+      const host = await loadCrow();
+      expect(await host.startSession("startup", mode), mode).toBe("settled");
+      expect(host.refresh, mode).toHaveBeenCalledExactlyOnceWith(refreshOptions);
       await host.shutdown();
     }
   });
 
   it("leaves the refresh to Pi after an interactive startup", async () => {
-    const host = await loadCrow(neverSettles);
-
+    const host = await loadCrow();
     expect(await host.startSession("startup", "tui")).toBe("settled");
-    expect(host.refreshCalls).toStrictEqual([]);
+    expect(host.refresh).not.toHaveBeenCalled();
     await host.shutdown();
   });
 
   it("refreshes on an interactive startup when Pi is offline", async () => {
     process.env.PI_OFFLINE = "1";
     try {
-      const host = await loadCrow(neverSettles);
-
+      const host = await loadCrow();
       expect(await host.startSession("startup", "tui")).toBe("settled");
-      expect(host.refreshCalls).toHaveLength(1);
+      expect(host.refresh).toHaveBeenCalledOnce();
       await host.shutdown();
     } finally {
       delete process.env.PI_OFFLINE;
@@ -185,26 +140,24 @@ describe("crow session_start", () => {
           resolveRefresh = resolve;
         }),
     );
-    const stderr = captureStderr();
+    const warnings = captureRefreshWarnings();
 
     expect(await host.startSession("new", "tui")).toBe("settled");
     resolveRefresh({ aborted: false, errors: new Map([["crow", new Error("proxy is down")]]) });
-    await new Promise((resolve) => setImmediate(resolve));
+    await setImmediate();
 
-    expect(refreshWarnings(stderr)).toStrictEqual([
+    expect(warnings()).toStrictEqual([
       "failed to refresh models (proxy is down); keeping Pi's stored catalog.",
     ]);
     await host.shutdown();
   });
 
   it("reports a failure of Pi's first refresh after an interactive startup", async () => {
-    const host = await loadCrow(neverSettles);
-    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
-      Promise.reject(new Error("connection refused")),
-    );
+    const host = await loadCrow();
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("connection refused"));
 
     await host.startSession("startup", "tui");
-    const stderr = captureStderr();
+    const warnings = captureRefreshWarnings();
     const refreshContext = {
       allowNetwork: true,
       signal: new AbortController().signal,
@@ -216,7 +169,7 @@ describe("crow session_start", () => {
     // Later refreshes report their own failures, as the model selector does.
     await expect(host.refreshModels(refreshContext)).rejects.toThrow(/connection refused/);
 
-    expect(refreshWarnings(stderr)).toStrictEqual([
+    expect(warnings()).toStrictEqual([
       "failed to refresh models (connection refused); keeping Pi's stored catalog.",
     ]);
     await host.shutdown();

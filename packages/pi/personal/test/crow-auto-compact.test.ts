@@ -17,8 +17,7 @@ import {
   ProactiveCompactionController,
 } from "../src/relay/crow/auto-compact.ts";
 import type { CliproxyCodexStreamSimple } from "../src/relay/crow/codex-stream.ts";
-
-type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+import { createExtensionEvents } from "./fake-host.ts";
 
 const CONTEXT_WINDOW = 100_000;
 const model = {
@@ -107,14 +106,10 @@ function storeTurn(
 let agentDir: string;
 let cwd: string;
 let settingsReads: number;
+let settingsWrites: number;
 const readFileSyncUncounted = fs.readFileSync;
 
-let settingsWrites = 0;
-
-/**
- * Write the global settings file. Its mtime is set a minute or more in the past, since crow
- * reads a file changed in the last two seconds again on every turn.
- */
+// Give each write a distinct mtime outside crow's two-second re-read window.
 function writeSettings(compaction: Record<string, unknown>): void {
   const path = join(agentDir, "settings.json");
   fs.writeFileSync(path, JSON.stringify({ compaction }), "utf8");
@@ -126,6 +121,7 @@ function writeSettings(compaction: Record<string, unknown>): void {
 beforeEach(() => {
   agentDir = fs.mkdtempSync(join(tmpdir(), "crow-auto-compact-agent-"));
   cwd = fs.mkdtempSync(join(tmpdir(), "crow-auto-compact-cwd-"));
+  settingsWrites = 0;
   writeSettings({ enabled: true, reserveTokens: 10_000 });
   settingsReads = 0;
   vi.spyOn(fs, "readFileSync").mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
@@ -143,30 +139,19 @@ afterEach(() => {
   fs.rmSync(cwd, { recursive: true, force: true });
 });
 
-/** The controller in a fake host, with counters for the work a turn_end does. */
 async function startController() {
-  const handlers = new Map<string, Handler[]>();
-  const pi = {
-    on(event: string, handler: Handler) {
-      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
-    },
-  };
+  const { on, emit } = createExtensionEvents();
   const controller = new ProactiveCompactionController(agentDir, "crow");
-  controller.register(pi as unknown as ExtensionAPI);
+  controller.register({ on } as unknown as ExtensionAPI);
 
   const session = new FakeSession();
   const host = {
     session,
-    /** Calls of `ctx.getContextUsage()`, which projects the whole session in Pi. */
     getContextUsageCalls: 0,
-    /** What `ctx.getContextUsage()` reports. */
     contextUsageTokens: 0,
-    async emit(event: string, payload: unknown) {
-      for (const handler of handlers.get(event) ?? []) {
-        await handler(payload, ctx);
-      }
-    },
-    /** The error a request would end with, or undefined when crow passes it on. */
+    endTurn: (event: TurnEndEvent) => emit(event, ctx),
+    endToolTurn: (tokens: number, output = "ok") =>
+      emit(storeTurn(session, assistant(tokens), [toolResult(output)]), ctx),
     async nextRequestError(): Promise<string | undefined> {
       const passThrough = (() => "passed through") as unknown as CliproxyCodexStreamSimple;
       const stream = controller.wrapStreamSimple(passThrough)(model, { messages: [] });
@@ -185,7 +170,7 @@ async function startController() {
     },
   } as unknown as ExtensionContext;
 
-  await host.emit("session_start", { type: "session_start", reason: "startup" });
+  await emit({ type: "session_start", reason: "startup" }, ctx);
   settingsReads = 0;
   return host;
 }
@@ -195,7 +180,7 @@ describe("proactive compaction on turn_end", () => {
     const host = await startController();
 
     for (let turn = 0; turn < 3; turn++) {
-      await host.emit("turn_end", storeTurn(host.session, assistant(95_000, "stop"), []));
+      await host.endTurn(storeTurn(host.session, assistant(95_000, "stop"), []));
     }
 
     expect(settingsReads).toBe(0);
@@ -207,14 +192,14 @@ describe("proactive compaction on turn_end", () => {
     const host = await startController();
 
     for (let turn = 0; turn < 3; turn++) {
-      await host.emit("turn_end", storeTurn(host.session, assistant(85_000), [toolResult("ok")]));
+      await host.endToolTurn(85_000);
     }
     expect(settingsReads).toBe(0);
     expect(await host.nextRequestError()).toBeUndefined();
 
     // A larger reserve puts the same context over the threshold.
     writeSettings({ enabled: true, reserveTokens: 20_000 });
-    await host.emit("turn_end", storeTurn(host.session, assistant(85_000), [toolResult("ok")]));
+    await host.endToolTurn(85_000);
     expect(settingsReads).toBe(1);
     expect((await host.nextRequestError()) ?? "").toMatch(/\(85001 > 80000\)$/);
   });
@@ -226,8 +211,8 @@ describe("proactive compaction on turn_end", () => {
       JSON.stringify({ compaction: { enabled: true, reserveTokens: 20_000 } }),
     );
 
-    await host.emit("turn_end", storeTurn(host.session, assistant(85_000), [toolResult("ok")]));
-    await host.emit("turn_end", storeTurn(host.session, assistant(1_000), [toolResult("ok")]));
+    await host.endToolTurn(85_000);
+    await host.endToolTurn(1_000);
 
     expect(settingsReads).toBe(2);
   });
@@ -236,7 +221,7 @@ describe("proactive compaction on turn_end", () => {
     writeSettings({ enabled: false });
     const host = await startController();
 
-    await host.emit("turn_end", storeTurn(host.session, assistant(99_000), [toolResult("ok")]));
+    await host.endToolTurn(99_000);
 
     expect(host.getContextUsageCalls).toBe(0);
     expect(await host.nextRequestError()).toBeUndefined();
@@ -246,7 +231,7 @@ describe("proactive compaction on turn_end", () => {
     const host = await startController();
     const output = "x".repeat(40_000);
 
-    await host.emit("turn_end", storeTurn(host.session, assistant(85_000), [toolResult(output)]));
+    await host.endToolTurn(85_000, output);
 
     expect(host.getContextUsageCalls).toBe(0);
     // 85,000 reported tokens plus 40,000 characters at four characters a token.
@@ -259,7 +244,7 @@ describe("proactive compaction on turn_end", () => {
     const event = storeTurn(host.session, assistant(1_000), [toolResult("ok")]);
     host.session.append({ type: "context_edit", targetId: event.toolResultEntryIds[0] });
 
-    await host.emit("turn_end", event);
+    await host.endTurn(event);
 
     expect(host.getContextUsageCalls).toBe(1);
     expect((await host.nextRequestError()) ?? "").toMatch(/\(95000 > 90000\)$/);
@@ -285,28 +270,18 @@ describe("estimateTurnContextTokens", () => {
   });
 
   it("leaves the answer to Pi when it would compute it differently", () => {
-    const cases: [string, (session: FakeSession, event: TurnEndEvent) => void][] = [
-      ["custom message", (session) => session.append({ type: "custom_message", content: "x" })],
-      [
-        "context edit",
-        (session, event) =>
-          session.append({ type: "context_edit", targetId: event.messageEntryId }),
-      ],
-      ["compaction", (session) => session.append({ type: "compaction", summary: "s" })],
-      [
-        "user message",
-        (session) =>
-          session.append({
-            type: "message",
-            message: { role: "user", content: "steer", timestamp: 0 },
-          }),
-      ],
-    ];
-    for (const [name, append] of cases) {
+    for (const entry of [
+      { type: "custom_message", content: "x" },
+      { type: "context_edit" },
+      { type: "compaction", summary: "s" },
+      { type: "message", message: { role: "user", content: "steer", timestamp: 0 } },
+    ]) {
       const session = new FakeSession();
       const event = storeTurn(session, assistant(1_000), [toolResult("abcd")]);
-      append(session, event);
-      expect(estimateTurnContextTokens(event, session), name).toBeUndefined();
+      session.append(
+        entry.type === "context_edit" ? { ...entry, targetId: event.messageEntryId } : entry,
+      );
+      expect(estimateTurnContextTokens(event, session), entry.type).toBeUndefined();
     }
 
     const session = new FakeSession();
