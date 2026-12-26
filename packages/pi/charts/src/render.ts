@@ -15,6 +15,10 @@ const legendFontSize = 9;
 // mpl sizes the padding of a legend in multiples of its font size.
 const legendEm = (legendFontSize * dpi) / 72;
 const imagePixelLimit = 10_000_000;
+// Sizes of the chart title, the chart subtitle and the metric labels, in points.
+const titleFontSize = 17;
+const subtitleFontSize = 11;
+const metricFontSize = 10;
 
 type Palette = ReturnType<typeof themeSettings>;
 type PreparedPanel = ReturnType<typeof prepareChartPanel>;
@@ -351,6 +355,16 @@ function drawPanel(ax: Axes, panel: PreparedPanel, palette: Palette, width: numb
     ax.legend({ loc: position, fontsize: legendFontSize });
 }
 
+/** The height that the lines after the first add to text above the plots. */
+function extraLines(
+  text: string | undefined,
+  fontSize: number,
+  face: ReturnType<typeof resolveFace>,
+) {
+  if (!text?.includes("\n")) return 0;
+  return measure(text, fontSize, dpi, face).height - measure("x", fontSize, dpi, face).height;
+}
+
 /** Place marks, labels and metrics on the same figure for single charts and dashboards. */
 export function layoutChart(
   chart: ReturnType<typeof parseChart>,
@@ -378,8 +392,21 @@ export function layoutChart(
     const panel = panels[embedded.focused];
     if (panel) panel.title = "› " + (panel.title ?? "Chart");
   }
-  const heading = (chart.title ? 36 : 0) + (chart.subtitle ? 26 : 0);
-  const header = heading + (metrics.length ? 76 : 0);
+  // The header has room for one line of each text. A line break adds the height of a line.
+  // The subtitle and the metric labels use the same regular face as the legends.
+  const titleFace = resolveFace(families, 700);
+  const titleHeight = chart.title ? 36 + extraLines(chart.title, titleFontSize, titleFace) : 0;
+  const subtitleLines = extraLines(chart.subtitle, subtitleFontSize, legendFace);
+  const heading = titleHeight + (chart.subtitle ? 26 + subtitleLines : 0);
+  const metricLines = Math.max(
+    0,
+    ...metrics.map((metric) => extraLines(metric.label, metricFontSize, legendFace)),
+  );
+  const text = heading + (metrics.length ? 76 + metricLines : 0);
+  // tight_layout keeps this padding around the plots, in multiples of mpl's 10 pt font size.
+  const pad = embedded ? 0.6 : 1.5;
+  // The sizes above count on the padding of a standalone image to clear the last line.
+  const header = text ? text + ((1.5 - pad) * 10 * dpi) / 72 : 0;
 
   /** Draw the chart on an image that has `room` more than the sizes estimated from the spec. */
   function draw(room: MissingRoom) {
@@ -449,13 +476,13 @@ export function layoutChart(
     const figure = new Figure({ rc: palette, figsize: [width / dpi, height / dpi], dpi });
     if (chart.title)
       figure.text(0.035, 1 - 20 / height, chart.title, {
-        fontsize: 17,
+        fontsize: titleFontSize,
         fontweight: "bold",
         va: "top",
       });
     if (chart.subtitle)
-      figure.text(0.035, 1 - (chart.title ? 53 : 16) / height, chart.subtitle, {
-        fontsize: 11,
+      figure.text(0.035, 1 - (chart.title ? 17 + titleHeight : 16) / height, chart.subtitle, {
+        fontsize: subtitleFontSize,
         color: palette["axes.labelcolor"],
         va: "top",
       });
@@ -465,11 +492,11 @@ export function layoutChart(
         ? markColor(metric.color, palette["axes.prop_cycle"], i)
         : palette["text.color"];
       figure.text(x, 1 - (heading + 24) / height, metric.label, {
-        fontsize: 10,
+        fontsize: metricFontSize,
         color: palette["axes.labelcolor"],
         va: "top",
       });
-      figure.text(x, 1 - (heading + 46) / height, formatter(metric)(metric.value), {
+      figure.text(x, 1 - (heading + 46 + metricLines) / height, formatter(metric)(metric.value), {
         fontsize: 16,
         color,
         fontweight: "bold",
@@ -494,7 +521,7 @@ export function layoutChart(
     }
     const layout = {
       rect: [0.01, 0, 0.99, 1 - header / height],
-      pad: embedded ? 0.6 : 1.5,
+      pad,
       w_pad: embedded?.gap ?? 2.4,
       h_pad: embedded?.gap ?? 2.4,
     };
