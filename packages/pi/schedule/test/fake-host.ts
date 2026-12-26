@@ -102,9 +102,9 @@ export function startScheduler(options: SchedulerOptions = {}) {
   return { host, scheduler };
 }
 
-export function registerTools(options: { runsJobs?: boolean; withSession?: boolean } = {}) {
+export function registerTools(options: { runsJobs?: boolean } = {}) {
   const { host, scheduler } = createScheduler(options);
-  registerScheduleTools(host.pi, () => (options.withSession === false ? undefined : scheduler));
+  registerScheduleTools(host.pi, () => scheduler);
 
   function execute(name: string, params: Record<string, unknown>, signal?: AbortSignal) {
     const tool = host.tools.get(name);

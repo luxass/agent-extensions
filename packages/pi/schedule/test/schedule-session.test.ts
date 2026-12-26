@@ -23,11 +23,15 @@ it("the model can schedule a job and list it in the same prompt", async () => {
     { toolName: "schedule_job", args: tea, isError: false },
     { toolName: "list_scheduled_jobs", args: {}, isError: false },
   ]);
+  expect(run.toolResults[0]?.text).toContain("runs when this session is next open in the terminal");
   expect(run.toolResults[1]?.text).toContain(tea.prompt);
 });
 
 it.each([
-  { invalid: { name: tea.name, delay: tea.delay }, error: /prompt: missing/ },
+  {
+    invalid: { name: tea.name, delay: tea.delay },
+    error: /\bprompt\b.*(?:missing|required)|(?:missing|required).*\bprompt\b/is,
+  },
   { invalid: { ...tea, delay: "soon" }, error: /delay "soon" is not a duration/ },
 ])("the model can correct $invalid after a tool error", async ({ invalid, error }) => {
   const provider = scriptedProvider([

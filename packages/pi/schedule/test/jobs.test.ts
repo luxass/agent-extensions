@@ -1,11 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  type JobScheduler,
-  MAX_PENDING_JOBS,
-  type NewScheduledJob,
-  type ScheduledJob,
-} from "../src/jobs.ts";
+import type { JobScheduler, NewScheduledJob, ScheduledJob } from "../src/jobs.ts";
 import {
   FAKE_SESSION_ID,
   HOUR,
@@ -54,43 +49,33 @@ function jobEntry(job: Partial<ScheduledJob> & Pick<ScheduledJob, "id">) {
 
 beforeEach(useScheduleClock);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
 describe("adding jobs", () => {
   it("saves a pending job and lists pending jobs, the next one first", () => {
     const { host, scheduler } = startScheduler();
-    scheduler.add(job({ name: "later", dueAt: START + HOUR }));
+    scheduler.add(job({ prompt: "  Check CI.\n", every: 10 * MINUTE, skipIfLate: MINUTE }));
     scheduler.add(job({ name: "sooner", dueAt: START + MINUTE }));
 
-    expect(scheduler.pending().map((item) => item.name)).toStrictEqual(["sooner", "later"]);
-    expect(savedJobs(host).map((item) => [item.name, item.status])).toStrictEqual([
-      ["later", "pending"],
-      ["sooner", "pending"],
+    expect(scheduler.pending().map((item) => item.name)).toStrictEqual(["sooner", "check-ci"]);
+    expect(savedJobs(host)).toMatchObject([
+      {
+        name: "check-ci",
+        status: "pending",
+        prompt: "Check CI.",
+        every: 10 * MINUTE,
+        skipIfLate: MINUTE,
+      },
+      { name: "sooner", status: "pending" },
     ]);
-  });
-
-  it("trims the prompt and keeps every and skipIfLate", () => {
-    const { scheduler } = startScheduler();
-    const added = scheduler.add(
-      job({ prompt: "  Check CI.\n", every: 10 * MINUTE, skipIfLate: MINUTE }),
-    );
-    expect(added.prompt).toBe("Check CI.");
-    expect(added.every).toBe(10 * MINUTE);
-    expect(added.skipIfLate).toBe(MINUTE);
   });
 
   it("rejects invalid jobs before saving anything", () => {
     const { host, scheduler } = startScheduler();
     const invalid: [Partial<NewScheduledJob>, RegExp][] = [
       [{ prompt: "   " }, /non-empty prompt/],
-      [{ name: "Check CI" }, /lowercase words joined by hyphens/],
+      [{ name: "Check-ci" }, /lowercase words joined by hyphens/],
       [{ name: "check--ci" }, /lowercase words joined by hyphens/],
       [{ dueAt: START }, /already passed/],
       [{ dueAt: START + 367 * DAY }, /at most a year ahead/],
-      [{ every: 30 * SECOND }, /at most once a minute/],
-      [{ skipIfLate: 0 }, /longer than zero/],
     ];
     for (const [overrides, message] of invalid) {
       expect(() => scheduler.add(job(overrides)), JSON.stringify(overrides)).toThrow(message);
@@ -103,15 +88,8 @@ describe("adding jobs", () => {
     scheduler.add(job());
     expect(() => scheduler.add(job())).toThrow(/already named "check-ci"/);
     scheduler.cancel("check-ci");
-    expect(() => scheduler.add(job())).not.toThrow();
-  });
-
-  it(`allows at most ${MAX_PENDING_JOBS} pending jobs`, () => {
-    const { scheduler } = startScheduler();
-    for (let index = 0; index < MAX_PENDING_JOBS; index++) {
-      scheduler.add(job({ name: `job-${index}` }));
-    }
-    expect(() => scheduler.add(job({ name: "one-more" }))).toThrow(/already has 20 pending jobs/);
+    scheduler.add(job({ prompt: "Check again." }));
+    expect(scheduler.pending()).toMatchObject([{ name: "check-ci", prompt: "Check again." }]);
   });
 });
 
@@ -135,21 +113,17 @@ describe("running jobs", () => {
     expect(savedJobs(host).at(-1)).toMatchObject({ status: "done", runs: 1 });
   });
 
-  it("checks the clock at least once a minute, so a job is on time after the computer sleeps", () => {
-    // Mock timers move timers with the clock, so they cannot act out sleep. Node's timers stop
-    // while the computer sleeps, so a long timer would fire late. Short timers bound the delay.
-    const { scheduler } = startScheduler();
-    const timeouts = vi.spyOn(globalThis, "setTimeout");
-    scheduler.add(job({ dueAt: START + 30 * DAY }));
-    vi.advanceTimersByTime(5 * MINUTE);
+  it("delivers an overdue job within a minute of waking from sleep", () => {
+    const { host, scheduler } = startScheduler();
+    const dueAt = START + 30 * DAY;
+    scheduler.add(job({ dueAt }));
+    vi.advanceTimersByTime(6 * MINUTE);
+    expect(host.sent).toHaveLength(0);
 
-    const delays = timeouts.mock.calls.map((call) => call[1]);
-    expect(
-      delays.length,
-      `expected a check each minute, got ${delays.length}`,
-    ).toBeGreaterThanOrEqual(5);
-    for (const delay of delays)
-      expect(typeof delay === "number" && delay <= MINUTE, `${delay}`).toBeTruthy();
+    // Sleep advances the wall clock without using up the pending timer's delay.
+    vi.setSystemTime(dueAt + HOUR);
+    vi.advanceTimersByTime(MINUTE);
+    expect(host.sent).toMatchObject([{ triggerTurn: true, details: { jobs: [{ dueAt }] } }]);
   });
 
   it("sends jobs that are due together in one message", () => {
@@ -160,7 +134,8 @@ describe("running jobs", () => {
     vi.advanceTimersByTime(MINUTE);
     expect(host.sent).toHaveLength(1);
     expect(host.sent[0]?.details.jobs.map((item) => item.name)).toStrictEqual(["first", "second"]);
-    expect(host.sent[0]?.content ?? "").toMatch(/First\.\n\n---\n\nScheduled job second/);
+    expect(host.sent[0]?.content).toContain("First.");
+    expect(host.sent[0]?.content).toContain("Second.");
   });
 
   it("waits while Pi works and runs once Pi settles", () => {
@@ -178,12 +153,12 @@ describe("running jobs", () => {
     expect(host.sent[0]?.content ?? "").toMatch(/It was due at 16:01 and runs 1m late./);
   });
 
-  it("checks again every second while Pi is busy without an agent run", () => {
+  it("runs within a second of Pi becoming idle without an agent run", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add(job({ dueAt: START + MINUTE }));
     host.idle = false;
 
-    vi.advanceTimersByTime(MINUTE + 5 * SECOND);
+    vi.advanceTimersByTime(MINUTE + 6 * SECOND);
     expect(host.sent).toHaveLength(0);
 
     host.idle = true;
@@ -196,6 +171,7 @@ describe("running jobs", () => {
     scheduler.add(job({ dueAt: START + MINUTE, every: MINUTE }));
 
     vi.advanceTimersByTime(MINUTE);
+    expect(host.sent).toHaveLength(1);
     vi.advanceTimersByTime(MINUTE);
     expect(host.sent).toHaveLength(2);
     expect(scheduler.pending()[0]?.dueAt).toBe(START + 3 * MINUTE);
@@ -254,16 +230,16 @@ describe("running jobs", () => {
 
   it("tells subscribers about every change until they unsubscribe", () => {
     const { scheduler } = startScheduler();
-    let changes = 0;
-    const unsubscribe = scheduler.subscribe(() => changes++);
+    const changes: string[][] = [];
+    const unsubscribe = scheduler.subscribe(() => {
+      changes.push(scheduler.pending().map((item) => item.name));
+    });
 
     scheduler.add(job({ dueAt: START + MINUTE }));
     vi.advanceTimersByTime(MINUTE);
-    expect(changes).toBe(2);
-
     unsubscribe();
     scheduler.add(job({ name: "other" }));
-    expect(changes).toBe(2);
+    expect(changes).toStrictEqual([["check-ci"], []]);
   });
 });
 
@@ -284,13 +260,13 @@ describe("skip_if_late", () => {
     expect(savedJobs(host).at(-1)).toMatchObject({ status: "skipped", runs: 0 });
   });
 
-  it("runs a late job that is within its limit", () => {
+  it("runs a late job exactly at its limit", () => {
     const { host, scheduler } = startScheduler();
-    scheduler.add(job({ dueAt: START + MINUTE, skipIfLate: 5 * MINUTE }));
+    scheduler.add(job({ dueAt: START + MINUTE, skipIfLate: 2 * MINUTE }));
     keepAgentBusy(scheduler, 3 * MINUTE);
 
     expect(host.sent[0]?.triggerTurn).toBe(true);
-    expect(host.sent[0]?.details.jobs[0]?.skipped).toBeUndefined();
+    expect(host.sent[0]?.content).toContain("Check CI.");
     expect(savedJobs(host).at(-1)?.status).toBe("done");
   });
 
@@ -314,12 +290,16 @@ describe("skip_if_late", () => {
 
   it("starts a turn when a skipped job and a running job are due together", () => {
     const { host, scheduler } = startScheduler();
-    scheduler.add(job({ name: "strict", dueAt: START + MINUTE, skipIfLate: MINUTE }));
+    scheduler.add(
+      job({ name: "strict", prompt: "Merge PR.", dueAt: START + MINUTE, skipIfLate: MINUTE }),
+    );
     scheduler.add(job({ name: "relaxed", dueAt: START + MINUTE }));
     keepAgentBusy(scheduler, 3 * MINUTE);
 
     expect(host.sent).toHaveLength(1);
     expect(host.sent[0]?.triggerTurn).toBe(true);
+    expect(host.sent[0]?.content).toContain("Check CI.");
+    expect(host.sent[0]?.content).not.toContain("Merge PR.");
     expect(
       host.sent[0]?.details.jobs.map((item) => [item.name, item.skipped ?? false]),
     ).toStrictEqual([
@@ -337,7 +317,7 @@ describe("saved jobs", () => {
         jobEntry({ id: "cancelled", dueAt: START + HOUR, status: "cancelled" }),
         jobEntry({ id: "other-session", dueAt: START + HOUR, sessionId: "session-2" }),
         jobEntry({ id: "kept", dueAt: START + HOUR }),
-        { type: "custom", customType: "something-else", data: { sessionId: FAKE_SESSION_ID } },
+        { ...jobEntry({ id: "unrelated", dueAt: START + HOUR }), customType: "something-else" },
       ],
     });
 

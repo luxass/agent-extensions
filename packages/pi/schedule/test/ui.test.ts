@@ -47,10 +47,12 @@ describe("installScheduleStatus", () => {
     const { host, scheduler } = startScheduler();
     const remove = installScheduleStatus(host.ctx, scheduler);
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
+    expect(host.statuses.get(SCHEDULE_STATUS)).toBe("⏰ check-ci in 1m");
 
     remove();
     expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
     scheduler.add({ name: "other", prompt: "Other.", dueAt: START + MINUTE });
+    vi.advanceTimersByTime(SECOND);
     expect(host.statuses.get(SCHEDULE_STATUS)).toBeUndefined();
   });
 });
@@ -58,7 +60,7 @@ describe("installScheduleStatus", () => {
 describe("/schedule in RPC mode", () => {
   interface Dialogs {
     choose: (options: string[]) => string | undefined;
-    confirm: () => boolean;
+    confirm: (title: string, message: string) => boolean;
   }
 
   /** Runs `/schedule` with scripted answers. Returns the notifications it showed. */
@@ -70,7 +72,7 @@ describe("/schedule in RPC mode", () => {
       hasUI: true,
       ui: {
         select: async (_title: string, options: string[]) => dialogs.choose(options),
-        confirm: async () => dialogs.confirm(),
+        confirm: async (title: string, message: string) => dialogs.confirm(title, message),
         notify: (message: string) => notifications.push(message),
       },
     };
@@ -132,7 +134,9 @@ describe("/schedule in RPC mode", () => {
     const { host, scheduler } = startScheduler();
     scheduler.add({ name: "check-ci", prompt: "Check CI.", dueAt: START + MINUTE });
 
-    await runCommand(host, scheduler, { choose: (options) => options[0], confirm: () => false });
+    const confirm = vi.fn(() => false);
+    await runCommand(host, scheduler, { choose: (options) => options[0], confirm });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Cancel check-ci?", "Check CI.");
     expect(scheduler.pending()).toHaveLength(1);
   });
 
@@ -310,9 +314,12 @@ describe("/schedule in the terminal", () => {
       });
     }
     const result = await runPicker(host, scheduler, ({ render, press }) => {
-      expect(render(32, 16)).toMatch(/→ very-long-.*… +in 1m/);
+      const firstPage = render(32, 16);
+      expect(firstPage).toMatch(/→ very-long-.*… +in 1m/);
+      const pageSize = firstPage.match(/very-long-/g)?.length ?? 0;
+      expect(pageSize).toBeGreaterThan(1);
       press("\u001b[6~");
-      expect(render(32, 16)).toMatch(/4\/20/);
+      expect(render(32, 16)).toContain(`Job ${pageSize + 1}.`);
       press("\u001b[F");
       expect(render(32, 16)).toMatch(/Job 20\./);
       press("\r");

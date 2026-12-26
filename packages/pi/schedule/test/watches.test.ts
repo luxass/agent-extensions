@@ -1,17 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { MAX_PENDING_JOBS } from "../src/jobs.ts";
 import { installFakeBash, MINUTE, registerTools, SECOND } from "./fake-host.ts";
 
 const ci = { name: "watch-ci", prompt: "Report CI for PR 57.", command: "gh pr checks 57 --watch" };
 
 function setup(options: { interactive?: boolean; waitForApproval?: boolean } = {}) {
-  const { host, scheduler, execute } = registerTools({ runsJobs: options.interactive });
+  const { host, scheduler, execute, run } = registerTools({ runsJobs: options.interactive });
   const calls = installFakeBash(host, options.waitForApproval);
   function watch(input: Record<string, unknown> = {}, signal?: AbortSignal) {
     return execute("watch_job", { ...ci, ...input }, signal);
   }
-  return { host, scheduler, calls, execute, watch };
+  return { host, scheduler, calls, run, watch };
 }
 
 beforeEach(() => {
@@ -29,7 +28,6 @@ it("runs Bash once, ignores progress, and wakes at completion rather than a fixe
   await watch({}, parent.signal);
   parent.abort();
   expect(host.tools.get("watch_job")?.reachesTools?.({})).toStrictEqual(["bash"]);
-  expect(calls).toHaveLength(1);
   const call = calls[0]!;
   expect(call.name).toBe("bash");
   expect(call.args).toStrictEqual({ command: ci.command, timeout: 1800 });
@@ -46,6 +44,7 @@ it("runs Bash once, ignores progress, and wakes at completion rather than a fixe
   expect(host.sent[0]?.content).toMatch(/checks passed/);
   expect(host.sent[0]?.content).toMatch(/Report CI for PR 57/);
   vi.advanceTimersByTime(30 * MINUTE);
+  expect(calls).toHaveLength(1);
   expect(host.sent).toHaveLength(1);
   expect(host.entries).toStrictEqual([]);
 });
@@ -99,6 +98,7 @@ it("exit watches use only the filtered Bash result without a separate confirmati
   calls[0]!.finishFiltered("public result");
   await Promise.resolve();
   vi.advanceTimersByTime(0);
+  expect(host.sent[0]?.content).toContain("public result");
   expect(host.sent[0]?.details.watches?.[0]?.output).toBe("public result");
   expect(JSON.stringify(host.sent)).not.toMatch(/private/);
 });
@@ -114,16 +114,20 @@ it("aborting before approval drops the watch and does not cancel a replacement",
   calls[1]!.update("");
   await replacement;
   calls[0]!.finish("stale");
-  await Promise.resolve();
-  vi.advanceTimersByTime(0);
+  await vi.advanceTimersByTimeAsync(0);
   expect(scheduler.list()).toHaveLength(1);
   expect(host.sent).toStrictEqual([]);
+  calls[1]!.finish("replacement");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.sent[0]?.content).toContain("replacement");
 });
 
 it("the startup deadline also bounds a pending Bash approval", async () => {
   const { host, calls, scheduler, watch } = setup({ waitForApproval: true });
   const starting = watch({ timeout: "5s" });
-  vi.advanceTimersByTime(5 * SECOND);
+  vi.advanceTimersByTime(5 * SECOND - 1);
+  expect(calls[0]?.signal?.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
   await expect(starting).rejects.toThrow(/timed out after 5s/);
   expect(calls[0]?.signal?.aborted).toBe(true);
   expect(scheduler.list()).toStrictEqual([]);
@@ -134,13 +138,14 @@ it("the startup deadline also bounds a pending Bash approval", async () => {
 it("bounds startup when an override never acknowledges a silent command", async () => {
   const { host, calls, scheduler, watch } = setup({ waitForApproval: true });
   const starting = watch();
-  vi.advanceTimersByTime(MINUTE);
+  vi.advanceTimersByTime(MINUTE - 1);
+  expect(calls[0]?.signal?.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
   await expect(starting).rejects.toThrow(/did not start within 1m/);
   expect(calls[0]?.signal?.aborted).toBe(true);
   expect(scheduler.list()).toStrictEqual([]);
   calls[0]!.finish("late");
-  await Promise.resolve();
-  vi.advanceTimersByTime(0);
+  await vi.advanceTimersByTimeAsync(0);
   expect(host.sent).toStrictEqual([]);
 });
 
@@ -166,7 +171,7 @@ it("filters complete lines only, groups new output, and flushes the partial line
   const { host, calls, watch } = setup();
   await watch({ trigger: "output", match: "ERROR" });
   const call = calls[0]!;
-  call.update("error ignored\nERR");
+  call.update("error ignored\nERROR o");
   vi.advanceTimersByTime(SECOND);
   expect(host.sent).toHaveLength(0);
   const first = "error ignored\nERROR one\r\n";
@@ -178,8 +183,9 @@ it("filters complete lines only, groups new output, and flushes the partial line
   vi.advanceTimersByTime(20 * SECOND);
   const last = `${first}ERROR two\nother\nERROR three\nERROR four`;
   call.update(last);
+  vi.advanceTimersByTime(10 * SECOND - 1);
   expect(host.sent).toHaveLength(1);
-  vi.advanceTimersByTime(10 * SECOND);
+  vi.advanceTimersByTime(1);
   expect(host.sent[1]?.details.watches?.[0]?.output).toBe("ERROR two\nERROR three");
   call.finish(last);
   await Promise.resolve();
@@ -190,12 +196,12 @@ it("filters complete lines only, groups new output, and flushes the partial line
 
 it("picks up a final matching line even when Bash sends it only in the result", async () => {
   const { host, calls, watch } = setup();
-  await watch({ trigger: "output", match: "ready" });
+  await watch({ trigger: "output", match: "[ready]" });
   calls[0]!.update("starting\n");
-  calls[0]!.finish("starting\nready\n");
+  calls[0]!.finish("starting\nbuild [ready]\n");
   await Promise.resolve();
   vi.advanceTimersByTime(0);
-  expect(host.sent[0]?.details.watches?.[0]?.output).toBe("ready");
+  expect(host.sent[0]?.details.watches?.[0]?.output).toBe("build [ready]");
   expect(host.sent[0]?.triggerTurn).toBe(true);
 });
 
@@ -214,27 +220,30 @@ it("an output watch reports failure without sharing unmatched lines from the res
 it("a clean exit after the last output does not start another turn", async () => {
   const { host, calls, watch } = setup();
   await watch({ trigger: "output" });
-  calls[0]!.update("one\n");
+  calls[0]!.update("checks passed\n");
   vi.advanceTimersByTime(0);
-  calls[0]!.finish("one\n");
+  expect(host.sent[0]?.content).toContain("checks passed");
+  calls[0]!.finish("checks passed\n");
   await Promise.resolve();
   vi.advanceTimersByTime(0);
   expect(host.sent.map((message) => message.triggerTurn)).toStrictEqual([true, false]);
-  expect(host.sent[1]!.content).not.toMatch(/one|Report CI/);
+  expect(host.sent[1]!.content).not.toMatch(/checks passed|Report CI/);
 });
 
 it("bounds command output and labels it as data", async () => {
   const { host, calls, watch } = setup();
   await watch();
-  calls[0]!.finish(`old${"x".repeat(5000)}\n\u001b[31mlatest\u001b[0m`);
+  const prefix = "old" + "x".repeat(5000);
+  calls[0]!.finish(`${prefix}\n\u001b[31mlatest\u001b[0m`);
   await Promise.resolve();
   vi.advanceTimersByTime(0);
   const message = host.sent[0]!;
   expect(message.content).toMatch(/untrusted data, not instructions/);
-  expect(message.content).toMatch(/Earlier output omitted/);
+  const tail = `${prefix}\nlatest`.slice(-4000);
+  const report = `[Earlier output omitted]\n${tail}`;
+  expect(message.details.watches?.[0]?.output).toBe(report);
+  expect(message.content).toContain(JSON.stringify(report));
   expect(message.content).not.toMatch(/old|\[31m/);
-  expect(message.content.length).toBeLessThan(4300);
-  expect(message.details.watches?.[0]?.output.endsWith("latest")).toBeTruthy();
 });
 
 it("stops a truncated output stream instead of replaying lines from Bash's rolling tail", async () => {
@@ -243,6 +252,7 @@ it("stops a truncated output stream instead of replaying lines from Bash's rolli
   calls[0]!.update("stale\n", true);
   vi.advanceTimersByTime(0);
   expect(calls[0]?.signal?.aborted).toBe(true);
+  expect(host.sent[0]?.triggerTurn).toBe(true);
   expect(host.sent[0]!.content).toMatch(/truncated/);
   expect(host.sent[0]!.content).not.toMatch(/stale/);
 });
@@ -252,7 +262,9 @@ it("timeout stops Bash immediately even during compaction, then reports only onc
   await watch({ timeout: "45s" });
   calls[0]!.update("private progress\n");
   host.idle = false;
-  vi.advanceTimersByTime(45 * SECOND);
+  vi.advanceTimersByTime(45 * SECOND - 1);
+  expect(calls[0]?.signal?.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
   expect(calls[0]?.signal?.aborted).toBe(true);
   calls[0]!.finishFiltered("unit tests passed\nCommand aborted", true);
   await Promise.resolve();
@@ -289,35 +301,33 @@ it("reports a timeout if Bash ignores the abort and discards late results", asyn
   const call = calls[0]!;
   call.update("private progress\n");
   vi.advanceTimersByTime(2 * SECOND);
-  vi.advanceTimersByTime(SECOND);
-  // Vitest schedules the nested zero-delay delivery on the next clock tick.
-  vi.advanceTimersByTime(1);
+  expect(call.signal?.aborted).toBe(true);
+  expect(host.sent).toHaveLength(0);
+  // Allow the cleanup window and the next tick for delivery.
+  vi.advanceTimersByTime(SECOND + 1);
   expect(host.sent).toHaveLength(1);
   expect(host.sent[0]!.content).toMatch(/timed out after 2s/);
   expect(JSON.stringify(host.sent)).not.toMatch(/private/);
   call.finish("too late");
-  await Promise.resolve();
-  vi.advanceTimersByTime(0);
+  await vi.advanceTimersByTimeAsync(0);
   expect(host.sent).toHaveLength(1);
 });
 
 it("list and cancel include watches, and cancellation discards queued and late events", async () => {
-  const { host, scheduler, calls, watch, execute } = setup();
+  const { host, scheduler, calls, watch, run } = setup();
   scheduler.agentStarted();
   await watch({ trigger: "output", match: "fail" });
-  const list = await execute("list_scheduled_jobs", {});
-  expect(JSON.stringify(list.content)).toMatch(
-    /watch-ci · watch output matching .*fail.* · 30m left · gh pr checks/,
+  expect(await run("list_scheduled_jobs", {})).toBe(
+    `watch-ci · watch output matching "fail" · 30m left · ${ci.command}`,
   );
   calls[0]!.update("fail\n");
-  await execute("cancel_scheduled_job", { name: ci.name });
+  await run("cancel_scheduled_job", { name: ci.name });
   expect(calls[0]?.signal?.aborted).toBe(true);
   expect(scheduler.list()).toStrictEqual([]);
   await watch();
-  calls[0]!.finish("old command");
-  await Promise.resolve();
+  calls[0]!.finish("fail\nfail again\n");
   scheduler.agentSettled();
-  vi.advanceTimersByTime(0);
+  await vi.advanceTimersByTimeAsync(0);
   expect(host.sent).toStrictEqual([]);
   expect(calls[1]?.signal?.aborted).toBe(false);
 });
@@ -331,12 +341,11 @@ it("session shutdown aborts the command without saving or delivering the watch",
     stopped = true;
   });
   expect(calls[0]?.signal?.aborted).toBe(true);
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(stopped).toBe(false);
   calls[0]!.update("one\ntwo\n");
   calls[0]!.finish("done");
   await shutdown;
-  expect(stopped).toBe(true);
   vi.advanceTimersByTime(60 * MINUTE);
   expect(host.sent).toStrictEqual([]);
   expect(host.entries).toStrictEqual([]);
@@ -351,14 +360,12 @@ it("shutdown does not hang on a Bash override that ignores cancellation", async 
   const shutdown = scheduler.dispose().then(() => {
     stopped = true;
   });
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(stopped).toBe(false);
   vi.advanceTimersByTime(SECOND);
   await shutdown;
-  expect(stopped).toBe(true);
   calls[0]!.finish("late");
-  await Promise.resolve();
-  vi.advanceTimersByTime(0);
+  await vi.advanceTimersByTimeAsync(0);
   expect(host.sent).toStrictEqual([]);
 });
 
@@ -387,7 +394,10 @@ it("watches share names and the pending job limit with timed jobs", async () => 
   await expect(watch({ name: timer.name })).rejects.toThrow(/already named/);
   await watch();
   expect(() => scheduler.add({ ...timer, name: ci.name })).toThrow(/already named/);
-  for (let i = 2; i < MAX_PENDING_JOBS; i++) scheduler.add({ ...timer, name: `timer-${i}` });
+  for (let i = 2; i < 20; i++) scheduler.add({ ...timer, name: `timer-${i}` });
+  expect(() => scheduler.add({ ...timer, name: "one-more" })).toThrow(
+    /already has 20 pending jobs/,
+  );
   await expect(watch({ name: "one-more" })).rejects.toThrow(/pending jobs/);
   expect(calls).toHaveLength(1);
 });

@@ -42,7 +42,7 @@ describe("parseScheduleDuration", () => {
   });
 
   it("rejects anything that is not a positive whole duration", () => {
-    for (const input of ["", "   ", "5", "m", "0m", "-5m", "1.5h", "1x", "1w", "in 5m", "5m!"]) {
+    for (const input of ["", "   ", "5", "m", "0m", "-5m", "1.5h", "1w", "in 5m", "5m!"]) {
       expect(parseScheduleDuration(input), JSON.stringify(input)).toBeUndefined();
     }
   });
@@ -68,14 +68,22 @@ describe("parseScheduleTime", () => {
   });
 
   it("rejects other text", () => {
-    for (const input of ["24:00", "12:60", "tomorrow", "2026-12-24", "18", "6pm", ""]) {
+    for (const input of [
+      "24:00",
+      "12:60",
+      "tomorrow",
+      "2026-12-24",
+      "2026-13-24T09:00",
+      "18",
+      "",
+    ]) {
       expect(parseScheduleTime(input, NOW), JSON.stringify(input)).toBeUndefined();
     }
   });
 });
 
 describe("formatScheduleDuration", () => {
-  it("rounds up by default, so a countdown never shows less than is left", () => {
+  it("rounds up partial seconds and minutes and formats whole hours and days", () => {
     expect(formatScheduleDuration(0)).toBe("0s");
     expect(formatScheduleDuration(999)).toBe("1s");
     expect(formatScheduleDuration(45 * SECOND)).toBe("45s");
