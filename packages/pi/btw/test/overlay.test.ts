@@ -34,7 +34,7 @@ function paragraphs(count: number, prefix = "Paragraph"): string {
 }
 
 /** Opens the popover on a small fake of Pi's TUI, the way /btw does. */
-function openOverlay(state: BtwState) {
+function openOverlay(state: BtwState, onAsk: (question: string) => void = vi.fn()) {
   const tui = { terminal: { rows: 30 }, mode: "inline", requestRender() {} } as unknown as TUI;
   return createOverlay({
     tui,
@@ -42,12 +42,43 @@ function openOverlay(state: BtwState) {
     keybindings: new KeybindingsManager(TUI_KEYBINDINGS),
     title: "gpt-side",
     state,
-    onAsk() {},
+    onAsk,
     onEscape() {},
   });
 }
 
 const WIDTH = 72;
+
+it("Shift+Enter adds a visible line and Enter asks the whole question", () => {
+  const onAsk = vi.fn();
+  const overlay = openOverlay({ thread: [], busy: false }, onAsk);
+  const height = overlay.render(WIDTH).length;
+  overlay.handleInput!("a");
+  overlay.handleInput!("\x1b[13;2u");
+  overlay.handleInput!("b");
+  expect(onAsk).not.toHaveBeenCalled();
+  const lines = overlay.render(WIDTH);
+  expect(lines).toHaveLength(height);
+  expect(lines.at(-3)).toContain("a");
+  expect(lines.at(-2)).toContain("b");
+  overlay.handleInput!("\r");
+  expect(onAsk).toHaveBeenCalledExactlyOnceWith("a\nb");
+});
+
+it("keeps a multiline draft when Enter is pressed during an answer", () => {
+  const state = streamingState(0, "");
+  const onAsk = vi.fn();
+  const overlay = openOverlay(state, onAsk);
+  for (const key of ["a", "\n", "b", "\r"]) overlay.handleInput!(key);
+  expect(onAsk).not.toHaveBeenCalled();
+
+  state.busy = false;
+  overlay.render(WIDTH);
+  overlay.handleInput!("\x1b[A");
+  overlay.handleInput!("!");
+  overlay.handleInput!("\r");
+  expect(onAsk).toHaveBeenCalledExactlyOnceWith("a!\nb");
+});
 
 /** An answer with the Markdown blocks a model streams: headings, lists, code, tables, and quotes. */
 const RICH_ANSWER = [

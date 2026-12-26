@@ -1,7 +1,7 @@
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, getSelectListTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
-  Input,
+  Editor,
   Markdown,
   truncateToWidth,
   visibleWidth,
@@ -46,7 +46,9 @@ export function createOverlay({
   onAsk,
   onEscape,
 }: OverlayOptions): Component & Focusable {
-  const input = new Input();
+  const border = (text: string) => theme.fg("borderAccent", text);
+  const input = new Editor(tui, { borderColor: border, selectList: getSelectListTheme() });
+  let multiline = false;
   let answers = new WeakMap<AssistantMessage, Markdown>();
   // The streaming answer keeps one Markdown, so a render parses it only after its text changed,
   // and Markdown restyles only the blocks that changed.
@@ -79,13 +81,10 @@ export function createOverlay({
 
   input.onSubmit = (value) => {
     const question = value.trim();
-    if (!question || state.busy) return;
-    input.setValue("");
+    if (!question) return;
     followEnd = true;
     onAsk(question);
   };
-
-  const border = (text: string) => theme.fg("borderAccent", text);
 
   function markdown(answer: AssistantMessage, width: number): readonly string[] {
     let rendered = answers.get(answer);
@@ -201,7 +200,10 @@ export function createOverlay({
 
       const inner = width - 2;
       const content = inner - 2;
-      const height = Math.max(1, Math.floor(tui.terminal.rows * 0.8) - 4);
+      // The popover already draws the editor's top and bottom borders.
+      const draft = input.render(content).slice(1, -1);
+      multiline = draft.length > 1;
+      const height = Math.max(1, Math.floor(tui.terminal.rows * 0.8) - 3 - draft.length);
       page = height;
 
       const lines = transcript(content);
@@ -227,13 +229,13 @@ export function createOverlay({
           );
         }),
         border(`├${"─".repeat(inner)}┤`),
-        row(input.render(content)[0] ?? "", content),
+        ...draft.map((line) => row(line, content)),
         edge(
           "└",
           "┘",
           theme.fg(
             "dim",
-            ` enter ask · esc close · ${tui.mode === "fullscreen" ? "wheel/↑↓" : "↑↓"} scroll `,
+            ` enter ask · shift+enter newline · esc close · ${multiline ? "pgup/dn" : "↑↓"} scroll `,
           ),
           theme.fg("dim", position),
           inner,
@@ -246,11 +248,14 @@ export function createOverlay({
         onEscape();
         return;
       }
-      if (keybindings.matches(data, "tui.select.up")) scrollTo(scrollTop - 1);
-      else if (keybindings.matches(data, "tui.select.down")) scrollTo(scrollTop + 1);
+      if (!multiline && keybindings.matches(data, "tui.select.up")) scrollTo(scrollTop - 1);
+      else if (!multiline && keybindings.matches(data, "tui.select.down")) scrollTo(scrollTop + 1);
       else if (keybindings.matches(data, "tui.select.pageUp")) scrollTo(scrollTop - page);
       else if (keybindings.matches(data, "tui.select.pageDown")) scrollTo(scrollTop + page);
-      else input.handleInput(data);
+      else {
+        input.disableSubmit = state.busy;
+        input.handleInput(data);
+      }
       tui.requestRender();
     },
 
