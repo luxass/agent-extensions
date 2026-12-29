@@ -1,10 +1,13 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS, type TUI } from "@earendil-works/pi-tui";
 import { afterAll, expect, it, vi } from "vitest";
 
 import { countingTheme } from "../../../shared/pi-test-utils/test/counting-theme.ts";
+import btw from "../src/index.ts";
 import { createOverlay } from "../src/overlay.ts";
 import type { BtwState, Exchange } from "../src/session.ts";
+import { fakeModelRegistry, MAIN_MODEL, SIDE_MODEL } from "./fake-pi.ts";
 
 // Pi's Markdown renderer reads the active theme from this global.
 const styling = countingTheme();
@@ -34,13 +37,20 @@ function paragraphs(count: number, prefix = "Paragraph"): string {
 }
 
 /** Opens the popover on a small fake of Pi's TUI, the way /btw does. */
-function openOverlay(state: BtwState, onAsk: (question: string) => void = vi.fn()) {
+function openOverlay(
+  state: BtwState,
+  onAsk: (question: string) => void = vi.fn(),
+  actions: Pick<Parameters<typeof createOverlay>[0], "copy" | "onChange"> = { onChange: vi.fn() },
+) {
   const tui = { terminal: { rows: 30 }, mode: "inline", requestRender() {} } as unknown as TUI;
   return createOverlay({
     tui,
     theme: styling.theme,
     keybindings: new KeybindingsManager(TUI_KEYBINDINGS),
-    title: "gpt-side",
+    title: () => "gpt-side",
+    getModel: () => MAIN_MODEL,
+    getModels: () => [MAIN_MODEL, SIDE_MODEL],
+    ...actions,
     state,
     onAsk,
     onEscape() {},
@@ -48,6 +58,83 @@ function openOverlay(state: BtwState, onAsk: (question: string) => void = vi.fn(
 }
 
 const WIDTH = 72;
+
+it("restores BTW choices on resume and reverts to defaults on another branch", async () => {
+  const history: unknown[] = [];
+  const handlers = new Map<string, (event: unknown, ctx: ExtensionCommandContext) => void>();
+  let command!: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+  btw({
+    getSettings: () => ({ btw: { thinking: "medium" } }),
+    getThinkingLevel: () => "high",
+    registerCommand(_name: string, options: { handler: typeof command }) {
+      command = options.handler;
+    },
+    on(name: string, handler: (event: unknown, ctx: ExtensionCommandContext) => void) {
+      handlers.set(name, handler);
+    },
+    appendEntry(customType: string, data: unknown) {
+      history.push({ type: "custom", customType, data });
+    },
+  } as unknown as ExtensionAPI);
+  let keys = ["\x1bm", "\x1b[B", "\r", "\x1bt", "l", "o", "w", "\r"];
+  const titles: string[] = [];
+  const ctx = {
+    model: MAIN_MODEL,
+    modelRegistry: { ...fakeModelRegistry, getAvailable: () => [SIDE_MODEL] },
+    sessionManager: { getBranch: () => history },
+    ui: {
+      custom(factory: (...args: unknown[]) => ReturnType<typeof createOverlay>) {
+        const overlay = factory(
+          { terminal: { rows: 30 }, requestRender() {} },
+          styling.theme,
+          new KeybindingsManager(TUI_KEYBINDINGS),
+          vi.fn(),
+        );
+        for (const key of keys) overlay.handleInput!(key);
+        titles.push(overlay.render(100)[0]!);
+      },
+    },
+  } as unknown as ExtensionCommandContext;
+  await command("", ctx);
+  keys = [];
+  const saved = history.splice(0);
+  handlers.get("session_tree")!({}, ctx);
+  await command("", ctx);
+  history.push(...saved);
+  handlers.get("session_start")!({}, ctx);
+  await command("", ctx);
+  expect(titles[0]).toContain("gpt-side · low");
+  expect(titles[1]).toContain("claude-main · medium");
+  expect(titles[2]).toBe(titles[0]);
+});
+
+it("filters model and thinking choices without replacing a draft", () => {
+  const onChange = vi.fn();
+  const ask = vi.fn();
+  const overlay = openOverlay({ thread: [], busy: false }, ask, { onChange });
+  for (const key of ["a", "\x1bm", "s", "i", "d", "e"]) overlay.handleInput!(key);
+  expect(overlay.render(WIDTH).join("\n")).toContain("openai/gpt-side");
+  for (const key of ["\r", "\x1bt", "l", "o", "w", "\r", "\x1bm", "\x1b", "\r"])
+    overlay.handleInput!(key);
+  expect(onChange.mock.calls).toEqual([[{ model: "openai/gpt-side" }], [{ thinking: "low" }]]);
+  expect(ask).toHaveBeenCalledExactlyOnceWith("a");
+});
+
+it("copies only completed BTW text while streaming and blocks model changes", () => {
+  const copy = vi.fn(async (_text: string) => {});
+  const onChange = vi.fn();
+  const state = streamingState(0, "partial");
+  state.thread.push(exchange(1, "**Done**"));
+  const overlay = openOverlay(state, vi.fn(), { copy, onChange });
+  for (const key of ["\x1bm", "\r", "\x1bc", "\x1bl", "q", "u", "e", "\r", "\x1bl", "\r"])
+    overlay.handleInput!(key);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(copy.mock.calls).toEqual([
+    ["**Done**"],
+    ["Question 1 about the **code**?"],
+    ["## Question 1\n\nQuestion 1 about the **code**?\n\n## Answer 1\n\n**Done**"],
+  ]);
+});
 
 it("Shift+Enter adds a visible line and Enter asks the whole question", () => {
   const onAsk = vi.fn();

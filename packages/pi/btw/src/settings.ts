@@ -46,6 +46,11 @@ export function getBtwTools({ btw }: BtwSettings): BtwToolName[] {
   return [...new Set(tools ?? DEFAULT_BTW_TOOLS)];
 }
 
+export interface BtwOverrides {
+  model?: string;
+  thinking?: BtwThinkingLevel;
+}
+
 export interface BtwModelDefaults {
   /** The main chat's model. The side thread uses it when `btw.model` is unset or unusable. */
   mainModel: Model<Api> | undefined;
@@ -96,20 +101,25 @@ function resolveBtwModelReference(
  * setting never stops /btw from opening.
  */
 export function getBtwModel(
-  { btw }: BtwSettings,
+  settings: BtwSettings,
   { mainModel, mainThinkingLevel, modelRegistry }: BtwModelDefaults,
+  overrides: BtwOverrides = {},
 ): BtwModelSelection {
+  const btw = {
+    model: overrides.model ?? settings.btw?.model,
+    thinking: overrides.thinking ?? settings.btw?.thinking,
+  };
   const warnings: string[] = [];
 
   let model = mainModel;
-  if (btw?.model != null) {
+  if (btw.model != null) {
     const resolved = resolveBtwModelReference(btw.model, modelRegistry);
     if ("model" in resolved) model = resolved.model;
     else warnings.push(resolved.warning);
   }
 
   let thinkingLevel = mainThinkingLevel;
-  const thinking = btw?.thinking;
+  const thinking = btw.thinking;
   if (thinking != null) {
     const level = THINKING_LEVELS.find((each) => each === thinking);
     if (level) thinkingLevel = level;

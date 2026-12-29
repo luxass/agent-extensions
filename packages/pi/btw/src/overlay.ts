@@ -8,11 +8,11 @@ import {
   wrapTextWithAnsi,
   type Component,
   type Focusable,
-  type KeybindingsManager,
   type TUI,
 } from "@earendil-works/pi-tui";
 
-import { answerText, type BtwState, type Exchange, type ToolRow } from "./session.ts";
+import { createControls, type BtwControls } from "./controls.ts";
+import { answerText, type Exchange, type ToolRow } from "./session.ts";
 import type { BtwThinkingLevel } from "./settings.ts";
 
 const TOOL_ICONS = { running: "⚙", done: "✓", error: "✗" };
@@ -27,25 +27,17 @@ export function formatBtwTitle(
   return thinkingLevel === "off" ? model.id : `${model.id} · ${thinkingLevel}`;
 }
 
-interface OverlayOptions {
+interface OverlayOptions extends BtwControls {
   tui: TUI;
   theme: Theme;
-  keybindings: KeybindingsManager;
-  title: string;
-  state: BtwState;
+  title: () => string;
   onAsk: (question: string) => void;
   onEscape: () => void;
 }
 
-export function createOverlay({
-  tui,
-  theme,
-  keybindings,
-  title,
-  state,
-  onAsk,
-  onEscape,
-}: OverlayOptions): Component & Focusable {
+export function createOverlay(options: OverlayOptions): Component & Focusable {
+  const { tui, theme, keybindings, title, state, onAsk, onEscape } = options;
+  const controls = createControls(options, () => tui.requestRender());
   const border = (text: string) => theme.fg("borderAccent", text);
   const input = new Editor(tui, { borderColor: border, selectList: getSelectListTheme() });
   let multiline = false;
@@ -200,6 +192,26 @@ export function createOverlay({
 
       const inner = width - 2;
       const content = inner - 2;
+      const menu = controls.menu;
+      if (menu) {
+        const height = Math.max(1, Math.floor(tui.terminal.rows * 0.8) - 3);
+        const items = controls.choices();
+        const start = Math.max(0, menu.index - height + 1);
+        menu.filter.focused = input.focused;
+        return [
+          edge("┌", "┐", theme.fg("accent", " " + menu.title + " "), "", inner),
+          row(menu.filter.render(content)[0] ?? "", content),
+          ...Array.from({ length: height }, (_, i) => {
+            const item = items[start + i];
+            if (!item) return row(!items.length && i === 0 ? "No matches" : "", content);
+            return row(
+              start + i === menu.index ? theme.fg("accent", "› " + item.label) : "  " + item.label,
+              content,
+            );
+          }),
+          edge("└", "┘", " type to filter · ↑↓ choose · enter select · esc back ", "", inner),
+        ];
+      }
       // The popover already draws the editor's top and bottom borders.
       const draft = input.render(content).slice(1, -1);
       multiline = draft.length > 1;
@@ -218,7 +230,13 @@ export function createOverlay({
       const position = maxScroll > 0 ? ` ${scrollTop + 1}-${end}/${lineCount} ` : "";
 
       return [
-        edge("┌", "┐", theme.fg("accent", ` btw · ${title} `), "", inner),
+        edge(
+          "┌",
+          "┐",
+          theme.fg("accent", ` btw · ${title()} `),
+          theme.fg("dim", " alt+m model · alt+t thinking "),
+          inner,
+        ),
         ...visible.map((line, index) => {
           if (maxScroll === 0) return row(line, content);
           const thumb = index >= thumbTop && index < thumbTop + thumbHeight;
@@ -228,7 +246,16 @@ export function createOverlay({
             theme.fg(thumb ? "scrollbarThumb" : "scrollbarTrack", thumb ? "┃" : "│"),
           );
         }),
-        border(`├${"─".repeat(inner)}┤`),
+        edge(
+          "├",
+          "┤",
+          theme.fg(
+            "dim",
+            controls.status ? ` ${controls.status} ` : " alt+c copy latest · alt+l copy menu ",
+          ),
+          "",
+          inner,
+        ),
         ...draft.map((line) => row(line, content)),
         edge(
           "└",
@@ -244,6 +271,7 @@ export function createOverlay({
     },
 
     handleInput(data) {
+      if (controls.handleInput(data)) return;
       if (keybindings.matches(data, "tui.select.cancel")) {
         onEscape();
         return;
@@ -260,6 +288,7 @@ export function createOverlay({
     },
 
     handleMouse(event) {
+      if (controls.menu) return { handled: true };
       if (event.type === "wheel") {
         scrollTo(scrollTop + (event.wheelDelta ?? 0));
         return { handled: true };
