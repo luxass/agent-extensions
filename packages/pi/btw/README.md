@@ -28,6 +28,10 @@ On Pi versions that support usage entries, side questions and summary requests c
 
 When the popover opens, the side thread copies extension-registered providers from the main session, including their streaming and authentication handlers. Stored credentials still come from Pi's `auth.json`. Provider extensions are not reloaded, so their tools and lifecycle hooks are not enabled in the side thread.
 
+## Copy messages
+
+Press **Alt+C** to copy the latest completed answer as Markdown. Press **Alt+L** to choose a question, an answer, or the whole thread. Only completed exchanges are included. The clipboard does not include the popover border, tool activity, thinking, or text behind the popover.
+
 ## Tool access
 
 Set `btw.tools` in `~/.pi/agent/settings.json`, or in a trusted project's `.pi/settings.json`. Pi merges these settings, with the project's tool list replacing the user-level list.
@@ -49,6 +53,10 @@ Enabling `bash`, `powershell`, `edit`, or `write` lets the side thread run comma
 Close BTW, run `/reload` after editing settings, and reopen it to apply the new list. Changing BTW's tools does not change the main chat's tools.
 
 ## Model and thinking
+
+In the popover, press **Alt+M** to choose a model or **Alt+T** to choose a thinking level. Type to filter, use **↑↓** to move, and press **Enter** to select or **Esc** to cancel. Wait for the current answer to finish or stop it before switching.
+
+Your choice applies to the next question and stays with this session branch, even if you start a fresh side thread or resume the session. It does not change the main chat. Select **Use default model** or **Use default thinking** to go back to your settings or the main chat's value.
 
 Set `btw.model` and `btw.thinking` in the same settings files to give the side thread its own model and thinking level:
 

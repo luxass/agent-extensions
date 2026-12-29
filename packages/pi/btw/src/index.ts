@@ -14,10 +14,11 @@ import {
   type BtwState,
   type Exchange,
 } from "./session";
-import { getBtwModel, getBtwTools, type BtwModelSelection, type BtwToolName } from "./settings.ts";
+import { getBtwModel, getBtwTools, type BtwOverrides, type BtwToolName } from "./settings.ts";
 import { recordBtwUsage } from "./usage.ts";
 
 const EXCHANGE_ENTRY = "btw-exchange";
+const MODEL_ENTRY = "btw-model";
 const RESET_ENTRY = "btw-reset";
 
 const CONTINUE = "Continue side thread";
@@ -27,12 +28,15 @@ const INJECT = "Inject summary into main chat";
 
 export default function btw(pi: ExtensionAPI) {
   const state: BtwState = { thread: [], busy: false };
+  let overrides: BtwOverrides = {};
   const setup = createSideSessionSetup();
 
   function restore(ctx: ExtensionContext): void {
     state.thread = [];
+    overrides = {};
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== "custom") continue;
+      if (entry.customType === MODEL_ENTRY) overrides = entry.data as BtwOverrides;
       if (entry.customType === RESET_ENTRY) state.thread = [];
       if (entry.customType === EXCHANGE_ENTRY) state.thread.push(entry.data as Exchange);
     }
@@ -48,8 +52,21 @@ export default function btw(pi: ExtensionAPI) {
     ctx: ExtensionCommandContext,
     initial: string,
     tools: readonly BtwToolName[],
-    { model, thinkingLevel }: BtwModelSelection,
   ): Promise<void> {
+    function resolveModel() {
+      const selection = getBtwModel(
+        pi.getSettings(),
+        {
+          mainModel: ctx.model,
+          mainThinkingLevel: pi.getThinkingLevel(),
+          modelRegistry: ctx.modelRegistry,
+        },
+        overrides,
+      );
+      for (const warning of selection.warnings) ctx.ui.notify(warning, "warning");
+      return selection;
+    }
+    let { model, thinkingLevel } = resolveModel();
     // Lives only while the overlay is open, so each opening sees the latest main conversation.
     let side: AgentSession | undefined;
 
@@ -103,7 +120,17 @@ export default function btw(pi: ExtensionAPI) {
           tui,
           theme,
           keybindings,
-          title: formatBtwTitle(model, thinkingLevel),
+          title: () => formatBtwTitle(model, thinkingLevel),
+          getModels: () => ctx.modelRegistry.getAvailable(),
+          getModel: () => model,
+          onChange: (change) => {
+            overrides = { ...overrides, ...change };
+            pi.appendEntry(MODEL_ENTRY, overrides);
+            ({ model, thinkingLevel } = resolveModel());
+            // Rebuild on the next prompt with the new model and completed exchanges.
+            side?.dispose();
+            side = undefined;
+          },
           state,
           onAsk: (question) => void ask(question),
           onEscape: () => {
@@ -138,19 +165,13 @@ export default function btw(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const settings = pi.getSettings();
       const tools = getBtwTools(settings);
-      const selection = getBtwModel(settings, {
-        mainModel: ctx.model,
-        mainThinkingLevel: pi.getThinkingLevel(),
-        modelRegistry: ctx.modelRegistry,
-      });
-      for (const warning of selection.warnings) ctx.ui.notify(warning, "warning");
       const question = args.trim();
       if (!question && state.thread.length > 0) {
         const choice = await ctx.ui.select("btw", [CONTINUE, FRESH]);
         if (choice == null) return;
         if (choice === FRESH) reset();
       }
-      await open(ctx, question, tools, selection);
+      await open(ctx, question, tools);
     },
   });
 
