@@ -69,7 +69,7 @@ catalogs:
     oxlint-tsgolint: 7.0.2007
 
   testing:
-    vite: 8.4.4
+    vite: 8.4.6
     vitest: 5.1.2
 
   compiler:
